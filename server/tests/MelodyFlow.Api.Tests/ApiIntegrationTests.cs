@@ -256,6 +256,11 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
             Assert.NotNull(oldLease.Snapshot.GetTrack(94));
             Assert.NotEqual(oldPath, store.CurrentInfo.Path);
             Assert.NotNull(store.CurrentInfo.Sha256);
+
+            var after = await _client.GetFromJsonAsync<UpdateCheckResponse>(
+                $"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestPath)}");
+            Assert.NotNull(after);
+            Assert.False(after.UpdateAvailable);
         }
         finally
         {

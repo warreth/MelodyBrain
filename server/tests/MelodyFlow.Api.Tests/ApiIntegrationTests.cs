@@ -232,17 +232,18 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
             var manifest = JsonSerializer.Deserialize<ManifestDocument>(File.ReadAllText(TestPaths.DevManifest))!;
             manifest.Models["lite"].Url = TestPaths.DevTar;
             File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest));
+            var manifestUrl = new Uri(manifestPath).AbsoluteUri;
 
             var store = _factory.Services.GetRequiredService<BrainStore>();
             using var oldLease = store.Acquire();
             var oldPath = oldLease.Snapshot.RootPath;
 
-            var check = await _client.GetAsync($"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestPath)}");
+            var check = await _client.GetAsync($"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestUrl)}");
             check.EnsureSuccessStatusCode();
 
             var response = await _client.PostAsJsonAsync("/api/updater/apply", new UpdateApplyRequest
             {
-                ManifestUrl = manifestPath,
+                ManifestUrl = manifestUrl,
                 Force = true,
             });
             response.EnsureSuccessStatusCode();
@@ -258,7 +259,7 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
             Assert.NotNull(store.CurrentInfo.Sha256);
 
             var after = await _client.GetFromJsonAsync<UpdateCheckResponse>(
-                $"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestPath)}");
+                $"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestUrl)}");
             Assert.NotNull(after);
             Assert.False(after.UpdateAvailable);
         }

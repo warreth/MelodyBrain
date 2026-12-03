@@ -312,9 +312,8 @@ def extract_spark_shards(
     out_dir.mkdir(parents=True, exist_ok=True)
     compression = _compression_for(url)
     byte_range = (0, range_bytes - 1) if range_bytes > 0 else None
-    if range_bytes > 0:
-        for stale in out_dir.glob("*.parquet"):
-            stale.unlink()
+    for stale in out_dir.glob("*.parquet"):
+        stale.unlink()
     started = time.time()
     extracted = 0
     rows_bytes = 0

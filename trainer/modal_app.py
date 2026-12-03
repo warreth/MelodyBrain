@@ -50,6 +50,7 @@ GPU_IMAGE = _BASE_IMAGE.pip_install_from_pyproject(
 )
 
 DEFAULT_SHARDS = {"lite": 150_000, "deep": 450_000}
+DEFAULT_CHANNEL = os.getenv("MELODYFLOW_CHANNEL", "stable")
 
 
 @app.function(
@@ -59,7 +60,7 @@ DEFAULT_SHARDS = {"lite": 150_000, "deep": 450_000}
     timeout=3_600,
     volumes={CACHE_ROOT: CACHE},
 )
-def train_dev(publish: bool = False) -> dict:
+def train_dev(publish: bool = False, channel: str = "stable") -> dict:
     from src.pipeline import run_pipeline
 
     return run_pipeline(
@@ -68,6 +69,7 @@ def train_dev(publish: bool = False) -> dict:
         dev=True,
         memory_limit="12GB",
         publish_bundle=publish,
+        channel=channel,
         repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
         log_level="INFO",
     )
@@ -83,7 +85,7 @@ def train_dev(publish: bool = False) -> dict:
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],
 )
-def train_tier(tier: str = "lite", publish: bool = True) -> dict:
+def train_tier(tier: str = "lite", publish: bool = True, channel: str = "stable") -> dict:
     """Train one production tier on its own 150 GB ephemeral disk."""
     from src.pipeline import run_pipeline
 
@@ -94,6 +96,7 @@ def train_tier(tier: str = "lite", publish: bool = True) -> dict:
         dev=False,
         max_spark_shards=DEFAULT_SHARDS.get(tier, 150_000),
         publish_bundle=publish,
+        channel=channel,
         repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
         gpu=True,
         memory_limit="58GB",
@@ -115,7 +118,8 @@ def monthly() -> dict:
     results = {}
     for tier in ("lite", "deep"):
         try:
-            results[tier] = train_tier.remote(tier=tier, publish=True)
+            results[tier] = train_tier.remote(
+                tier=tier, publish=True, channel=DEFAULT_CHANNEL)
         except Exception as exc:  # pragma: no cover - remote orchestration
             results[tier] = {"error": repr(exc)}
     return results
@@ -126,6 +130,8 @@ def main(
     dev: bool = True,
     tier: str = "lite",
     publish: bool = False,
+    dry_run_publish: bool = False,
+    channel: str = "stable",
     max_spark_shards: int = 0,
 ) -> None:
     if dev:
@@ -135,7 +141,9 @@ def main(
             Path("build/dev"),
             tier="lite",
             dev=True,
-            publish_bundle=publish,
+            publish_bundle=publish or dry_run_publish,
+            dry_run_publish=dry_run_publish,
+            channel=channel,
             log_level="INFO",
         )
         print(json.dumps(summary, indent=2, default=str))
@@ -150,7 +158,9 @@ def main(
             tier=tier,
             dev=False,
             max_spark_shards=max_spark_shards,
-            publish_bundle=publish,
+            publish_bundle=publish or dry_run_publish,
+            dry_run_publish=dry_run_publish,
+            channel=channel,
             repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
             gpu=True,
             memory_limit="58GB",
@@ -159,4 +169,8 @@ def main(
         print(json.dumps(summary, indent=2, default=str))
         return
 
-    print(json.dumps(train_tier.remote(tier=tier, publish=publish), indent=2, default=str))
+    print(json.dumps(
+        train_tier.remote(tier=tier, publish=publish, channel=channel),
+        indent=2,
+        default=str,
+    ))

@@ -33,6 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-id", default="melodyflow/melodyflow")
     parser.add_argument("--gpu", action="store_true")
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--dry-run-publish", action="store_true")
+    parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
+    parser.add_argument("--keep-raw", action="store_true")
     parser.add_argument("--skip-fetch", action="store_true")
     parser.add_argument("--skip-prepare", action="store_true")
     parser.add_argument("--skip-train", action="store_true")
@@ -63,7 +66,10 @@ def main(argv: list[str] | None = None) -> int:
             skip_train=args.skip_train,
             skip_export=args.skip_export,
             skip_evaluate=args.skip_evaluate,
-            publish_bundle=args.publish,
+            publish_bundle=args.publish or args.dry_run_publish,
+            dry_run_publish=args.dry_run_publish,
+            channel=args.channel,
+            keep_raw=args.keep_raw,
             repo_id=args.repo_id,
             gpu=args.gpu,
             threads=args.threads or None,

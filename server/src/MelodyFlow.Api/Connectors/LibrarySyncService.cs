@@ -1,0 +1,298 @@
+using MelodyFlow.Api.Configuration;
+using MelodyFlow.Api.Connectors.Downloaders;
+using MelodyFlow.Api.Downloads;
+using MelodyFlow.Api.Engine;
+using MelodyFlow.Api.Models;
+
+namespace MelodyFlow.Api.Connectors;
+
+public sealed record LibrarySyncResult(
+    string Provider,
+    int Total,
+    int Matched,
+    int Unmatched,
+    DateTimeOffset SyncedAt);
+
+public sealed record PlaylistTrackDto(
+    string ServerId,
+    long? TrackId,
+    string Title,
+    string Artist,
+    string Album,
+    string? Isrc,
+    string? RecordingMbid);
+
+public sealed record PlaylistSummaryDto(
+    string Id,
+    string Name,
+    int TrackCount,
+    string Provider);
+
+public sealed record PlaylistDetailDto(
+    string Id,
+    string Name,
+    string Provider,
+    IReadOnlyList<PlaylistTrackDto> Tracks);
+
+public sealed record PlaylistActionRequest
+{
+    public List<long> TrackIds { get; set; } = new();
+    public string? Format { get; set; }
+    public string? Target { get; set; }
+}
+
+public sealed record PlaylistActionResult(
+    string PlaylistId,
+    int AddedToPlaylist,
+    int DownloadsQueued,
+    IReadOnlyList<string> DownloadJobIds);
+
+public sealed record HistoryResponse(
+    string Provider,
+    IReadOnlyList<HistoryInput> Items,
+    string? Message = null);
+
+public sealed class LibrarySyncService
+{
+    private readonly AppConfigStore _config;
+    private readonly MusicServerFactory _servers;
+    private readonly BrainStore _store;
+    private readonly TrackResolver _resolver;
+    private readonly DownloadQueue _downloads;
+    private readonly ILogger<LibrarySyncService> _logger;
+
+    public LibrarySyncService(
+        AppConfigStore config,
+        MusicServerFactory servers,
+        BrainStore store,
+        TrackResolver resolver,
+        DownloadQueue downloads,
+        ILogger<LibrarySyncService> logger)
+    {
+        _config = config;
+        _servers = servers;
+        _store = store;
+        _resolver = resolver;
+        _downloads = downloads;
+        _logger = logger;
+    }
+
+    public async Task<LibrarySyncResult> SyncAsync(CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var tracks = await server.GetLibraryAsync(cancellationToken);
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var matches = new List<LibraryMatch>(tracks.Count);
+        var matched = 0;
+        foreach (var track in tracks)
+        {
+            var resolved = _resolver.Resolve(snapshot, new SeedInput
+            {
+                Mbid = track.RecordingMbid,
+                Isrc = track.Isrc,
+                Artist = track.Artist,
+                Title = track.Title,
+            });
+            if (resolved?.Track is not null)
+            {
+                matched++;
+            }
+            matches.Add(new LibraryMatch(
+                server.Provider,
+                track.ServerId,
+                resolved?.Track?.TrackId,
+                resolved?.Track?.RecordingMbid ?? track.RecordingMbid,
+                resolved?.Track?.Isrc ?? track.Isrc,
+                track.Artist,
+                track.Title,
+                track.Album,
+                track.Path,
+                DateTimeOffset.UtcNow));
+        }
+
+        _config.ReplaceLibrary(server.Provider, matches);
+        _logger.LogInformation(
+            "Library sync {Provider}: {Matched}/{Total} tracks matched",
+            server.Provider, matched, tracks.Count);
+        return new LibrarySyncResult(server.Provider, tracks.Count, matched, tracks.Count - matched, DateTimeOffset.UtcNow);
+    }
+
+    public Task<LibraryStatus> GetStatusAsync()
+    {
+        var settings = _config.GetSettings();
+        return Task.FromResult(_config.GetLibraryStatus(NormalizeProvider(settings.MusicServerProvider)));
+    }
+
+    public async Task<IReadOnlyList<PlaylistSummaryDto>> GetPlaylistsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var playlists = await server.GetPlaylistsAsync(cancellationToken);
+        return playlists.Select(playlist => new PlaylistSummaryDto(
+            playlist.Id, playlist.Name, playlist.TrackCount, playlist.Provider)).ToList();
+    }
+
+    public async Task<PlaylistDetailDto> GetPlaylistAsync(
+        string playlistId,
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var detail = await server.GetPlaylistAsync(playlistId, cancellationToken);
+        var map = _config.GetLibraryMap(server.Provider);
+        return new PlaylistDetailDto(
+            detail.Playlist.Id,
+            detail.Playlist.Name,
+            detail.Playlist.Provider,
+            detail.Tracks.Select(track =>
+            {
+                map.TryGetValue(track.ServerId, out var match);
+                return new PlaylistTrackDto(
+                    track.ServerId,
+                    match?.TrackId,
+                    track.Title,
+                    track.Artist,
+                    track.Album,
+                    track.Isrc,
+                    track.RecordingMbid);
+            }).ToList());
+    }
+
+    public async Task<HistoryResponse> GetRecentHistoryAsync(
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var recent = await server.GetRecentPlaysAsync(limit, cancellationToken);
+        var map = _config.GetLibraryMap(server.Provider);
+        var items = new List<HistoryInput>();
+        foreach (var play in recent)
+        {
+            map.TryGetValue(play.Track.ServerId, out var match);
+            items.Add(new HistoryInput
+            {
+                TrackId = match?.TrackId,
+                Mbid = match?.RecordingMbid ?? play.Track.RecordingMbid,
+                Isrc = match?.Isrc ?? play.Track.Isrc,
+                Artist = play.Track.Artist,
+                Title = play.Track.Title,
+                PlayedAt = play.PlayedAt,
+            });
+        }
+        return new HistoryResponse(server.Provider, items);
+    }
+
+    public async Task<PlaylistActionResult> AddToPlaylistAsync(
+        string playlistId,
+        PlaylistActionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var settings = _config.GetSettings();
+        var detail = await server.GetPlaylistAsync(playlistId, cancellationToken);
+        var map = _config.GetLibraryMap(server.Provider);
+        var serverTrackIds = detail.Tracks.Select(track => track.ServerId).ToList();
+        var knownServerIds = serverTrackIds.ToHashSet(StringComparer.Ordinal);
+        var jobs = new List<string>();
+        var added = 0;
+
+        using var lease = _store.Acquire();
+        var tracks = lease.Snapshot.GetTracksByIds(request.TrackIds.Where(id => id >= 0));
+        foreach (var trackId in request.TrackIds.Distinct())
+        {
+            if (!tracks.TryGetValue(trackId, out var track))
+            {
+                continue;
+            }
+            var match = map.Values.FirstOrDefault(item => item.TrackId == trackId);
+            if (match is not null)
+            {
+                if (knownServerIds.Add(match.ServerTrackId))
+                {
+                    serverTrackIds.Add(match.ServerTrackId);
+                    added++;
+                }
+            }
+            else
+            {
+                var job = _downloads.Enqueue(new DownloadRequest
+                {
+                    Isrc = track.Isrc,
+                    RecordingMbid = track.RecordingMbid,
+                    Artist = track.ArtistName,
+                    Title = track.Title,
+                    Format = request.Format ?? settings.DownloadFormat,
+                    Target = request.Target ?? "library",
+                }, trackId);
+                jobs.Add(job.Id);
+            }
+        }
+
+        if (added > 0)
+        {
+            await server.UpdatePlaylistAsync(playlistId, serverTrackIds, cancellationToken);
+        }
+        return new PlaylistActionResult(playlistId, added, jobs.Count, jobs);
+    }
+
+    public async Task<PlaylistActionResult> CreatePlaylistAsync(
+        string name,
+        PlaylistActionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var settings = _config.GetSettings();
+        var map = _config.GetLibraryMap(server.Provider);
+        using var lease = _store.Acquire();
+        var tracks = lease.Snapshot.GetTracksByIds(request.TrackIds.Where(id => id >= 0));
+        var serverTrackIds = new List<string>();
+        var jobs = new List<string>();
+        foreach (var trackId in request.TrackIds.Distinct())
+        {
+            if (!tracks.TryGetValue(trackId, out var track))
+            {
+                continue;
+            }
+            var match = map.Values.FirstOrDefault(item => item.TrackId == trackId);
+            if (match is not null)
+            {
+                serverTrackIds.Add(match.ServerTrackId);
+            }
+            else
+            {
+                var job = _downloads.Enqueue(new DownloadRequest
+                {
+                    Isrc = track.Isrc,
+                    RecordingMbid = track.RecordingMbid,
+                    Artist = track.ArtistName,
+                    Title = track.Title,
+                    Format = request.Format ?? settings.DownloadFormat,
+                    Target = request.Target ?? "library",
+                }, trackId);
+                jobs.Add(job.Id);
+            }
+        }
+
+        var playlist = await server.CreatePlaylistAsync(name, serverTrackIds.Distinct().ToList(), cancellationToken);
+        return new PlaylistActionResult(playlist.Id, serverTrackIds.Count, jobs.Count, jobs);
+    }
+
+    public async Task<bool> TriggerScanAsync(CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create();
+        return server is not null && await server.TriggerLibraryScanAsync(cancellationToken);
+    }
+
+    private static string NormalizeProvider(string? provider) =>
+        (provider ?? "none").Trim().ToLowerInvariant() switch
+        {
+            "opensubsonic" or "subsonic" => "navidrome",
+            var value => value,
+        };
+}

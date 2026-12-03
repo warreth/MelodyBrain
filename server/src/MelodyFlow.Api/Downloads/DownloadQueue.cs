@@ -1,0 +1,123 @@
+using System.Threading.Channels;
+using MelodyFlow.Api.Configuration;
+using MelodyFlow.Api.Connectors;
+using MelodyFlow.Api.Connectors.Downloaders;
+
+namespace MelodyFlow.Api.Downloads;
+
+public sealed class DownloadQueue : BackgroundService
+{
+    private readonly AppConfigStore _config;
+    private readonly DownloaderFactory _downloaders;
+    private readonly ILogger<DownloadQueue> _logger;
+    private readonly Channel<DownloadJobRecord> _jobs = Channel.CreateUnbounded<DownloadJobRecord>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+    public DownloadQueue(
+        AppConfigStore config,
+        DownloaderFactory downloaders,
+        ILogger<DownloadQueue> logger)
+    {
+        _config = config;
+        _downloaders = downloaders;
+        _logger = logger;
+    }
+
+    public DownloadJobRecord Enqueue(DownloadRequest request, long? trackId = null)
+    {
+        var job = new DownloadJobRecord
+        {
+            TrackId = trackId,
+            RecordingMbid = request.RecordingMbid,
+            Isrc = request.Isrc,
+            Artist = request.Artist,
+            Title = request.Title,
+            Format = request.Format,
+            Target = request.Target,
+            Status = "queued",
+        };
+        _config.SaveDownloadJob(job);
+        _jobs.Writer.TryWrite(job);
+        return job;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var job in _jobs.Reader.ReadAllAsync(stoppingToken))
+        {
+            try
+            {
+                await ProcessAsync(job, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Download job {JobId} failed", job.Id);
+                job.Status = "failed";
+                job.Error = exception.Message;
+                job.UpdatedAt = DateTimeOffset.UtcNow;
+                _config.SaveDownloadJob(job);
+            }
+        }
+    }
+
+    private async Task ProcessAsync(DownloadJobRecord job, CancellationToken cancellationToken)
+    {
+        var settings = _config.GetSettings();
+        var downloader = _downloaders.Create(settings);
+        if (downloader is null)
+        {
+            job.Status = "failed";
+            job.Error = "No downloader is configured.";
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            _config.SaveDownloadJob(job);
+            return;
+        }
+
+        job.Attempts++;
+        job.Status = "downloading";
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        _config.SaveDownloadJob(job);
+
+        var requested = await downloader.RequestAsync(new DownloadRequest
+        {
+            Isrc = job.Isrc,
+            RecordingMbid = job.RecordingMbid,
+            Artist = job.Artist,
+            Title = job.Title,
+            Format = job.Format,
+            Target = job.Target,
+        }, cancellationToken);
+
+        var remoteJobId = requested.GetJobId();
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(20);
+        while (DateTimeOffset.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
+        {
+            var status = await downloader.GetStatusAsync(remoteJobId, cancellationToken);
+            job.Status = status.Status.ToLowerInvariant() switch
+            {
+                "completed" or "done" or "success" => "completed",
+                "failed" or "error" => "failed",
+                "downloading" or "running" => "downloading",
+                _ => "queued",
+            };
+            job.Path = status.Path;
+            job.Error = status.Error;
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            _config.SaveDownloadJob(job);
+            if (job.Status is "completed" or "failed")
+            {
+                return;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+        }
+
+        job.Status = "failed";
+        job.Error = "Downloader status polling timed out.";
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        _config.SaveDownloadJob(job);
+    }
+}

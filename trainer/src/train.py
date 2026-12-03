@@ -154,14 +154,17 @@ def _tag_vectors(
     n_components: int,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     docs: list[str] = []
-    for row in tracks.select("tags", "artist_id", "era_bucket").iter_rows(named=True):
+    for row in tracks.select("tags", "artist_id", "artist_mbid", "era_bucket").iter_rows(
+        named=True
+    ):
         tags = [
             tag.strip().replace(" ", "_")
             for tag in (row["tags"] or "").split(",")
             if tag.strip()
         ]
         tags = tags[:5]
-        tags.append(f"artist_{row['artist_id']}")
+        artist_token = row["artist_mbid"] or f"id_{row['artist_id']}"
+        tags.append(f"artist_{artist_token}")
         tags.append(str(row["era_bucket"] or "era_unknown"))
         docs.append(" ".join(tags))
 

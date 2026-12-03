@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("query", nargs="?", help="free-text title or artist")
     parser.add_argument("--query", dest="query_opt", help="free-text title or artist (alias for the positional)")
-    parser.add_argument("--bundle", type=Path, default=Path("build/dev/export"))
+    parser.add_argument("--bundle", "--model", dest="bundle", type=Path, default=Path("build/dev/export"))
     parser.add_argument("--artist")
     parser.add_argument("--title")
     parser.add_argument("--mbid")

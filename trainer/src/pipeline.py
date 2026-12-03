@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,9 @@ def run_pipeline(
     skip_export: bool = False,
     skip_evaluate: bool = False,
     publish_bundle: bool = False,
+    dry_run_publish: bool = False,
+    channel: str = "stable",
+    keep_raw: bool = False,
     repo_id: str = "melodyflow/melodyflow",
     gpu: bool = False,
     threads: int | None = None,
@@ -50,21 +54,25 @@ def run_pipeline(
     model_dir = out_dir / "model"
     export_dir = out_dir / "export"
     version = version or model_version()
+    if channel not in {"stable", "beta"}:
+        raise ValueError("channel must be 'stable' or 'beta'")
     summary: dict[str, Any] = {
         "tier": tier,
         "dev": dev,
         "version": version,
+        "channel": channel,
         "out_dir": str(out_dir),
         "started_at": iso_z(utc_now()),
         "stages": {},
     }
 
+    sources: dict[str, Any] = {}
     if not skip_fetch:
         stage = time.time()
-        sources = fetch.resolve_sources()
+        resolved_sources = fetch.resolve_sources()
         if dev:
             report = fetch.fetch_dev(
-                sources,
+                resolved_sources,
                 raw_dir,
                 spark_shards=spark_shards,
                 canonical_rows=canonical_rows,
@@ -72,19 +80,23 @@ def run_pipeline(
             )
         else:
             report = fetch.fetch_full(
-                sources,
+                resolved_sources,
                 raw_dir,
                 max_spark_shards=max_spark_shards,
                 with_years=True,
             )
+        sources = resolved_sources.to_json()
         summary["stages"]["fetch"] = {
             "seconds": round(time.time() - stage, 2),
-            "sources": sources.to_json(),
+            "sources": sources,
             "report": report,
         }
         log.info("fetch done in %.1fs", time.time() - stage)
     else:
         summary["stages"]["fetch"] = {"skipped": True}
+        fetch_report = raw_dir / "fetch_report.json"
+        if fetch_report.exists():
+            sources = read_json(fetch_report).get("sources", {})
 
     if not skip_prepare:
         stage = time.time()
@@ -99,6 +111,9 @@ def run_pipeline(
         )
         summary["stages"]["prepare"] = report
         log.info("prepare done in %.1fs", time.time() - stage)
+        if not dev and not keep_raw:
+            _cleanup_raw(raw_dir)
+            log.info("raw dumps removed before training/export")
     else:
         summary["stages"]["prepare"] = {"skipped": True}
 
@@ -119,10 +134,6 @@ def run_pipeline(
 
     if not skip_export:
         stage = time.time()
-        sources = {}
-        fetch_report = raw_dir / "fetch_report.json"
-        if fetch_report.exists():
-            sources = read_json(fetch_report).get("sources", {})
         report = export.export(
             prepared_dir,
             model_dir,
@@ -132,6 +143,7 @@ def run_pipeline(
             version=version,
             repo_id=repo_id,
             dev=dev,
+            channel=channel,
             sources=sources,
         )
         summary["stages"]["export"] = report
@@ -145,13 +157,14 @@ def run_pipeline(
         evaluation = evaluate.evaluate_bundle(export_dir, tier=tier, dev=dev)
         summary["stages"]["evaluate"] = evaluation
         summary["evaluation_passed"] = bool(evaluation.get("passed"))
+        write_json(export_dir / "evaluation_report.json", evaluation)
         log.info("evaluate done in %.1fs: %s", time.time() - stage, evaluation.get("passed"))
         if not evaluation.get("passed"):
             raise PipelineFailed("evaluate.py did not pass; bundle will not be published")
     else:
         summary["stages"]["evaluate"] = evaluation
 
-    if publish_bundle:
+    if publish_bundle or dry_run_publish:
         if not evaluation.get("passed"):
             raise PipelineFailed("refusing to publish without a passing evaluation")
         summary["stages"]["publish"] = publish.publish(
@@ -159,13 +172,29 @@ def run_pipeline(
             tier=tier,
             repo_id=repo_id,
             token=None,
-            confirm=True,
+            confirm=not dry_run_publish,
+            channel=channel,
         )
 
     summary["seconds"] = round(time.time() - started, 2)
     summary["finished_at"] = iso_z(utc_now())
     write_json(out_dir / "pipeline_report.json", summary)
     return summary
+
+
+def _cleanup_raw(raw_dir: Path) -> None:
+    """Remove downloaded dumps after prepare has produced prepared artifacts."""
+    for child in ("spark", "mb"):
+        path = raw_dir / child
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+    report = raw_dir / "fetch_report.json"
+    if report.exists():
+        report.unlink()
+    try:
+        raw_dir.rmdir()
+    except OSError:
+        pass
 
 
 def load_summary(path: Path) -> dict[str, Any]:

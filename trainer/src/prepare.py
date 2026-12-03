@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import random
+import shutil
 import tarfile
 import time
 import uuid
@@ -98,11 +99,19 @@ def _sql_str(value: str | Path) -> str:
     return str(value).replace("'", "''")
 
 
-def _new_con(db_path: Path, threads: int, memory_limit: str) -> duckdb.DuckDBPyConnection:
+def _new_con(
+    db_path: Path,
+    threads: int,
+    memory_limit: str,
+    temp_dir: Path | None = None,
+) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(str(db_path))
     con.execute(f"PRAGMA threads={threads}")
     con.execute(f"PRAGMA memory_limit='{memory_limit}'")
     con.execute("PRAGMA preserve_insertion_order=false")
+    if temp_dir is not None:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        con.execute(f"PRAGMA temp_directory='{_sql_str(temp_dir)}'")
     return con
 
 
@@ -287,6 +296,15 @@ def _release_year_from_dumps(
         time.time() - started,
     )
     return result
+
+
+def _limit_candidates(recordings: pl.DataFrame, target_tracks: int) -> pl.DataFrame:
+    """Keep a bounded candidate pool before Python-level metadata merging."""
+    if target_tracks <= 0 or recordings.height <= target_tracks * 2:
+        return recordings
+    return recordings.sort(
+        ["listener_count", "play_count"], descending=[True, True]
+    ).head(target_tracks * 2)
 
 
 def _real_recordings(
@@ -736,9 +754,12 @@ def prepare(
     db_path = out_dir / "prepare.duckdb"
     if db_path.exists():
         db_path.unlink()
-    con = _new_con(db_path, threads, memory_limit)
+    duckdb_temp = out_dir / "duckdb_tmp"
+    con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
         real = _real_recordings(con, raw_dir / "spark")
+        if not dev:
+            real = _limit_candidates(real, target_tracks)
         log.info("real recordings: %s candidates", f"{real.height:,}")
 
         metadata, artist_tags = load_recording_metadata(raw_dir / "mb" / "recording.jsonl")
@@ -792,6 +813,11 @@ def prepare(
             pl.col("is_anchor").fill_null(False),
             pl.col("tags").fill_null([]),
         )
+        synthetic_rows = tracks.filter(pl.col("source") == "synthetic").height
+        if not dev and synthetic_rows:
+            raise RuntimeError(
+                "synthetic tracks reached a production prepare run; refusing to continue"
+            )
         tracks = _select_tracks(tracks, target_tracks, min_listeners)
         log.info("selected tracks: %s", f"{tracks.height:,}")
         tracks, artists = _add_ids(tracks)
@@ -894,7 +920,10 @@ def prepare(
             "tier": tier,
             "tracks": tracks.height,
             "artists": artists.height,
-            "synthetic_tracks": synth_tracks.height,
+            "synthetic_tracks": 0 if not dev else synth_tracks.height,
+            "synthetic_disabled": not dev,
+            "duckdb_temp_dir": str(duckdb_temp),
+            "duckdb_memory_limit": memory_limit,
             "target_tracks": target_tracks or None,
             "min_listeners": min_listeners,
             **stats,
@@ -912,10 +941,11 @@ def prepare(
         return report
     finally:
         con.close()
-        for temp in ("prepare.duckdb.wal",):
+        for temp in ("prepare.duckdb", "prepare.duckdb.wal"):
             path = out_dir / temp
             if path.exists():
                 path.unlink()
+        shutil.rmtree(duckdb_temp, ignore_errors=True)
 
 
 def build_parser() -> argparse.ArgumentParser:

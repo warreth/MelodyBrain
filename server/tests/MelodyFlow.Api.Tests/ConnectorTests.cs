@@ -1,0 +1,314 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MelodyFlow.Api.Configuration;
+using MelodyFlow.Api.Connectors;
+using MelodyFlow.Api.Connectors.Downloaders;
+using MelodyFlow.Api.Downloads;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelodyFlow.Api.Tests;
+
+internal sealed class MockHandler : HttpMessageHandler
+{
+    private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;
+
+    public MockHandler(Func<HttpRequestMessage, HttpResponseMessage> handler)
+    {
+        _handler = handler;
+    }
+
+    public List<HttpRequestMessage> Requests { get; } = new();
+    public List<string> Bodies { get; } = new();
+
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        Requests.Add(request);
+        if (request.Content is not null)
+        {
+            Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
+        }
+        return _handler(request);
+    }
+
+    public static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+    public static HttpResponseMessage Empty(HttpStatusCode status = HttpStatusCode.NoContent) =>
+        new(status);
+}
+
+internal sealed class StubHttpClientFactory : IHttpClientFactory
+{
+    private readonly HttpClient _client;
+    public StubHttpClientFactory(HttpClient client) => _client = client;
+    public HttpClient CreateClient(string name) => _client;
+}
+
+public sealed class ConnectorTests
+{
+    private static ServerConnection JellyfinConnection => new(
+        "jellyfin", "http://jellyfin.local", "secret-token", UserId: "user1");
+
+    [Fact]
+    public async Task JellyfinConnector_MapsLibraryPlaylistsAndHeaders()
+    {
+        var handler = new MockHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/System/Info" => MockHandler.Json("{\"Version\":\"10.9.0\"}"),
+                "/Items" => MockHandler.Json("""
+                    {"Items":[
+                      {"Id":"jf1","Name":"One More Time","AlbumArtist":"Daft Punk","Album":"Discovery",
+                       "RunTimeTicks":3200000000,"Path":"/music/one.flac",
+                       "ProviderIds":{"Isrc":"GBDUW0000059","MusicBrainzTrack":"mbid-1"}},
+                      {"Id":"jf2","Name":"Around the World","AlbumArtist":"Daft Punk","Album":"Homework",
+                       "RunTimeTicks":2800000000,"Path":"/music/around.flac","ProviderIds":{}}
+                    ],"TotalRecordCount":2}
+                    """),
+                "/Playlists" when request.Method == HttpMethod.Post => MockHandler.Json("{\"Id\":\"p2\"}", HttpStatusCode.OK),
+                "/Playlists" => MockHandler.Json("""
+                    {"Items":[{"Id":"p1","Name":"Drive","ChildCount":2}]}
+                    """),
+                "/Playlists/p1/Items" => MockHandler.Json("""
+                    {"Items":[
+                      {"Id":"jf1","PlaylistItemId":"entry1","Name":"One More Time","AlbumArtist":"Daft Punk"},
+                      {"Id":"jf2","PlaylistItemId":"entry2","Name":"Around the World","AlbumArtist":"Daft Punk"}
+                    ]}
+                    """),
+                _ => MockHandler.Empty(HttpStatusCode.OK),
+            };
+        });
+        var connector = new JellyfinConnector(new HttpClient(handler), JellyfinConnection);
+
+        var test = await connector.TestConnectionAsync();
+        Assert.True(test.Ok);
+        Assert.Equal("10.9.0", test.Version);
+
+        var library = await connector.GetLibraryAsync();
+        Assert.Equal(2, library.Count);
+        Assert.Equal("mbid-1", library[0].RecordingMbid);
+        Assert.Equal("GBDUW0000059", library[0].Isrc);
+        Assert.Equal(320000, library[0].DurationMs);
+
+        var playlists = await connector.GetPlaylistsAsync();
+        Assert.Single(playlists);
+        Assert.Equal("p1", playlists[0].Id);
+
+        var detail = await connector.GetPlaylistAsync("p1");
+        Assert.Equal(2, detail.Tracks.Count);
+
+        var created = await connector.CreatePlaylistAsync("New mix", ["jf1", "jf2"]);
+        Assert.Equal("p2", created.Id);
+        Assert.Contains(handler.Requests, request =>
+            request.Headers.TryGetValues("X-Emby-Token", out var values)
+            && values.Contains("secret-token"));
+
+        await connector.UpdatePlaylistAsync("p1", ["jf2"]);
+        Assert.Contains(handler.Requests, request =>
+            request.Method == HttpMethod.Delete && request.RequestUri!.Query.Contains("entryIds=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OpenSubsonicConnector_UsesSaltAndMd5Token()
+    {
+        string? expectedToken = null;
+        var handler = new MockHandler(request =>
+        {
+            var query = ParseQuery(request.RequestUri!);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/ping.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","version":"1.16.1"}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/getAlbumList2.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"Discovery"}]}}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/getAlbum.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","album":{"song":[{"id":"s1","title":"One More Time","artist":"Daft Punk","album":"Discovery","isrc":"GBDUW0000059","musicBrainzId":"mbid-1","duration":320,"path":"/music/one.flac"}]}}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/getPlaylists.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Drive","songCount":1}]}}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/getPlaylist.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Drive","songCount":1,"entry":[{"id":"s1","title":"One More Time","artist":"Daft Punk","album":"Discovery"}]}}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/createPlaylist.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""
+                    {"subsonic-response":{"status":"ok","playlist":{"id":"p2","name":"New mix"}}}
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/updatePlaylist.view", StringComparison.Ordinal))
+            {
+                return MockHandler.Json("""{"subsonic-response":{"status":"ok"}}""");
+            }
+            return MockHandler.Json("""{"subsonic-response":{"status":"ok"}}""");
+        });
+        var connector = new OpenSubsonicConnector(
+            new HttpClient(handler),
+            new ServerConnection("navidrome", "http://navidrome.local", Username: "user", Password: "secret"));
+
+        var test = await connector.TestConnectionAsync();
+        Assert.True(test.Ok);
+        Assert.Equal("1.16.1", test.Version);
+
+        var pingRequest = handler.Requests.First(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/ping.view", StringComparison.Ordinal));
+        var pingQuery = ParseQuery(pingRequest.RequestUri!);
+        expectedToken = Convert.ToHexString(
+            MD5.HashData(Encoding.UTF8.GetBytes("secret" + pingQuery["s"]))).ToLowerInvariant();
+        Assert.Equal(expectedToken, pingQuery["t"]);
+
+        var library = await connector.GetLibraryAsync();
+        Assert.Single(library);
+        Assert.Equal("mbid-1", library[0].RecordingMbid);
+        Assert.Equal(320000, library[0].DurationMs);
+
+        var playlists = await connector.GetPlaylistsAsync();
+        Assert.Equal("Drive", playlists[0].Name);
+        var detail = await connector.GetPlaylistAsync("p1");
+        Assert.Single(detail.Tracks);
+        var created = await connector.CreatePlaylistAsync("New mix", ["s1"]);
+        Assert.Equal("p2", created.Id);
+    }
+
+    [Fact]
+    public async Task MelodyBridgeDownloader_UsesExactContractAndPolls()
+    {
+        string? body = null;
+        var handler = new MockHandler(request =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                return MockHandler.Json("{\"job_id\":\"job-1\"}");
+            }
+            return MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/one.opus\"}");
+        });
+        var downloader = new MelodyBridgeDownloader(
+            new HttpClient(handler), "http://melodybridge:8080", "key-1");
+        var job = await downloader.RequestAsync(new DownloadRequest
+        {
+            Isrc = "GBDUW0000059",
+            RecordingMbid = "mbid-1",
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            Format = "opus",
+            Target = "discovery",
+        });
+        Assert.Equal("job-1", job.GetJobId());
+        body = handler.Bodies.Single();
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("GBDUW0000059", json.RootElement.GetProperty("isrc").GetString());
+        Assert.Equal("mbid-1", json.RootElement.GetProperty("recording_mbid").GetString());
+        Assert.Equal("discovery", json.RootElement.GetProperty("target").GetString());
+
+        var status = await downloader.GetStatusAsync(job.GetJobId());
+        Assert.Equal("completed", status.Status);
+        Assert.Equal("/music/one.opus", status.Path);
+        Assert.Contains(handler.Requests, request =>
+            request.Headers.TryGetValues("X-Api-Key", out var values) && values.Contains("key-1"));
+    }
+
+    [Fact]
+    public async Task GenericWebhookDownloader_IsSelectableByFactory()
+    {
+        var handler = new MockHandler(request => request.Method == HttpMethod.Post
+            ? MockHandler.Json("{\"id\":\"generic-1\"}")
+            : MockHandler.Json("{\"status\":\"failed\",\"error\":\"nope\"}"));
+        var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+        var downloader = factory.Create(new AppSettings
+        {
+            DownloaderProvider = "webhook",
+            DownloaderUrl = "http://webhook.local",
+            DownloaderApiKey = "k",
+        });
+        Assert.NotNull(downloader);
+        Assert.Equal("webhook", downloader.Provider);
+        var job = await downloader.RequestAsync(new DownloadRequest { Artist = "A", Title = "T" });
+        Assert.Equal("generic-1", job.GetJobId());
+    }
+
+    [Fact]
+    public async Task DownloadQueue_ProcessesJobInBackgroundAndPersistsStatus()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}");
+        var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+        config.SaveSettings(new AppSettings
+        {
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+        });
+        var handler = new MockHandler(request => request.Method == HttpMethod.Post
+            ? MockHandler.Json("{\"job_id\":\"job-queue\"}")
+            : MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/queued.opus\"}"));
+        var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+        var queue = new DownloadQueue(config, factory, NullLogger<DownloadQueue>.Instance);
+        await queue.StartAsync(CancellationToken.None);
+        try
+        {
+            var job = queue.Enqueue(new DownloadRequest
+            {
+                Artist = "Daft Punk",
+                Title = "One More Time",
+                Format = "opus",
+                Target = "discovery",
+            });
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DownloadJobRecord? persisted = null;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                persisted = config.GetDownloadJob(job.Id);
+                if (persisted?.Status == "completed")
+                {
+                    break;
+                }
+                await Task.Delay(50);
+            }
+            Assert.NotNull(persisted);
+            Assert.Equal("completed", persisted.Status);
+            Assert.Equal("/music/queued.opus", persisted.Path);
+        }
+        finally
+        {
+            await queue.StopAsync(CancellationToken.None);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    private static Dictionary<string, string> ParseQuery(Uri uri) =>
+        uri.Query.TrimStart('?')
+            .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => part.Split('=', 2))
+            .ToDictionary(parts => Uri.UnescapeDataString(parts[0]),
+                parts => parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty);
+}

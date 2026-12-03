@@ -13,6 +13,7 @@ namespace MelodyFlow.Api.Tests;
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public string ModelsRoot { get; } = Path.Combine(Path.GetTempPath(), $"melodyflow-models-{Guid.NewGuid():N}");
+    public string ConfigPath { get; } = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}", "app_config.sqlite");
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -21,17 +22,22 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Updater:ManifestUrl", TestPaths.DevManifest);
         builder.UseSetting("Updater:ModelsRoot", ModelsRoot);
         builder.UseSetting("Updater:Tier", "lite");
+        builder.UseSetting("Config:Path", ConfigPath);
         builder.UseEnvironment("Testing");
     }
 
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (Directory.Exists(ModelsRoot))
+        foreach (var path in new[] { ModelsRoot, Path.GetDirectoryName(ConfigPath) })
         {
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            {
+                continue;
+            }
             try
             {
-                Directory.Delete(ModelsRoot, recursive: true);
+                Directory.Delete(path, recursive: true);
             }
             catch (IOException)
             {

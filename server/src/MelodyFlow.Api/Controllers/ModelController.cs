@@ -1,0 +1,69 @@
+using MelodyFlow.Api.Engine;
+using MelodyFlow.Api.Models;
+using MelodyFlow.Api.Updater;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+
+namespace MelodyFlow.Api.Controllers;
+
+[ApiController]
+[Route("api")]
+[Produces("application/json")]
+public sealed class ModelController : ControllerBase
+{
+    private readonly BrainStore _store;
+    private readonly ModelUpdater _updater;
+    private readonly UpdaterOptions _updaterOptions;
+
+    public ModelController(
+        BrainStore store,
+        ModelUpdater updater,
+        IOptions<UpdaterOptions> updaterOptions)
+    {
+        _store = store;
+        _updater = updater;
+        _updaterOptions = updaterOptions.Value;
+    }
+
+    [HttpGet("model")]
+    [ProducesResponseType(typeof(ModelInfo), StatusCodes.Status200OK)]
+    public ActionResult<ModelInfo> GetModel()
+    {
+        using var lease = _store.Acquire();
+        return Ok(ModelInfo.FromSnapshot(lease.Snapshot));
+    }
+
+    [HttpGet("updater/status")]
+    [ProducesResponseType(typeof(ModelStatusResponse), StatusCodes.Status200OK)]
+    public ActionResult<ModelStatusResponse> Status()
+    {
+        using var lease = _store.Acquire();
+        return Ok(new ModelStatusResponse
+        {
+            Model = ModelInfo.FromSnapshot(lease.Snapshot),
+            ManifestUrl = _updaterOptions.ManifestUrl,
+            ModelsRoot = _updaterOptions.ModelsRoot,
+            Tier = _updaterOptions.Tier,
+        });
+    }
+
+    [HttpGet("updater/check")]
+    [ProducesResponseType(typeof(UpdateCheckResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<UpdateCheckResponse>> Check(
+        [FromQuery] string? manifestUrl,
+        CancellationToken cancellationToken)
+    {
+        return Ok(await _updater.CheckAsync(manifestUrl, cancellationToken));
+    }
+
+    [HttpPost("updater/apply")]
+    [ProducesResponseType(typeof(UpdateApplyResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<UpdateApplyResponse>> Apply(
+        [FromBody] UpdateApplyRequest? request,
+        CancellationToken cancellationToken)
+    {
+        return Ok(await _updater.ApplyAsync(request, cancellationToken));
+    }
+}

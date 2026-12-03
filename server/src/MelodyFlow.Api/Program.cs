@@ -1,0 +1,115 @@
+using MelodyFlow.Api.Engine;
+using MelodyFlow.Api.Models;
+using MelodyFlow.Api.Updater;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.Extensions.Options;
+using Microsoft.OpenApi.Models;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "MelodyFlow API",
+        Version = "v1",
+        Description = "Offline music discovery engine: fuzzy track resolution, radio, playlist extension and mixes.",
+    });
+});
+builder.Services.AddProblemDetails();
+builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(nameof(ModelUpdater), client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(30);
+});
+builder.Services.Configure<UpdaterOptions>(builder.Configuration.GetSection("Updater"));
+
+builder.Services.AddSingleton<BrainStore>(services =>
+{
+    var environment = services.GetRequiredService<IHostEnvironment>();
+    var configuration = services.GetRequiredService<IConfiguration>();
+    var configured = Environment.GetEnvironmentVariable("MELODYFLOW_MODEL_PATH")
+                     ?? configuration["Model:Path"];
+    if (string.IsNullOrWhiteSpace(configured))
+    {
+        configured = "../../../trainer/build/dev/export/bundle";
+    }
+
+    // A hot-swapped model survives a process restart through models/active.json.
+    var modelsRoot = PathHelpers.ResolvePath(
+        configuration["Updater:ModelsRoot"] ?? "models", environment.ContentRootPath);
+    var activePointer = Path.Combine(modelsRoot, "active.json");
+    if (Environment.GetEnvironmentVariable("MELODYFLOW_MODEL_PATH") is null
+        && File.Exists(activePointer))
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(activePointer));
+            if (document.RootElement.TryGetProperty("path", out var pathElement)
+                && pathElement.GetString() is { } activePath
+                && Directory.Exists(activePath))
+            {
+                configured = activePath;
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Fall back to the configured model.
+        }
+    }
+
+    var path = PathHelpers.ResolveBundlePath(configured, environment.ContentRootPath);
+    return new BrainStore(path);
+});
+builder.Services.AddSingleton<TrackResolver>();
+builder.Services.AddSingleton<RecommendationService>();
+builder.Services.AddSingleton<ModelUpdater>();
+
+var app = builder.Build();
+
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        var feature = context.Features.Get<IExceptionHandlerFeature>();
+        var exception = feature?.Error;
+        var status = exception is RecommendationException recommendationException
+            ? recommendationException.StatusCode
+            : StatusCodes.Status500InternalServerError;
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/problem+json";
+        await context.Response.WriteAsJsonAsync(new
+        {
+            type = "about:blank",
+            title = status == StatusCodes.Status400BadRequest ? "Invalid recommendation request" : "Server error",
+            status,
+            detail = exception?.Message ?? "Unexpected error",
+        });
+    });
+});
+
+app.UseSwagger();
+app.UseSwaggerUI(options =>
+{
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "MelodyFlow API v1");
+    options.RoutePrefix = "swagger";
+});
+
+app.MapControllers();
+app.MapGet("/", () => Results.Redirect("/swagger"));
+app.MapGet("/health", (BrainStore store, IHostEnvironment environment) =>
+{
+    using var lease = store.Acquire();
+    return Results.Ok(new HealthResponse
+    {
+        Status = "ok",
+        Model = ModelInfo.FromSnapshot(lease.Snapshot),
+        UptimeSeconds = (long)(DateTimeOffset.UtcNow - System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()).TotalSeconds,
+    });
+});
+
+app.Run();
+
+public partial class Program;

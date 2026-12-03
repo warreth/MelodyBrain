@@ -289,10 +289,6 @@ def _release_year_from_dumps(
     return result
 
 
-def _load_canonical_lookup(path: Path) -> dict[str, dict[str, Any]]:
-    return {}
-
-
 def _real_recordings(
     con: duckdb.DuckDBPyConnection, spark_dir: Path
 ) -> pl.DataFrame:

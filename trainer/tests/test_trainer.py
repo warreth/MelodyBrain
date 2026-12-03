@@ -3,13 +3,18 @@ from __future__ import annotations
 import tarfile
 from pathlib import Path
 
+import json
+
 import numpy as np
 import polars as pl
+import pytest
 import zstandard as zstd
 
 from src import export as export_mod
+from src import publish as publish_mod
 from src.fetch import _latest_named
-from src.prepare import _synthetic_catalog
+from src.pipeline import _cleanup_raw
+from src.prepare import _synthetic_catalog, prepare
 from src.query import Bundle
 from src.train import _bm25_weight, _project
 from src.utils import norm_key, normalize_text
@@ -75,7 +80,7 @@ def test_synthetic_catalog_contains_every_anchor() -> None:
     assert listens.schema["listened_at"] == pl.Datetime("us")
 
 
-def _write_mini_bundle(tmp_path: Path) -> Path:
+def _write_mini_bundle(tmp_path: Path, channel: str = "stable") -> Path:
     prepared = tmp_path / "prepared"
     model = tmp_path / "model"
     out = tmp_path / "export"
@@ -137,6 +142,7 @@ def _write_mini_bundle(tmp_path: Path) -> Path:
         version="test",
         repo_id="example/repo",
         dev=True,
+        channel=channel,
     )
     return out
 
@@ -191,3 +197,101 @@ def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
         ).fetchone()[0] == 2
     finally:
         con.close()
+
+
+def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    prepared = tmp_path / "prepared"
+    (raw / "spark").mkdir(parents=True)
+    tracks = pl.DataFrame(
+        {
+            "listened_at": pl.Series(
+                ["2026-01-01T00:00:00", "2026-01-01T00:01:00", "2026-01-02T00:00:00"],
+                dtype=pl.Datetime("us"),
+            ),
+            "user_id": [1, 1, 2],
+            "recording_mbid": ["rec-1", "rec-2", "rec-3"],
+            "artist_name": ["Artist One", "Artist Two", "Artist Three"],
+            "recording_name": ["Track One", "Track Two", "Track Three"],
+            "release_mbid": [None, None, None],
+            "release_name": [None, None, None],
+            "artist_credit_mbids": [["artist-1"], ["artist-2"], ["artist-3"]],
+        }
+    )
+    tracks.write_parquet(raw / "spark" / "0.parquet")
+
+    report = prepare(
+        raw,
+        prepared,
+        tier="lite",
+        dev=False,
+        target_tracks=2,
+        min_listeners=1,
+        memory_limit="1GB",
+        threads=2,
+    )
+
+    assert report["mode"] == "full"
+    assert report["synthetic_tracks"] == 0
+    assert report["synthetic_disabled"] is True
+    output = pl.read_parquet(prepared / "tracks.parquet")
+    assert output["source"].unique().to_list() == ["listenbrainz"]
+    assert not (prepared / "duckdb_tmp").exists()
+    assert not (prepared / "prepare.duckdb").exists()
+
+
+def test_export_channel_changes_manifest_url(tmp_path: Path) -> None:
+    out = _write_mini_bundle(tmp_path, channel="beta")
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert "/beta/melodyflow-lite.tar.zst" in manifest["models"]["lite"]["url"]
+    assert json.loads((out / "bundle" / "bundle_meta.json").read_text())["channel"] == "beta"
+
+
+def test_publish_dry_run_uses_beta_prefix_and_requires_evaluation(tmp_path: Path) -> None:
+    out = _write_mini_bundle(tmp_path, channel="beta")
+    with pytest.raises(FileNotFoundError):
+        publish_mod.publish(
+            out, tier="lite", repo_id="example/repo", token=None,
+            confirm=False, channel="beta",
+        )
+
+    (out / "evaluation_report.json").write_text(json.dumps({"passed": False, "dev": True, "tracks": 3}))
+    with pytest.raises(RuntimeError):
+        publish_mod.publish(
+            out, tier="lite", repo_id="example/repo", token=None,
+            confirm=False, channel="beta",
+        )
+
+    (out / "evaluation_report.json").write_text(json.dumps({"passed": True, "dev": True, "tracks": 3}))
+    result = publish_mod.publish(
+        out,
+        tier="lite",
+        repo_id="example/repo",
+        token=None,
+        confirm=False,
+        channel="beta",
+    )
+    assert result["uploaded"] is False
+    assert result["channel"] == "beta"
+    assert result["artifact_path"] == "beta/melodyflow-lite.tar.zst"
+    assert result["manifest_path"] == "beta/manifest.json"
+    assert "/beta/" in result["url"]
+
+
+def test_hf_dataset_card_names_sources_and_license() -> None:
+    card = publish_mod.dataset_card()
+    assert "ListenBrainz" in card
+    assert "MusicBrainz" in card
+    assert "CC BY-NC-SA 4.0" in card
+    assert "\u2014" not in card and "\u2013" not in card
+
+
+def test_cleanup_raw_removes_dump_directories(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    (raw / "spark").mkdir(parents=True)
+    (raw / "mb").mkdir(parents=True)
+    (raw / "spark" / "0.parquet").write_bytes(b"x")
+    (raw / "mb" / "canonical.csv").write_text("x")
+    (raw / "fetch_report.json").write_text("{}")
+    _cleanup_raw(raw)
+    assert not raw.exists()

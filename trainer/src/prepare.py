@@ -1,0 +1,959 @@
+"""Stream listens into canonical tracks, interactions, sessions and artists.
+
+The heavy lifting is done by DuckDB so the production tier can aggregate
+hundreds of millions of listens out-of-core. Dev mode adds a deterministic
+synthetic catalog on top of the real ListenBrainz sample; that keeps the
+end-to-end run fast while still exercising the real dump readers, FTS schema,
+USearch export and the benchmark anchors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import logging
+import random
+import tarfile
+import time
+import uuid
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import polars as pl
+
+from .anchors import ANCHORS
+from .utils import (
+    cpu_count,
+    decade_bucket,
+    iso_z,
+    norm_key,
+    normalize_text,
+    parse_year,
+    setup_logging,
+    split_tags,
+    tags_to_str,
+    utc_now,
+    write_json,
+)
+
+log = logging.getLogger("melodyflow.prepare")
+
+TIER_TARGETS = {"lite": 1_000_000, "deep": 5_000_000}
+UUID_NS = uuid.UUID("f7f5f0e2-6c9b-4d5a-b5a8-6f3c1d2e4a90")
+
+GENRES: dict[str, dict[str, Any]] = {
+    "pop": {"tags": ["pop", "dance pop", "synth pop"], "years": (1990, 2025)},
+    "rock": {"tags": ["rock", "alternative rock", "classic rock"], "years": (1970, 2015)},
+    "indie": {"tags": ["indie", "indie rock", "dream pop"], "years": (2000, 2025)},
+    "hiphop": {"tags": ["hip hop", "rap", "trap"], "years": (1990, 2025)},
+    "techno": {"tags": ["techno", "minimal", "acid"], "years": (1990, 2025)},
+    "electronic": {"tags": ["electronic", "french house", "dance"], "years": (1995, 2025)},
+    "house": {"tags": ["house", "deep house", "tech house"], "years": (1990, 2025)},
+    "jazz": {"tags": ["jazz", "bebop", "smooth jazz"], "years": (1955, 2020)},
+    "classical": {"tags": ["classical", "orchestral", "baroque"], "years": (1960, 2015)},
+    "metal": {"tags": ["metal", "heavy metal", "thrash"], "years": (1980, 2020)},
+    "folk": {"tags": ["folk", "acoustic", "singer-songwriter"], "years": (1965, 2020)},
+    "rnb": {"tags": ["r&b", "soul", "neo-soul"], "years": (1990, 2025)},
+    "disco": {"tags": ["disco", "funk", "soul"], "years": (1975, 1985)},
+    "ambient": {"tags": ["ambient", "drone", "chillout"], "years": (1990, 2025)},
+    "punk": {"tags": ["punk", "hardcore", "pop punk"], "years": (1977, 2010)},
+    "soul": {"tags": ["soul", "motown", "funk"], "years": (1965, 1980)},
+    "funk": {"tags": ["funk", "groove", "disco"], "years": (1970, 1985)},
+    "country": {"tags": ["country", "americana", "bluegrass"], "years": (1970, 2020)},
+    "reggae": {"tags": ["reggae", "dub", "dancehall"], "years": (1975, 2010)},
+    "blues": {"tags": ["blues", "electric blues", "delta blues"], "years": (1950, 2010)},
+    "trance": {"tags": ["trance", "progressive trance", "psytrance"], "years": (1995, 2020)},
+    "synthwave": {"tags": ["synthwave", "retrowave", "electronic"], "years": (2010, 2025)},
+    "dnb": {"tags": ["drum and bass", "jungle", "liquid"], "years": (1995, 2025)},
+    "triphop": {"tags": ["trip hop", "downtempo", "electronic"], "years": (1995, 2010)},
+    "latin": {"tags": ["latin", "reggaeton", "salsa"], "years": (1990, 2025)},
+    "afrobeat": {"tags": ["afrobeat", "afropop", "highlife"], "years": (1970, 2025)},
+}
+
+ADJECTIVES = [
+    "Velvet", "Neon", "Midnight", "Golden", "Silver", "Electric", "Broken", "Crystal",
+    "Static", "Lunar", "Northern", "Paper", "Cosmic", "Hollow", "Wild", "Quiet",
+    "Burning", "Frozen", "Scarlet", "Ocean", "Desert", "City", "Secret", "Slow",
+]
+NOUNS = [
+    "Circuit", "Harbor", "Avenue", "Signal", "Garden", "Machine", "Rivers", "Echoes",
+    "Lanterns", "Drift", "Motel", "Parade", "Satellites", "Chorus", "Vultures", "Orbit",
+    "Wires", "Tides", "Windows", "Pressure", "Bloom", "Chambers", "Static", "Hearts",
+]
+TITLE_NOUNS = [
+    "Night Drive", "Afterglow", "Parallel Lines", "Low Tide", "Neon Rain", "Slow Motion",
+    "Paper Planes", "Cold Light", "Open Road", "Black Glass", "Soft Focus", "Last Train",
+    "Silver Screen", "Deep Water", "Ghost Town", "New Dawn", "Heat Wave", "Blue Hour",
+]
+
+ANCHOR_GENRES: dict[str, list[str]] = defaultdict(list)
+for _anchor in ANCHORS:
+    ANCHOR_GENRES[_anchor.genre].append(_anchor.artist)
+
+
+def _sql_str(value: str | Path) -> str:
+    return str(value).replace("'", "''")
+
+
+def _new_con(db_path: Path, threads: int, memory_limit: str) -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect(str(db_path))
+    con.execute(f"PRAGMA threads={threads}")
+    con.execute(f"PRAGMA memory_limit='{memory_limit}'")
+    con.execute("PRAGMA preserve_insertion_order=false")
+    return con
+
+
+def load_recording_metadata(path: Path) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+    """Read the MusicBrainz recording JSONL dump into compact lookup tables."""
+    if not path.exists():
+        return {}, {}
+    by_mbid: dict[str, dict[str, Any]] = {}
+    artist_tags: dict[str, list[str]] = {}
+    total = 0
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            total += 1
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            mbid = row.get("id")
+            if not mbid:
+                continue
+            credits = row.get("artist-credit") or []
+            artist = (credits[0].get("artist") if credits else {}) or {}
+            artist_name = artist.get("name") or (credits[0].get("name") if credits else "")
+            tag_counter: Counter[str] = Counter()
+            for tag in row.get("tags") or []:
+                tag_counter[str(tag.get("name", ""))] += int(tag.get("count") or 1)
+            for tag in row.get("genres") or []:
+                tag_counter[str(tag.get("name", ""))] += int(tag.get("count") or 1)
+            for tag in artist.get("tags") or []:
+                tag_counter[str(tag.get("name", ""))] += int(tag.get("count") or 1)
+            for tag in artist.get("genres") or []:
+                tag_counter[str(tag.get("name", ""))] += int(tag.get("count") or 1)
+            tags = [name for name, _ in tag_counter.most_common(8) if name]
+            isrcs = [str(value) for value in row.get("isrcs") or [] if value]
+            title = row.get("title") or ""
+            by_mbid[str(mbid)] = {
+                "title": title,
+                "artist_name": artist_name,
+                "artist_mbid": artist.get("id"),
+                "isrc": isrcs[0] if isrcs else None,
+                "tags": tags,
+                "year": None,
+            }
+            if artist_name and tags:
+                key = normalize_text(artist_name)
+                artist_tags.setdefault(key, tags)
+    log.info("recording metadata: %s rows parsed, %s usable", total, len(by_mbid))
+    return by_mbid, artist_tags
+
+
+def load_canonical_metadata(
+    con: duckdb.DuckDBPyConnection,
+    path: Path,
+    wanted_mbids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Join only the canonical rows that belong to our candidate recordings."""
+    if not path.exists() or not wanted_mbids:
+        return {}
+    started = time.time()
+    con.register("wanted_frame", pl.DataFrame({"mbid": sorted(wanted_mbids)}).to_arrow())
+    con.execute(
+        "CREATE OR REPLACE TEMP TABLE wanted_mbids AS "
+        "SELECT DISTINCT mbid FROM wanted_frame"
+    )
+    con.unregister("wanted_frame")
+    columns = (
+        "{id: VARCHAR, artist_credit_id: VARCHAR, artist_mbids: VARCHAR, "
+        "artist_credit_name: VARCHAR, release_mbid: VARCHAR, release_name: VARCHAR, "
+        "recording_mbid: VARCHAR, recording_name: VARCHAR, combined_lookup: VARCHAR, "
+        "score: VARCHAR}"
+    )
+    rows = con.execute(
+        f"""
+        SELECT c.recording_mbid, any_value(c.artist_credit_name) AS artist_name,
+               any_value(c.recording_name) AS title,
+               any_value(c.artist_mbids) AS artist_mbids,
+               any_value(c.release_mbid) AS release_mbid,
+               any_value(c.release_name) AS release_name,
+               max(try_cast(c.score AS BIGINT)) AS score
+        FROM read_csv('{_sql_str(path)}', header=true, all_varchar=true, columns={columns}) c
+        JOIN wanted_mbids w ON w.mbid = c.recording_mbid
+        GROUP BY c.recording_mbid
+        """
+    ).fetchall()
+    result: dict[str, dict[str, Any]] = {}
+    for mbid, artist_name, title, artist_mbids, release_mbid, release_name, _score in rows:
+        if not mbid:
+            continue
+        artist_mbid = (artist_mbids or "").split(";")[0].strip() or None
+        result[str(mbid)] = {
+            "artist_name": artist_name,
+            "title": title,
+            "artist_mbid": artist_mbid,
+            "release_mbid": release_mbid,
+            "release_name": release_name,
+        }
+    log.info("canonical: matched %s recordings in %.1fs", len(result), time.time() - started)
+    return result
+
+
+def _release_year_from_dumps(
+    release_mbids: set[str],
+    core_tar: Path,
+    derived_tar: Path,
+    con: duckdb.DuckDBPyConnection,
+    out_file: Path,
+) -> dict[str, int]:
+    """Map release MBIDs to the release-group first release year.
+
+    The core dump is streamed once and only releases we care about are kept,
+    so memory stays bounded by our candidate set instead of all 30M releases.
+    """
+    if not release_mbids or not core_tar.exists() or not derived_tar.exists():
+        return {}
+    started = time.time()
+    release_to_group: dict[str, int] = {}
+    log.info("years: streaming core release table (%s)", core_tar.name)
+    with tarfile.open(core_tar, mode="r|bz2") as archive:
+        for member in archive:
+            if member.name != "mbdump/release":
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                break
+            for raw in io.TextIOWrapper(handle, encoding="utf-8", errors="replace"):
+                parts = raw.split("\t", 5)
+                if len(parts) < 5:
+                    continue
+                gid = parts[1]
+                if gid in release_mbids:
+                    try:
+                        release_to_group[gid] = int(parts[4])
+                    except ValueError:
+                        continue
+            break
+    log.info("years: %s release ids matched", len(release_to_group))
+
+    wanted_groups = set(release_to_group.values())
+    years: dict[int, int] = {}
+    log.info("years: streaming derived release_group_meta (%s)", derived_tar.name)
+    with tarfile.open(derived_tar, mode="r|bz2") as archive:
+        for member in archive:
+            if member.name != "mbdump/release_group_meta":
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                break
+            for raw in io.TextIOWrapper(handle, encoding="utf-8", errors="replace"):
+                parts = raw.split("\t", 3)
+                if len(parts) < 3:
+                    continue
+                try:
+                    group_id = int(parts[0])
+                except ValueError:
+                    continue
+                if group_id not in wanted_groups:
+                    continue
+                year = parse_year(parts[2])
+                if year:
+                    years[group_id] = year
+            break
+
+    result = {
+        gid: years[group_id]
+        for gid, group_id in release_to_group.items()
+        if group_id in years
+    }
+    if result:
+        frame = pl.DataFrame(
+            {"release_mbid": list(result.keys()), "release_year": list(result.values())}
+        )
+        con.register("release_year_frame", frame.to_arrow())
+        con.execute(
+            f"COPY release_year_frame TO '{_sql_str(out_file)}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        con.unregister("release_year_frame")
+    log.info(
+        "years: %s releases enriched in %.1fs",
+        len(result),
+        time.time() - started,
+    )
+    return result
+
+
+def _load_canonical_lookup(path: Path) -> dict[str, dict[str, Any]]:
+    return {}
+
+
+def _real_recordings(
+    con: duckdb.DuckDBPyConnection, spark_dir: Path
+) -> pl.DataFrame:
+    """Create the listens_clean view and return per-recording aggregates."""
+    parquet_glob = spark_dir / "*.parquet"
+    if not any(spark_dir.glob("*.parquet")):
+        raise FileNotFoundError(f"No Spark parquet shards in {spark_dir}")
+    con.execute(
+        f"""
+        CREATE OR REPLACE VIEW listens_clean AS
+        SELECT
+            listened_at,
+            user_id,
+            recording_mbid,
+            coalesce(nullif(trim(artist_name), ''), 'Unknown Artist') AS artist_name,
+            coalesce(nullif(trim(recording_name), ''), '') AS title,
+            nullif(trim(release_mbid), '') AS release_mbid,
+            nullif(trim(release_name), '') AS release_name,
+            nullif(trim(list_extract(artist_credit_mbids, 1)), '') AS artist_mbid
+        FROM read_parquet('{_sql_str(parquet_glob)}', union_by_name=true)
+        WHERE recording_mbid IS NOT NULL
+          AND user_id IS NOT NULL
+          AND listened_at IS NOT NULL
+          AND coalesce(trim(recording_name), '') <> ''
+        """
+    )
+    total = con.execute("SELECT count(*) FROM listens_clean").fetchone()[0]
+    log.info("real listens: %s rows", f"{total:,}")
+    frame = con.execute(
+        """
+        SELECT recording_mbid,
+               any_value(artist_name) AS artist_name,
+               any_value(title) AS title,
+               any_value(artist_mbid) AS artist_mbid,
+               any_value(release_mbid) AS release_mbid,
+               any_value(release_name) AS release_name,
+               count(DISTINCT user_id) AS listener_count,
+               count(*) AS play_count
+        FROM listens_clean
+        GROUP BY recording_mbid
+        """
+    ).to_arrow_table()
+    return pl.from_arrow(frame)
+
+
+def _synthetic_catalog(
+    users: int = 320,
+    seed: int = 42,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Deterministic catalog with dense genre/session structure for dev tests."""
+    rng = random.Random(seed)
+    catalog: list[dict[str, Any]] = []
+    genre_tracks: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    artist_names: dict[str, list[str]] = {}
+    used_names: set[str] = set()
+
+    def make_artist(genre: str, index: int) -> str:
+        for _ in range(100):
+            candidate = f"{rng.choice(ADJECTIVES)} {rng.choice(NOUNS)}"
+            if candidate not in used_names:
+                used_names.add(candidate)
+                return candidate
+        candidate = f"{genre.title()} Ensemble {index}"
+        used_names.add(candidate)
+        return candidate
+
+    for genre, cfg in GENRES.items():
+        names: list[str] = list(ANCHOR_GENRES.get(genre, []))
+        while len(names) < 14:
+            names.append(make_artist(genre, len(names) + 1))
+        artist_names[genre] = names
+        year_low, year_high = cfg["years"]
+        for artist in names:
+            anchor_tracks = [a for a in ANCHORS if a.artist == artist]
+            track_count = max(3, len(anchor_tracks))
+            for track_index in range(track_count):
+                if track_index < len(anchor_tracks):
+                    anchor = anchor_tracks[track_index]
+                    title = anchor.title
+                    year = anchor.year
+                    tags = list(anchor.tags)
+                    is_anchor = True
+                else:
+                    title = f"{rng.choice(TITLE_NOUNS)} {track_index + 1}"
+                    year = rng.randint(year_low, year_high)
+                    tags = list(cfg["tags"])
+                    is_anchor = False
+                mbid = str(uuid.uuid5(UUID_NS, norm_key(artist, title) + genre))
+                record = {
+                    "recording_mbid": mbid,
+                    "artist_name": artist,
+                    "artist_mbid": str(uuid.uuid5(UUID_NS, "artist:" + artist)),
+                    "title": title,
+                    "release_name": f"{title} - Single",
+                    "release_mbid": None,
+                    "isrc": None,
+                    "tags": tags,
+                    "release_year": year,
+                    "is_anchor": is_anchor,
+                    "source": "synthetic",
+                    "genre": genre,
+                }
+                catalog.append(record)
+                genre_tracks[genre].append(record)
+
+    listens: list[dict[str, Any]] = []
+    base_time = 1_700_000_000
+    for user_index in range(users):
+        primary = rng.choice(list(GENRES))
+        secondary = rng.choice(list(GENRES))
+        user_id = -(user_index + 1)
+        session_count = rng.randint(9, 18)
+        clock = base_time + user_index * 86_400
+        for _session in range(session_count):
+            genre = primary if rng.random() < 0.72 else secondary
+            pool = genre_tracks[genre]
+            artist_pool = artist_names[genre]
+            if rng.random() < 0.2:
+                anchor_tracks = [item for item in pool if item["is_anchor"]]
+                if anchor_tracks:
+                    pool = anchor_tracks + pool[:30]
+            chosen_artists = rng.sample(artist_pool, k=min(len(artist_pool), rng.randint(7, 12)))
+            session_tracks: list[dict[str, Any]] = []
+            for artist in chosen_artists:
+                options = [item for item in pool if item["artist_name"] == artist]
+                if options:
+                    session_tracks.append(rng.choice(options))
+            rng.shuffle(session_tracks)
+            for track in session_tracks[: rng.randint(6, 14)]:
+                clock += rng.randint(90, 320)
+                listens.append(
+                    {
+                        "listened_at": clock,
+                        "user_id": user_id,
+                        "recording_mbid": track["recording_mbid"],
+                        "artist_name": track["artist_name"],
+                        "title": track["title"],
+                        "artist_mbid": track["artist_mbid"],
+                        "release_mbid": track["release_mbid"],
+                        "release_name": track["release_name"],
+                        "source": "synthetic",
+                    }
+                )
+            clock += rng.randint(3600, 96 * 3600)
+
+    # Dedicated fans make the benchmark anchors dense in their genre cluster.
+    for genre in ANCHOR_GENRES:
+        anchors = [item for item in genre_tracks[genre] if item["is_anchor"]]
+        if not anchors:
+            continue
+        for fan in range(36):
+            user_id = -(users + 1000 + len(listens) + fan)
+            clock = base_time + user_id * 1000
+            for _ in range(12):
+                session = [rng.choice(anchors)]
+                artist_pool = artist_names[genre]
+                session += [
+                    rng.choice([item for item in genre_tracks[genre] if item["artist_name"] == artist])
+                    for artist in rng.sample(artist_pool, k=min(10, len(artist_pool)))
+                ]
+                rng.shuffle(session)
+                for track in session[: rng.randint(6, 12)]:
+                    clock += rng.randint(120, 300)
+                    listens.append(
+                        {
+                            "listened_at": clock,
+                            "user_id": user_id,
+                            "recording_mbid": track["recording_mbid"],
+                            "artist_name": track["artist_name"],
+                            "title": track["title"],
+                            "artist_mbid": track["artist_mbid"],
+                            "release_mbid": None,
+                            "release_name": track["release_name"],
+                            "source": "synthetic",
+                        }
+                    )
+                clock += rng.randint(7200, 120000)
+
+    track_frame = pl.DataFrame(catalog).unique(subset=["recording_mbid"], keep="first")
+    listen_frame = pl.DataFrame(listens).unique(
+        subset=["user_id", "recording_mbid", "listened_at"], keep="first"
+    )
+    listen_frame = listen_frame.with_columns(
+        pl.from_epoch("listened_at", time_unit="s").alias("listened_at")
+    )
+    log.info(
+        "synthetic: %s tracks, %s listens, %s users",
+        f"{track_frame.height:,}",
+        f"{listen_frame.height:,}",
+        f"{listen_frame['user_id'].n_unique():,}",
+    )
+    return track_frame, listen_frame
+
+
+def _merge_track_metadata(
+    recordings: pl.DataFrame,
+    metadata: dict[str, dict[str, Any]],
+    canonical: dict[str, dict[str, Any]],
+    artist_tags: dict[str, list[str]],
+) -> pl.DataFrame:
+    rows: list[dict[str, Any]] = []
+    for row in recordings.iter_rows(named=True):
+        mbid = row["recording_mbid"]
+        meta = metadata.get(mbid, {})
+        canon = canonical.get(mbid, {})
+        artist_name = canon.get("artist_name") or meta.get("artist_name") or row["artist_name"]
+        title = canon.get("title") or meta.get("title") or row["title"]
+        tags = split_tags(meta.get("tags") or [])
+        if not tags:
+            tags = split_tags(artist_tags.get(normalize_text(artist_name), []))
+        rows.append(
+            {
+                **row,
+                "artist_name": artist_name,
+                "title": title,
+                "artist_mbid": canon.get("artist_mbid") or row.get("artist_mbid") or meta.get("artist_mbid"),
+                "release_mbid": canon.get("release_mbid") or row.get("release_mbid"),
+                "release_name": canon.get("release_name") or row.get("release_name"),
+                "isrc": meta.get("isrc"),
+                "tags": tags,
+                "release_year": meta.get("year"),
+                "is_anchor": False,
+                "source": "listenbrainz",
+                "genre": None,
+            }
+        )
+    return pl.DataFrame(rows)
+
+
+def _select_tracks(
+    tracks: pl.DataFrame,
+    target_tracks: int,
+    min_listeners: int,
+) -> pl.DataFrame:
+    if "tags" not in tracks.columns:
+        tracks = tracks.with_columns(pl.lit([], dtype=pl.List(pl.String)).alias("tags"))
+    tracks = tracks.with_columns(
+        pl.struct(["artist_name", "title"])
+        .map_elements(
+            lambda value: norm_key(value["artist_name"], value["title"]),
+            return_dtype=pl.String,
+        )
+        .alias("norm_key")
+    )
+    tracks = tracks.filter(pl.col("norm_key").str.len_chars() > 1)
+    tracks = tracks.filter(pl.col("listener_count") >= min_listeners)
+    # Keep anchors ahead of a duplicate real recording, then the most listened.
+    tracks = tracks.sort(
+        ["is_anchor", "listener_count", "play_count"],
+        descending=[True, True, True],
+    ).unique(subset=["norm_key"], keep="first", maintain_order=True)
+    if target_tracks:
+        tracks = tracks.sort(
+            ["listener_count", "play_count"], descending=[True, True]
+        ).head(target_tracks)
+    tracks = tracks.sort(["listener_count", "play_count"], descending=[True, True])
+    return tracks
+
+
+def _add_ids(tracks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    tracks = tracks.with_row_index("track_id")
+    tracks = tracks.with_columns(
+        pl.col("track_id").cast(pl.Int64),
+        pl.struct(["artist_name"]).map_elements(
+            lambda value: normalize_text(value["artist_name"]), return_dtype=pl.String
+        ).alias("norm_artist"),
+        pl.struct(["title"]).map_elements(
+            lambda value: normalize_text(value["title"]), return_dtype=pl.String
+        ).alias("norm_title"),
+    )
+    tracks = tracks.with_columns(
+        pl.col("artist_mbid").fill_null("").alias("artist_mbid_clean"),
+        pl.col("norm_artist").alias("artist_key"),
+    ).with_columns(
+        pl.when(pl.col("artist_mbid_clean").str.len_chars() > 0)
+        .then(pl.col("artist_mbid_clean"))
+        .otherwise(pl.col("artist_key"))
+        .alias("artist_key")
+    )
+    tracks = tracks.with_columns(
+        (pl.col("listener_count").rank(method="average") / max(tracks.height, 1)).alias(
+            "popularity"
+        )
+    )
+    artist_stats = (
+        tracks.group_by("artist_key")
+        .agg(
+            pl.col("artist_name").mode().first().alias("name"),
+            pl.col("artist_mbid_clean").mode().first().alias("artist_mbid"),
+            pl.col("listener_count").sum().alias("artist_listeners"),
+            pl.len().alias("track_count"),
+        )
+        .sort("artist_listeners", descending=True)
+        .with_row_index("artist_id")
+        .with_columns(
+            (
+                pl.col("artist_listeners").rank(method="average")
+                / max(tracks.select(pl.col("artist_key").n_unique()).item(), 1)
+            ).alias("popularity"),
+            pl.struct(["name"])
+            .map_elements(
+                lambda value: normalize_text(value["name"]), return_dtype=pl.String
+            )
+            .alias("norm_name"),
+        )
+    )
+    artists = artist_stats.select(
+        pl.col("artist_id").cast(pl.Int64),
+        pl.col("artist_mbid").replace("", None).alias("artist_mbid"),
+        pl.col("name").alias("name"),
+        pl.col("norm_name"),
+        pl.col("popularity").cast(pl.Float64),
+        pl.col("track_count"),
+    )
+    tracks = tracks.join(
+        artist_stats.select("artist_key", "artist_id"), on="artist_key", how="left"
+    )
+    return tracks, artists
+
+
+def _write_sessions_and_interactions(
+    con: duckdb.DuckDBPyConnection,
+    tracks: pl.DataFrame,
+    synth_listens: pl.DataFrame,
+    out_dir: Path,
+) -> dict[str, int]:
+    con.register("tracks_frame", tracks.select("track_id", "recording_mbid").to_arrow())
+    con.execute(
+        f"COPY tracks_frame TO '{_sql_str(out_dir / 'track_index.parquet')}' "
+        "(FORMAT PARQUET, COMPRESSION ZSTD)"
+    )
+    if synth_listens.height:
+        con.register("synth_listens_frame", synth_listens.to_arrow())
+        con.execute(
+            "CREATE OR REPLACE TABLE synth_listens AS "
+            "SELECT user_id, recording_mbid, listened_at FROM synth_listens_frame"
+        )
+        con.unregister("synth_listens_frame")
+    else:
+        con.execute(
+            "CREATE OR REPLACE TABLE synth_listens "
+            "(user_id BIGINT, recording_mbid VARCHAR, listened_at TIMESTAMP)"
+        )
+
+    con.execute(
+        """
+        CREATE OR REPLACE TABLE indexed AS
+        SELECT user_id, track_id, listened_at FROM (
+            SELECT r.user_id, t.track_id, r.listened_at
+            FROM listens_clean r
+            JOIN tracks_frame t ON t.recording_mbid = r.recording_mbid
+            UNION ALL
+            SELECT s.user_id, t.track_id, s.listened_at
+            FROM synth_listens s
+            JOIN tracks_frame t ON t.recording_mbid = s.recording_mbid
+        )
+        """
+    )
+    indexed = con.execute("SELECT count(*) FROM indexed").fetchone()[0]
+    con.execute(
+        f"""
+        COPY (
+            SELECT user_id, track_id, count(*) AS plays
+            FROM indexed
+            GROUP BY user_id, track_id
+        ) TO '{_sql_str(out_dir / 'interactions.parquet')}'
+        (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.execute(
+        f"""
+        COPY (
+            WITH ordered AS (
+                SELECT user_id, track_id, listened_at,
+                       lag(listened_at) OVER (
+                           PARTITION BY user_id ORDER BY listened_at, track_id
+                       ) AS prev_listen
+                FROM indexed
+            ), marked AS (
+                SELECT *,
+                       CASE WHEN prev_listen IS NULL
+                                 OR date_diff('second', prev_listen, listened_at) > 1800
+                            THEN 1 ELSE 0 END AS new_session
+                FROM ordered
+            ), numbered AS (
+                SELECT *,
+                       sum(new_session) OVER (
+                           PARTITION BY user_id ORDER BY listened_at, track_id
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                       ) AS session_num
+                FROM marked
+            ), sized AS (
+                SELECT *,
+                       count(*) OVER (PARTITION BY user_id, session_num) AS session_size
+                FROM numbered
+            )
+            SELECT
+                CAST(user_id AS VARCHAR) || ':' || CAST(session_num AS VARCHAR) AS session_id,
+                CAST(user_id AS VARCHAR) AS user_id,
+                track_id,
+                row_number() OVER (
+                    PARTITION BY user_id, session_num ORDER BY listened_at, track_id
+                ) AS position,
+                listened_at
+            FROM sized
+            WHERE session_size BETWEEN 2 AND 200
+            ORDER BY user_id, session_num, position
+        ) TO '{_sql_str(out_dir / 'sessions.parquet')}'
+        (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    sessions = con.execute(
+        f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')"
+    ).fetchone()[0]
+    interactions = con.execute(
+        f"SELECT count(*) FROM read_parquet('{_sql_str(out_dir / 'interactions.parquet')}')"
+    ).fetchone()[0]
+    return {
+        "indexed_listens": int(indexed),
+        "sessions": int(sessions),
+        "interactions": int(interactions),
+    }
+
+
+def prepare(
+    raw_dir: Path,
+    out_dir: Path,
+    *,
+    tier: str,
+    dev: bool,
+    target_tracks: int = 0,
+    min_listeners: int = -1,
+    memory_limit: str = "4GB",
+    threads: int | None = None,
+    skip_synthetic: bool = False,
+) -> dict[str, Any]:
+    started = time.time()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    threads = threads or cpu_count()
+    if target_tracks <= 0:
+        target_tracks = 0 if dev else TIER_TARGETS[tier]
+    if min_listeners < 0:
+        min_listeners = 1 if dev else 2
+
+    db_path = out_dir / "prepare.duckdb"
+    if db_path.exists():
+        db_path.unlink()
+    con = _new_con(db_path, threads, memory_limit)
+    try:
+        real = _real_recordings(con, raw_dir / "spark")
+        log.info("real recordings: %s candidates", f"{real.height:,}")
+
+        metadata, artist_tags = load_recording_metadata(raw_dir / "mb" / "recording.jsonl")
+        canonical_path = raw_dir / "mb" / "canonical.csv"
+        if not canonical_path.exists():
+            canonical_path = raw_dir / "mb" / "canonical_sample.csv"
+        wanted = set(real["recording_mbid"].to_list())
+        canonical = load_canonical_metadata(con, canonical_path, wanted)
+
+        real = _merge_track_metadata(real, metadata, canonical, artist_tags)
+        synth_tracks = pl.DataFrame()
+        synth_listens = pl.DataFrame()
+        if dev and not skip_synthetic:
+            synth_tracks, synth_listens = _synthetic_catalog()
+        if synth_tracks.height:
+            # Synthetic rows already carry listener/play counts after aggregation.
+            counts = synth_listens.group_by("recording_mbid").agg(
+                pl.col("user_id").n_unique().alias("listener_count"),
+                pl.len().alias("play_count"),
+            )
+            synth_tracks = synth_tracks.join(counts, on="recording_mbid", how="left").with_columns(
+                pl.col("listener_count").fill_null(0),
+                pl.col("play_count").fill_null(0),
+            )
+            synth_tracks = synth_tracks.with_columns(
+                pl.col("release_year").cast(pl.Int64)
+            )
+        else:
+            synth_tracks = pl.DataFrame(
+                schema={
+                    "recording_mbid": pl.String,
+                    "artist_name": pl.String,
+                    "artist_mbid": pl.String,
+                    "title": pl.String,
+                    "release_name": pl.String,
+                    "release_mbid": pl.String,
+                    "isrc": pl.String,
+                    "tags": pl.List(pl.String),
+                    "release_year": pl.Int64,
+                    "is_anchor": pl.Boolean,
+                    "source": pl.String,
+                    "genre": pl.String,
+                    "listener_count": pl.Int64,
+                    "play_count": pl.Int64,
+                }
+            )
+
+        tracks = pl.concat([real, synth_tracks], how="diagonal_relaxed")
+        tracks = tracks.with_columns(
+            pl.col("release_year").cast(pl.Int64, strict=False),
+            pl.col("is_anchor").fill_null(False),
+            pl.col("tags").fill_null([]),
+        )
+        tracks = _select_tracks(tracks, target_tracks, min_listeners)
+        log.info("selected tracks: %s", f"{tracks.height:,}")
+        tracks, artists = _add_ids(tracks)
+
+        # Fill missing release years from MusicBrainz core/derived dumps when available.
+        years_file = out_dir / "release_years.parquet"
+        if not years_file.exists():
+            release_mbids = set(
+                tracks.filter(pl.col("release_mbid").is_not_null())
+                .get_column("release_mbid")
+                .unique()
+                .to_list()
+            )
+            _release_year_from_dumps(
+                release_mbids,
+                raw_dir / "mb" / "mbdump.tar.bz2",
+                raw_dir / "mb" / "mbdump-derived.tar.bz2",
+                con,
+                years_file,
+            )
+        if years_file.exists():
+            con.register("year_lookup", pl.read_parquet(years_file).to_arrow())
+            con.register("tracks_with_release", tracks.select("track_id", "release_mbid").to_arrow())
+            years = {
+                row[0]: row[1]
+                for row in con.execute(
+                    """
+                    SELECT t.track_id, y.release_year
+                    FROM tracks_with_release t
+                    JOIN year_lookup y USING (release_mbid)
+                    WHERE t.release_mbid IS NOT NULL
+                    """
+                ).fetchall()
+            }
+            con.unregister("year_lookup")
+            con.unregister("tracks_with_release")
+            if years:
+                tracks = tracks.with_columns(
+                    pl.coalesce(
+                        pl.col("release_year"),
+                        pl.col("track_id").replace_strict(years, default=None, return_dtype=pl.Int64),
+                    ).alias("release_year")
+                )
+                tracks = tracks.with_columns(
+                    pl.col("release_year")
+                    .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
+                    .alias("era_bucket")
+                )
+            else:
+                tracks = tracks.with_columns(
+                    pl.col("release_year")
+                    .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
+                    .alias("era_bucket")
+                )
+        else:
+            tracks = tracks.with_columns(
+                pl.col("release_year")
+                .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
+                .alias("era_bucket")
+            )
+
+        tracks = tracks.with_columns(
+            pl.col("tags")
+            .map_elements(lambda values: tags_to_str(values), return_dtype=pl.String)
+            .alias("tags"),
+            pl.col("title").fill_null(""),
+            pl.col("artist_name").fill_null("Unknown Artist"),
+            pl.col("isrc").cast(pl.String, strict=False),
+            pl.col("recording_mbid").cast(pl.String),
+        )
+        tracks = tracks.unique(subset=["track_id"], keep="first").sort("track_id")
+        artists = artists.sort("artist_id")
+
+        tracks.select(
+            "track_id",
+            "recording_mbid",
+            "isrc",
+            "artist_id",
+            "artist_key",
+            "artist_mbid",
+            "artist_name",
+            "title",
+            "norm_artist",
+            "norm_title",
+            "norm_key",
+            "release_year",
+            "era_bucket",
+            "popularity",
+            "tags",
+            "listener_count",
+            "play_count",
+            "is_anchor",
+            "source",
+        ).write_parquet(out_dir / "tracks.parquet", compression="zstd")
+        artists.write_parquet(out_dir / "artists.parquet", compression="zstd")
+
+        stats = _write_sessions_and_interactions(con, tracks, synth_listens, out_dir)
+        report = {
+            "mode": "dev" if dev else "full",
+            "tier": tier,
+            "tracks": tracks.height,
+            "artists": artists.height,
+            "synthetic_tracks": synth_tracks.height,
+            "target_tracks": target_tracks or None,
+            "min_listeners": min_listeners,
+            **stats,
+            "seconds": round(time.time() - started, 2),
+            "built_at": iso_z(utc_now()),
+        }
+        write_json(out_dir / "prepare_report.json", report)
+        log.info(
+            "prepared %s tracks / %s artists / %s sessions in %.1fs",
+            f"{tracks.height:,}",
+            f"{artists.height:,}",
+            f"{stats['sessions']:,}",
+            time.time() - started,
+        )
+        return report
+    finally:
+        con.close()
+        for temp in ("prepare.duckdb.wal",):
+            path = out_dir / temp
+            if path.exists():
+                path.unlink()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw", type=Path, default=Path("build/dev/raw"))
+    parser.add_argument("--out", type=Path, default=Path("build/dev/prepared"))
+    parser.add_argument("--tier", choices=sorted(TIER_TARGETS), default="lite")
+    parser.add_argument("--dev", action="store_true")
+    parser.add_argument("--target-tracks", type=int, default=0)
+    parser.add_argument("--min-listeners", type=int, default=-1)
+    parser.add_argument("--memory-limit", default="4GB")
+    parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--skip-synthetic", action="store_true")
+    parser.add_argument("--log-level", default="INFO")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.log_level)
+    report = prepare(
+        args.raw,
+        args.out,
+        tier=args.tier,
+        dev=args.dev,
+        target_tracks=args.target_tracks,
+        min_listeners=args.min_listeners,
+        memory_limit=args.memory_limit,
+        threads=args.threads or None,
+        skip_synthetic=args.skip_synthetic,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

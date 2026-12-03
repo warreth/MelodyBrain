@@ -1,0 +1,161 @@
+"""Modal app for the MelodyFlow training pipeline.
+
+Cron: monthly on the 2nd at 03:00 UTC, train Lite and Deep, run the mandatory
+evaluate.py gate and publish only when the gate passes.
+
+Useful commands:
+    modal run modal_app.py --dev
+    modal run modal_app.py --tier lite
+    modal deploy modal_app.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import modal
+
+APP_NAME = "melodyflow-trainer"
+app = modal.App(APP_NAME)
+
+TRAINER_ROOT = "/root/trainer"
+CACHE_ROOT = "/cache"
+HF_SECRET = modal.Secret.from_name("hf-secret")
+CACHE = modal.Volume.from_name("melodyflow-cache", create_if_missing=True)
+
+_BASE_IMAGE = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install_from_pyproject("pyproject.toml")
+    .add_local_dir(
+        ".",
+        remote_path=TRAINER_ROOT,
+        ignore=[
+            ".venv/**",
+            "build/**",
+            "__pycache__/**",
+            "**/__pycache__/**",
+            "*.pyc",
+            ".pytest_cache/**",
+            ".ruff_cache/**",
+            "private/**",
+        ],
+    )
+    .workdir(TRAINER_ROOT)
+)
+GPU_IMAGE = _BASE_IMAGE.pip_install_from_pyproject(
+    "pyproject.toml", optional_dependencies=["gpu"]
+)
+
+DEFAULT_SHARDS = {"lite": 150_000, "deep": 450_000}
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=8,
+    memory=16_384,
+    timeout=3_600,
+    volumes={CACHE_ROOT: CACHE},
+)
+def train_dev(publish: bool = False) -> dict:
+    from src.pipeline import run_pipeline
+
+    return run_pipeline(
+        Path(CACHE_ROOT) / "build" / "dev",
+        tier="lite",
+        dev=True,
+        memory_limit="12GB",
+        publish_bundle=publish,
+        repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+        log_level="INFO",
+    )
+
+
+@app.function(
+    image=GPU_IMAGE,
+    gpu="L4",
+    cpu=8,
+    memory=65_536,
+    ephemeral_disk=150 * 1024,
+    timeout=6 * 60 * 60,
+    volumes={CACHE_ROOT: CACHE},
+    secrets=[HF_SECRET],
+)
+def train_tier(tier: str = "lite", publish: bool = True) -> dict:
+    """Train one production tier on its own 150 GB ephemeral disk."""
+    from src.pipeline import run_pipeline
+
+    out_dir = Path(CACHE_ROOT) / "build" / tier
+    return run_pipeline(
+        out_dir,
+        tier=tier,
+        dev=False,
+        max_spark_shards=DEFAULT_SHARDS.get(tier, 150_000),
+        publish_bundle=publish,
+        repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+        gpu=True,
+        memory_limit="58GB",
+        log_level="INFO",
+    )
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=2,
+    memory=4_096,
+    timeout=24 * 60 * 60,
+    volumes={CACHE_ROOT: CACHE},
+    secrets=[HF_SECRET],
+    schedule=modal.Cron("0 3 2 * *"),
+)
+def monthly() -> dict:
+    """Monthly retrain. A tier that fails evaluate.py is not published."""
+    results = {}
+    for tier in ("lite", "deep"):
+        try:
+            results[tier] = train_tier.remote(tier=tier, publish=True)
+        except Exception as exc:  # pragma: no cover - remote orchestration
+            results[tier] = {"error": repr(exc)}
+    return results
+
+
+@app.local_entrypoint()
+def main(
+    dev: bool = True,
+    tier: str = "lite",
+    publish: bool = False,
+    max_spark_shards: int = 0,
+) -> None:
+    if dev:
+        from src.pipeline import run_pipeline
+
+        summary = run_pipeline(
+            Path("build/dev"),
+            tier="lite",
+            dev=True,
+            publish_bundle=publish,
+            log_level="INFO",
+        )
+        print(json.dumps(summary, indent=2, default=str))
+        return
+
+    if max_spark_shards:
+        # A one-off run with a custom shard cap; the scheduled job uses defaults.
+        from src.pipeline import run_pipeline
+
+        summary = run_pipeline(
+            Path(CACHE_ROOT) / "build" / tier,
+            tier=tier,
+            dev=False,
+            max_spark_shards=max_spark_shards,
+            publish_bundle=publish,
+            repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+            gpu=True,
+            memory_limit="58GB",
+            log_level="INFO",
+        )
+        print(json.dumps(summary, indent=2, default=str))
+        return
+
+    print(json.dumps(train_tier.remote(tier=tier, publish=publish), indent=2, default=str))

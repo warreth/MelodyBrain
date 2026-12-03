@@ -114,6 +114,19 @@ public sealed class BrainSnapshot : IDisposable
         return meta;
     }
 
+    /// <summary>Warms SQLite, FTS and USearch pages before the first request.</summary>
+    public void Prewarm()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM tracks";
+        command.ExecuteScalar();
+        if (TracksIndex.Size() > 0 && GetTrackVector(0) is { } vector)
+        {
+            SearchTracks(vector, 5);
+        }
+    }
+
     public TrackRecord? GetTrack(long trackId)
     {
         using var connection = Open();

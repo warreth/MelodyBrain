@@ -69,6 +69,11 @@ builder.Services.AddSingleton<ModelUpdater>();
 
 var app = builder.Build();
 
+using (var warmLease = app.Services.GetRequiredService<BrainStore>().Acquire())
+{
+    warmLease.Snapshot.Prewarm();
+}
+
 app.UseExceptionHandler(errorApp =>
 {
     errorApp.Run(async context =>

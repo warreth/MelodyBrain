@@ -1,4 +1,5 @@
 using MelodyFlow.Api.Engine;
+using MelodyFlow.Api.Infrastructure;
 using MelodyFlow.Api.Models;
 using MelodyFlow.Api.Updater;
 using Microsoft.AspNetCore.Diagnostics;
@@ -103,6 +104,7 @@ app.UseSwaggerUI(options =>
 });
 
 app.MapControllers();
+app.Lifetime.ApplicationStarted.Register(() => StartupWarmup.Run(app));
 app.MapGet("/", () => Results.Redirect("/swagger"));
 app.MapGet("/health", (BrainStore store, IHostEnvironment environment) =>
 {

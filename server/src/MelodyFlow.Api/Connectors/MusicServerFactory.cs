@@ -1,0 +1,41 @@
+using MelodyFlow.Api.Configuration;
+
+namespace MelodyFlow.Api.Connectors;
+
+public sealed class MusicServerFactory
+{
+    private readonly AppConfigStore _config;
+    private readonly IHttpClientFactory _httpClientFactory;
+
+    public MusicServerFactory(AppConfigStore config, IHttpClientFactory httpClientFactory)
+    {
+        _config = config;
+        _httpClientFactory = httpClientFactory;
+    }
+
+    public IMusicServer? Create() => Create(_config.GetSettings());
+
+    public IMusicServer? Create(AppSettings settings)
+    {
+        var provider = (settings.MusicServerProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider is "none" or "" || string.IsNullOrWhiteSpace(settings.MusicServerUrl))
+        {
+            return null;
+        }
+
+        var connection = new ServerConnection(
+            provider,
+            settings.MusicServerUrl.Trim(),
+            settings.MusicServerApiKey,
+            settings.MusicServerUsername,
+            settings.MusicServerPassword,
+            settings.MusicServerUserId);
+        var client = _httpClientFactory.CreateClient("MusicServer");
+        return provider switch
+        {
+            "jellyfin" => new JellyfinConnector(client, connection),
+            "navidrome" or "opensubsonic" or "subsonic" => new OpenSubsonicConnector(client, connection),
+            _ => null,
+        };
+    }
+}

@@ -25,9 +25,9 @@ public sealed class PlaylistsController : ControllerBase
         {
             return Ok(await _library.GetPlaylistsAsync(cancellationToken));
         }
-        catch (InvalidOperationException exception)
+        catch (InvalidOperationException)
         {
-            return BadRequest(new { message = exception.Message });
+            return Ok(Array.Empty<PlaylistSummaryDto>());
         }
     }
 

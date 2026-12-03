@@ -58,7 +58,7 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Equal(JsonValueKind.Array, recentJson.RootElement.GetProperty("items").ValueKind);
 
         var playlists = await _client.GetAsync("/api/playlists");
-        Assert.Equal(HttpStatusCode.BadRequest, playlists.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, playlists.StatusCode);
     }
 
     [Fact]

@@ -40,7 +40,7 @@ def model_version(now: datetime | None = None) -> str:
 _BRACKET_RE = re.compile(r"[\(\[\{].*?[\)\]\}]", re.UNICODE)
 _FEAT_RE = re.compile(r"\b(feat|featuring|ft)\b\.?\s+.*$", re.IGNORECASE)
 _REMASTER_RE = re.compile(
-    r"\s*[-–—]\s*(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*$",
+    r"\s*[-\u2013\u2014]\s*(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*$",
     re.IGNORECASE,
 )
 _NOISE_WORDS = {

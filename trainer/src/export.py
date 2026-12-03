@@ -232,8 +232,11 @@ def export(
     version: str,
     repo_id: str,
     dev: bool,
+    channel: str = "stable",
     sources: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if channel not in {"stable", "beta"}:
+        raise ValueError("channel must be 'stable' or 'beta'")
     started = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle_dir = out_dir / "bundle"
@@ -267,6 +270,7 @@ def export(
         "metric": USSEARCH_SETTINGS["metric"],
         "dtype": USSEARCH_SETTINGS["dtype"],
         "format_version": "1",
+        "channel": channel,
     }
     log.info("sqlite: writing %s tracks / %s artists", f"{tracks.height:,}", f"{artists.height:,}")
     sqlite_report = _build_sqlite(bundle_dir / "brain.sqlite", tracks, artists, meta)
@@ -297,6 +301,7 @@ def export(
         "expansion_add": USSEARCH_SETTINGS["expansion_add"],
         "expansion_search": USSEARCH_SETTINGS["expansion_search"],
         "normalized": True,
+        "channel": channel,
         "signals": {"bm25_als": 0.50, "session_item2vec": 0.35, "tag_era_svd": 0.15},
         "training": {
             "factors": train_report.get("factors"),
@@ -327,7 +332,7 @@ def export(
                 "sha256": digest,
                 "url": (
                     f"https://huggingface.co/datasets/{repo_id}/resolve/main/"
-                    f"{tar_path.name}"
+                    f"{'beta/' if channel == 'beta' else ''}{tar_path.name}"
                 ),
             }
         },
@@ -338,6 +343,7 @@ def export(
     report = {
         "tier": tier,
         "version": version,
+        "channel": channel,
         "dev": dev,
         "tracks": tracks.height,
         "artists": artists.height,
@@ -375,6 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-id",
         default=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
     )
+    parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--log-level", default="INFO")
     return parser
@@ -398,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         version=version,
         repo_id=args.repo_id,
         dev=args.dev,
+        channel=args.channel,
         sources=sources,
     )
     print(json.dumps(report, indent=2))

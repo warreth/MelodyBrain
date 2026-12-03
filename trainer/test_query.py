@@ -25,14 +25,14 @@ def _format_row(index: int, row: dict[str, Any]) -> str:
     year = row.get("release_year")
     year_text = f" ({year})" if year else ""
     return (
-        f"{index:>2}. {row['score']:.4f}  {row['artist_name']} — {row['title']}"
+        f"{index:>2}. {row['score']:.4f}  {row['artist_name']} - {row['title']}"
         f"{year_text}  [tags: {tags}]"
     )
 
 
 def _print_result(bundle: Bundle, seed: dict[str, Any] | None, method: str, fallback: dict[str, Any] | None, rows: list[dict[str, Any]]) -> None:
     if seed:
-        print(f"Seed: {seed['artist_name']} — {seed['title']} (track_id={seed['track_id']}, via {method})")
+        print(f"Seed: {seed['artist_name']} - {seed['title']} (track_id={seed['track_id']}, via {method})")
         print(f"      mbid={seed.get('recording_mbid')} isrc={seed.get('isrc')} tags={seed.get('tags')}")
     elif fallback:
         artist = fallback["artist"]

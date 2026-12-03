@@ -15,7 +15,7 @@ from typing import Any
 
 from .anchors import ANCHORS
 from .query import Bundle
-from .utils import setup_logging
+from .utils import setup_logging, write_json
 
 log = logging.getLogger("melodyflow.evaluate")
 
@@ -43,7 +43,7 @@ def evaluate_bundle(
             if seed is None:
                 results.append(
                     {
-                        "anchor": f"{anchor.artist} — {anchor.title}",
+                        "anchor": f"{anchor.artist}: {anchor.title}",
                         "genre": anchor.genre,
                         "found": False,
                         "resolution": method,
@@ -66,7 +66,7 @@ def evaluate_bundle(
             )
             results.append(
                 {
-                    "anchor": f"{anchor.artist} — {anchor.title}",
+                    "anchor": f"{anchor.artist}: {anchor.title}",
                     "genre": anchor.genre,
                     "found": True,
                     "resolution": method,
@@ -131,7 +131,7 @@ def _print_human(report: dict[str, Any]) -> None:
         )
         for position, row in enumerate(result["top"], start=1):
             print(
-                f"  {position:>2}. {row['score']:.4f}  {row['artist']} — {row['title']} "
+                f"  {position:>2}. {row['score']:.4f}  {row['artist']} - {row['title']} "
                 f"[{row['tags'] or '-'}]"
             )
     print()
@@ -147,6 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--min-anchor-matches", type=int, default=10)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--report", type=Path, default=None)
     parser.add_argument("--log-level", default="INFO")
     return parser
 
@@ -160,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         dev=args.dev,
         min_anchor_matches=args.min_anchor_matches,
     )
+    if args.report is not None:
+        write_json(args.report, report)
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

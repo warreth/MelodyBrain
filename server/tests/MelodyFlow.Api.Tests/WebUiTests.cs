@@ -52,6 +52,10 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         var status = await _client.GetAsync("/api/library/status");
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);
 
+        var model = await _client.GetFromJsonAsync<MelodyFlow.Api.Models.ModelInfo>("/api/model");
+        Assert.NotNull(model);
+        Assert.True(model.BundleBytes > 0);
+
         var recent = await _client.GetAsync("/api/library/recent?limit=5");
         Assert.Equal(HttpStatusCode.OK, recent.StatusCode);
         using var recentJson = JsonDocument.Parse(await recent.Content.ReadAsStringAsync());

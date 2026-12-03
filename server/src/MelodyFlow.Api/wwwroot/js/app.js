@@ -15,13 +15,26 @@ const state = {
   view: "discover",
   settings: null,
   model: null,
-  selectedTrack: null,
+  selectedSeed: null,
   searchResults: [],
+  searchIndex: -1,
+  searchToken: 0,
+  searchTimer: null,
+  searchFallback: null,
   history: [],
+  radioItems: [],
+  discoverItems: [],
+  mixes: [],
   playlists: [],
   playlist: null,
   suggestions: [],
   selectedSuggestions: new Set(),
+  suggestionToken: 0,
+  suggestionTimer: null,
+  trackCache: new Map(),
+  downloads: new Map(),
+  downloadsTimer: null,
+  downloadBarHidden: false,
   updateAvailable: false,
   updateTimer: null,
   toastTimer: null,
@@ -33,47 +46,98 @@ function setStatus(element, message, tone = "neutral") {
   element.dataset.tone = tone;
 }
 
-function showToast(message) {
+function showToast(message, tone = "neutral") {
   const toast = $("#toast");
   if (!toast) return;
   toast.textContent = message;
+  toast.dataset.tone = tone;
   toast.classList.add("is-visible");
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 5200);
+  state.toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 5000);
 }
 
 function formatNumber(value) {
   return typeof value === "number" ? value.toLocaleString() : String(value ?? "");
 }
 
-function shortSha(value) {
-  return value ? `${value.slice(0, 10)}...` : "n/a";
+function formatBytes(value) {
+  if (!Number.isFinite(value) || value <= 0) return "unknown";
+  const units = ["B", "KB", "MB", "GB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size.toFixed(size >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
-function detailTags(tags) {
-  return tags
-    ? tags.split(",").map((tag) => tag.trim()).filter(Boolean).slice(0, 3).join(", ")
+function shortSha(value) {
+  return value ? `${value.slice(0, 10)}...` : "unknown";
+}
+
+function tagList(tags) {
+  return (tags || "")
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function tagsMarkup(tags) {
+  const values = tagList(tags);
+  return values.length
+    ? `<span class="track-tags">${values.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</span>`
     : "";
+}
+
+function activeJob(trackId) {
+  return state.downloads.get(Number(trackId)) || null;
+}
+
+function trackState(item) {
+  const job = activeJob(item.trackId);
+  if (job) {
+    const status = (job.status || "").toLowerCase();
+    if (status === "queued") return { label: "Queued", tone: "queued" };
+    if (status === "downloading") return { label: "Downloading", tone: "downloading" };
+    if (status === "completed") return { label: "Downloaded", tone: "downloaded" };
+    if (status === "failed") return { label: "Download failed", tone: "failed" };
+  }
+  return item.inLibrary
+    ? { label: "In library", tone: "library" }
+    : { label: "Missing", tone: "missing" };
 }
 
 function trackRow(item, index, options = {}) {
-  const badge = item.inLibrary
-    ? '<span class="badge badge--library">In library</span>'
-    : '<span class="badge badge--new">New</span>';
+  state.trackCache.set(Number(item.trackId), item);
+  const status = trackState(item);
   const score = Number.isFinite(item.score)
-    ? `<span class="track-score">${item.score.toFixed(3)}</span>`
+    ? `<span class="track-score" title="Similarity score">${item.score.toFixed(3)}</span>`
     : "";
   const checkbox = options.selectable
-    ? `<input type="checkbox" data-suggestion-id="${item.trackId}" aria-label="Select ${esc(item.title)}">`
+    ? `<input class="track-check" type="checkbox" data-suggestion-id="${Number(item.trackId)}" aria-label="Select ${esc(item.title)}">`
     : `<span class="track-index">${String(index + 1).padStart(2, "0")}</span>`;
+  const job = activeJob(item.trackId);
+  const downloadAction = !item.inLibrary && (!job || (job.status || "").toLowerCase() === "failed")
+    ? `<button class="row-action" type="button" data-action="download" data-track-id="${Number(item.trackId)}">Download</button>`
+    : "";
   return `
-    <div class="track-row${options.selectable ? " suggestion-row" : ""}" data-track-row="${item.trackId}">
+    <div class="track-row${options.selectable ? " suggestion-row" : ""}" data-track-row="${Number(item.trackId)}">
       ${checkbox}
       <div class="track-main">
         <span class="track-title">${esc(item.title)}</span>
-        <span class="track-byline">${esc(item.artistName)}${item.releaseYear ? `, ${item.releaseYear}` : ""}${detailTags(item.tags) ? `, ${esc(detailTags(item.tags))}` : ""}</span>
+        <span class="track-byline">${esc(item.artistName || "Unknown artist")}${item.releaseYear ? ` <span class="byline-separator">/</span> ${esc(item.releaseYear)}` : ""}</span>
+        ${tagsMarkup(item.tags)}
       </div>
-      <div class="track-side">${badge}${score}</div>
+      <div class="track-side">
+        <span class="status-badge status-badge--${status.tone}">${esc(status.label)}</span>
+        ${score}
+      </div>
+      <div class="track-actions">
+        <button class="row-action" type="button" data-action="radio" data-track-id="${Number(item.trackId)}">Radio</button>
+        ${downloadAction}
+      </div>
     </div>`;
 }
 
@@ -98,28 +162,174 @@ function setBusy(button, busy, label) {
   }
 }
 
+function updateSearchActive() {
+  const results = $$("#search-results [role='option']");
+  results.forEach((result, index) => {
+    const active = index === state.searchIndex;
+    result.setAttribute("aria-selected", active ? "true" : "false");
+    result.classList.toggle("is-active", active);
+    if (active) {
+      result.scrollIntoView({ block: "nearest" });
+    }
+  });
+  $("#search-input").setAttribute(
+    "aria-activedescendant",
+    state.searchIndex >= 0 ? `search-result-${state.searchIndex}` : ""
+  );
+}
+
+function clearSearch() {
+  state.searchResults = [];
+  state.searchIndex = -1;
+  state.searchFallback = null;
+  $("#search-results").innerHTML = "";
+  $("#search-fallback").hidden = true;
+}
+
+function showSelection(seed, label) {
+  state.selectedSeed = seed;
+  $("#radio-button").disabled = false;
+  $("#search-selection").hidden = false;
+  $("#search-selection").innerHTML = `
+    <span><strong>${esc(label)}</strong></span>
+    <button class="text-button" type="button" id="clear-selection">Clear seed</button>`;
+  $("#clear-selection").addEventListener("click", () => {
+    state.selectedSeed = null;
+    $("#radio-button").disabled = true;
+    $("#search-input").value = "";
+    $("#search-selection").hidden = true;
+    clearSearch();
+    $("#search-fallback").hidden = true;
+  });
+}
+
+function selectSearchResult(index) {
+  const track = state.searchResults[index];
+  if (!track) return;
+  showSelection({ trackId: track.trackId }, `${track.title} by ${track.artistName}`);
+  $("#search-input").value = track.title;
+  $("#search-results").innerHTML = "";
+  state.searchIndex = -1;
+  $("#search-fallback").hidden = true;
+  $("#search-input").focus();
+}
+
+function renderSearchResults(results) {
+  const container = $("#search-results");
+  container.innerHTML = results
+    .map((track, index) => `
+      <li id="search-result-${index}" role="option" aria-selected="false">
+        <button type="button" class="search-result" data-result-index="${index}">
+          <span class="search-result-main">
+            <strong>${esc(track.title)}</strong>
+            <small>${esc(track.artistName)}${track.releaseYear ? ` / ${esc(track.releaseYear)}` : ""}</small>
+          </span>
+          <span class="search-result-tags">${tagsMarkup(track.tags)}</span>
+        </button>
+      </li>`)
+    .join("");
+  $$(".search-result", container).forEach((button) => {
+    button.addEventListener("click", () => selectSearchResult(Number(button.dataset.resultIndex)));
+  });
+  state.searchIndex = results.length ? 0 : -1;
+  updateSearchActive();
+}
+
+async function searchMusic(query) {
+  const token = ++state.searchToken;
+  if (!query.trim()) {
+    clearSearch();
+    setStatus($("#search-hint"), "Type to search. Use up and down arrows, then Enter to choose.", "neutral");
+    return;
+  }
+  setStatus($("#search-hint"), "Searching the local index.", "loading");
+  $("#search-fallback").hidden = true;
+  try {
+    const results = await api.search(query.trim());
+    if (token !== state.searchToken) return;
+    state.searchResults = results;
+    state.searchFallback = null;
+    $("#search-fallback").hidden = true;
+    if (results.length) {
+      renderSearchResults(results);
+      setStatus($("#search-hint"), `${results.length} matches. Use up and down arrows, then Enter.`, "success");
+      return;
+    }
+
+    try {
+      const fallback = await api.resolve(query.trim());
+      if (token !== state.searchToken) return;
+      if (fallback?.artist) {
+        state.searchFallback = { artist: fallback.artist.name };
+        $("#search-fallback").hidden = false;
+        $("#search-fallback").innerHTML = `
+          <span>Matched an artist through fallback: <strong>${esc(fallback.artist.name)}</strong></span>
+          <button class="text-button" type="button" data-action="use-fallback">Use artist radio</button>`;
+        setStatus($("#search-hint"), "No exact track. Artist fallback is available.", "neutral");
+      } else {
+        setStatus($("#search-hint"), "No matching track or artist.", "error");
+      }
+    } catch (error) {
+      if (token !== state.searchToken) return;
+      setStatus($("#search-hint"), error.status === 404 ? "No matching track or artist." : error.message, "error");
+    }
+  } catch (error) {
+    if (token !== state.searchToken) return;
+    clearSearch();
+    setStatus($("#search-hint"), error.message, "error");
+  }
+}
+
+async function startRadio(seed = state.selectedSeed) {
+  if (!seed) {
+    const query = $("#search-input").value.trim();
+    if (!query) return;
+    seed = { query };
+  }
+  const button = $("#radio-button");
+  setBusy(button, true, "Tuning");
+  setStatus($("#radio-state"), "Reading nearby tracks from the local index.", "loading");
+  try {
+    const result = await api.radio(seed, 12);
+    state.selectedSeed = seed;
+    state.radioItems = result.items || [];
+    renderTracks($("#radio-results"), state.radioItems);
+    const source = result.seedMethod === "artist_fallback"
+      ? "Matched artist through fallback."
+      : `${result.count} tracks from the ${result.model.tier} model.`;
+    setStatus($("#radio-state"), source, "success");
+  } catch (error) {
+    setStatus($("#radio-state"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 async function loadModel() {
   try {
     state.model = await api.model();
     const model = state.model;
     $("#sidebar-model").textContent = `${model.tier} / ${formatNumber(model.tracks)} tracks`;
-    const facts = $("#model-facts");
-    if (facts) {
-      facts.innerHTML = `
-        <dt>Version</dt><dd>${esc(model.version)}</dd>
-        <dt>Tier</dt><dd>${esc(model.tier)}</dd>
-        <dt>Tracks</dt><dd>${formatNumber(model.tracks)}</dd>
-        <dt>Artists</dt><dd>${formatNumber(model.artists)}</dd>
-        <dt>Dimensions</dt><dd>${formatNumber(model.dims)}</dd>
-        <dt>Bundle</dt><dd>${esc(shortSha(model.sha256))}</dd>`;
-    }
+    $("#model-version").textContent = model.version;
+    $("#model-tier-label").textContent = model.tier;
+    $("#model-state-badge").textContent = "ready";
+    $("#model-facts").innerHTML = `
+      <dt>Tracks</dt><dd>${formatNumber(model.tracks)}</dd>
+      <dt>Artists</dt><dd>${formatNumber(model.artists)}</dd>
+      <dt>Vectors</dt><dd>${formatNumber(model.dims)} dims</dd>
+      <dt>Bundle</dt><dd>${esc(formatBytes(model.bundleBytes))}</dd>
+      <dt>Checksum</dt><dd title="${esc(model.sha256 || "")}">${esc(shortSha(model.sha256))}</dd>`;
     $("#connection-status").innerHTML =
-      '<span class="status-dot" aria-hidden="true"></span><span>Local engine</span>';
+      '<span class="status-dot" aria-hidden="true"></span><span>Local engine ready</span>';
   } catch (error) {
     $("#sidebar-model").textContent = "Model unavailable";
+    $("#model-state-badge").textContent = "unavailable";
+    $("#model-version").textContent = "Unavailable";
+    $("#model-tier-label").textContent = "";
+    $("#model-facts").innerHTML = "";
     $("#connection-status").innerHTML =
-      '<span class="status-dot" aria-hidden="true"></span><span>Model unavailable</span>';
-    showToast(error.message);
+      '<span class="status-dot status-dot--error" aria-hidden="true"></span><span>Model unavailable</span>';
+    showToast(error.message, "error");
   }
 }
 
@@ -127,8 +337,9 @@ async function loadSettings() {
   try {
     state.settings = await api.settings();
     fillSettingsForm(state.settings);
+    updateProviderBadges();
   } catch (error) {
-    showToast(error.message);
+    showToast(error.message, "error");
   }
 }
 
@@ -145,6 +356,7 @@ function fillSettingsForm(settings) {
   $("#download-format").value = settings.downloadFormat || "opus";
   $("#download-target").value = settings.downloadTarget || "discovery";
   $("#model-tier").value = settings.modelTier || "lite";
+  $("#update-channel").value = settings.updateChannel || "stable";
 }
 
 function collectSettings() {
@@ -161,7 +373,15 @@ function collectSettings() {
     downloadFormat: $("#download-format").value,
     downloadTarget: $("#download-target").value,
     modelTier: $("#model-tier").value,
+    updateChannel: $("#update-channel").value,
   };
+}
+
+function updateProviderBadges() {
+  const music = $("#music-provider").value;
+  const downloader = $("#downloader-provider").value;
+  $("#music-provider-badge").textContent = music === "none" ? "not configured" : music;
+  $("#downloader-provider-badge").textContent = downloader === "none" ? "not configured" : downloader;
 }
 
 function setView(view) {
@@ -181,108 +401,111 @@ function setView(view) {
   const titles = {
     discover: "A better next track.",
     extender: "Make the room longer.",
-    settings: "Set the room.",
+    settings: "The room, tuned.",
   };
   $("#view-title").textContent = titles[view];
+  document.title = `MelodyFlow | ${view[0].toUpperCase()}${view.slice(1)}`;
   if (view === "extender" && state.playlists.length === 0
       && state.settings?.musicServerProvider !== "none") {
     loadPlaylists();
   }
 }
 
-async function searchMusic(query) {
-  const results = $("#search-results");
-  if (!query.trim()) {
-    state.searchResults = [];
-    results.innerHTML = "";
+function updateDownloadBar() {
+  const bar = $("#download-bar");
+  const jobs = [...state.downloads.values()];
+  const active = jobs.filter((job) => ["queued", "downloading"].includes((job.status || "").toLowerCase()));
+  if (!active.length || state.downloadBarHidden) {
+    bar.hidden = true;
     return;
   }
+  const completed = jobs.filter((job) => job.status === "completed").length;
+  const failed = jobs.filter((job) => job.status === "failed").length;
+  $("#download-summary").textContent =
+    `${active.length} active, ${completed} complete${failed ? `, ${failed} failed` : ""}`;
+  const total = Math.max(jobs.length, 1);
+  $("#download-progress").style.width = `${Math.round((completed / total) * 100)}%`;
+  bar.hidden = false;
+}
+
+async function loadDownloads() {
   try {
-    state.searchResults = await api.search(query.trim());
-    results.innerHTML = state.searchResults
-      .map((track, index) => `
-        <li role="option" aria-selected="false">
-          <button type="button" class="search-result" data-result-index="${index}">
-            <span>
-              <strong>${esc(track.title)}</strong>
-              <small>${esc(track.artistName)}${track.releaseYear ? `, ${track.releaseYear}` : ""}</small>
-            </span>
-            <span class="badge badge--quiet">${esc(detailTags(track.tags) || "track")}</span>
-          </button>
-        </li>`)
-      .join("");
-    $$(".search-result", results).forEach((button) => {
-      button.addEventListener("click", () => selectTrack(Number(button.dataset.resultIndex)));
-    });
-  } catch (error) {
-    results.innerHTML = "";
-    setStatus($("#search-hint"), error.message, "error");
-  }
-}
-
-function selectTrack(index) {
-  const track = state.searchResults[index];
-  if (!track) return;
-  state.selectedTrack = track;
-  $("#radio-button").disabled = false;
-  $("#search-input").value = track.title;
-  $("#search-results").innerHTML = "";
-  const selection = $("#search-selection");
-  selection.hidden = false;
-  selection.innerHTML = `
-    <span><strong>${esc(track.title)}</strong> by ${esc(track.artistName)}</span>
-    <button class="button button--quiet" type="button" id="clear-selection">Clear</button>`;
-  $("#clear-selection").addEventListener("click", () => {
-    state.selectedTrack = null;
-    $("#radio-button").disabled = true;
-    $("#search-input").value = "";
-    selection.hidden = true;
-  });
-}
-
-async function startRadio() {
-  if (!state.selectedTrack) return;
-  const button = $("#radio-button");
-  setBusy(button, true, "Tuning");
-  setStatus($("#radio-state"), "Reading nearby tracks from the local index.", "loading");
-  try {
-    const result = await api.radio(state.selectedTrack.trackId, 12);
-    renderTracks($("#radio-results"), result.items);
-    setStatus($("#radio-state"), `${result.count} tracks from the ${result.model.tier} model.`, "success");
-  } catch (error) {
-    setStatus($("#radio-state"), error.message, "error");
-  } finally {
-    setBusy(button, false);
-  }
-}
-
-async function loadHistoryForView() {
-  const response = await api.recentHistory(50);
-  if (response.message) {
-    return { items: [], message: response.message };
-  }
-  return { items: response.items || [], message: null };
-}
-
-async function buildDiscoverWeekly() {
-  const button = $("#discover-weekly-button");
-  setBusy(button, true, "Reading");
-  setStatus($("#discover-weekly-state"), "Reading recent listening history.", "loading");
-  $("#discover-weekly-results").innerHTML = "";
-  try {
-    const history = await loadHistoryForView();
-    if (history.items.length === 0) {
-      setStatus($("#discover-weekly-state"), history.message || "No listening history is available yet. Sync a music server in Settings.", "error");
-      return;
+    const jobs = await api.downloads(100);
+    const next = new Map();
+    for (const job of jobs) {
+      if (job.trackId !== null && job.trackId !== undefined) {
+        next.set(Number(job.trackId), job);
+      }
     }
-    const result = await api.discoverWeekly(history.items);
-    renderTracks($("#discover-weekly-results"), result.items);
-    setStatus($("#discover-weekly-state"), `${result.count} tracks outside your current library.`, "success");
-  } catch (error) {
-    setStatus($("#discover-weekly-state"), error.message, "error");
-  } finally {
-    setBusy(button, false);
+    const hadActive = [...state.downloads.values()].some((job) =>
+      ["queued", "downloading"].includes((job.status || "").toLowerCase()));
+    state.downloads = next;
+    updateDownloadBar();
+    refreshTrackViews();
+    const hasActive = [...next.values()].some((job) =>
+      ["queued", "downloading"].includes((job.status || "").toLowerCase()));
+    if (hasActive && !state.downloadsTimer) {
+      state.downloadsTimer = setTimeout(async () => {
+        state.downloadsTimer = null;
+        await loadDownloads();
+      }, 2500);
+    }
+    const failed = [...next.values()].filter((job) =>
+      (job.status || "").toLowerCase() === "failed").length;
+    if (hadActive && !hasActive) {
+      showToast(
+        failed ? `${failed} download${failed === 1 ? "" : "s"} failed.` : "Download queue is idle.",
+        failed ? "error" : "success"
+      );
+    }
+  } catch {
+    // A queue refresh should never interrupt the primary workflow.
   }
+}
+
+function refreshTrackViews() {
+  if (state.radioItems.length) renderTracks($("#radio-results"), state.radioItems);
+  if (state.discoverItems.length) renderTracks($("#discover-weekly-results"), state.discoverItems);
+  if (state.suggestions.length && !$("#suggestion-list").contains(document.activeElement)) {
+    renderSuggestions();
+  }
+  if (state.mixes.length) renderMixCards(state.mixes);
+}
+
+async function enqueueDownload(item) {
+  try {
+    const job = await api.enqueueDownload(item);
+    state.downloads.set(Number(item.trackId), job);
+    state.downloadBarHidden = false;
+    updateDownloadBar();
+    showToast(`Queued ${item.title}.`, "success");
+    await loadDownloads();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function renderMixCards(mixes) {
+  const container = $("#daily-results");
+  if (!mixes || mixes.length === 0) {
+    container.innerHTML = "";
+    return;
+  }
+  container.innerHTML = mixes.map((mix, index) => `
+    <article class="mix-card">
+      <div class="mix-cover" aria-hidden="true"><span>${String(index + 1).padStart(2, "0")}</span></div>
+      <div class="mix-body">
+        <div class="mix-heading">
+          <div>
+            <h3>${esc(mix.name)}</h3>
+            <p class="mix-meta">${mix.count} tracks / ${mix.items.filter((item) => item.reason === "known").length} known</p>
+          </div>
+          <button class="button button--quiet button--small" type="button" data-action="push-mix" data-mix-index="${index}">Save to server</button>
+        </div>
+        <div class="track-list">${mix.items.map((item, itemIndex) => trackRow(item, itemIndex)).join("")}</div>
+      </div>
+    </article>`).join("");
+  state.mixes = mixes;
 }
 
 async function buildDailyMixes() {
@@ -290,24 +513,73 @@ async function buildDailyMixes() {
   setBusy(button, true, "Reading");
   setStatus($("#daily-state"), "Sorting recent listening into taste clusters.", "loading");
   $("#daily-results").innerHTML = "";
+  state.mixes = [];
   try {
-    const history = await loadHistoryForView();
+    const history = await loadHistory();
     if (history.items.length === 0) {
-      setStatus($("#daily-state"), history.message || "No listening history is available yet. Sync a music server in Settings.", "error");
+      setStatus($("#daily-state"), history.message || "Connect a music server in Settings to build daily mixes.", "error");
       return;
     }
     const result = await api.dailyMixes(history.items);
-    $("#daily-results").innerHTML = (result.mixes || []).map((mix) => `
-      <article class="mix-card">
-        <h3>${esc(mix.name)}</h3>
-        <p class="mix-meta">${mix.count} tracks, ${mix.items.filter((item) => item.reason === "known").length} known</p>
-        <div class="track-list">${mix.items.map((item, index) => trackRow(item, index)).join("")}</div>
-      </article>`).join("");
+    renderMixCards(result.mixes || []);
     setStatus($("#daily-state"), `${result.mixes.length} mixes built from your recent listening.`, "success");
   } catch (error) {
     setStatus($("#daily-state"), error.message, "error");
   } finally {
     setBusy(button, false);
+  }
+}
+
+async function loadHistory() {
+  const response = await api.recentHistory(50);
+  return {
+    items: response.items || [],
+    message: response.message || null,
+  };
+}
+
+async function buildDiscoverWeekly() {
+  const button = $("#discover-weekly-button");
+  setBusy(button, true, "Reading");
+  setStatus($("#discover-weekly-state"), "Reading recent listening history.", "loading");
+  $("#discover-weekly-results").innerHTML = "";
+  state.discoverItems = [];
+  try {
+    const history = await loadHistory();
+    if (history.items.length === 0) {
+      setStatus($("#discover-weekly-state"), history.message || "Connect a music server in Settings to build from listening history.", "error");
+      return;
+    }
+    const result = await api.discoverWeekly(history.items);
+    state.discoverItems = result.items || [];
+    renderTracks($("#discover-weekly-results"), state.discoverItems);
+    setStatus($("#discover-weekly-state"), `${result.count} tracks outside your library.`, "success");
+  } catch (error) {
+    setStatus($("#discover-weekly-state"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function pushMix(index) {
+  const mix = state.mixes?.[index];
+  if (!mix) return;
+  if (!state.settings || state.settings.musicServerProvider === "none") {
+    setStatus($("#daily-state"), "Connect a Jellyfin or Navidrome server in Settings before saving a mix.", "error");
+    return;
+  }
+  const trackIds = mix.items.map((item) => item.trackId);
+  try {
+    const result = await api.createPlaylist(
+      mix.name,
+      trackIds,
+      state.settings.downloadFormat || "opus",
+      "library"
+    );
+    setStatus($("#daily-state"), `${mix.name} saved to ${state.settings.musicServerProvider}. ${result.downloadsQueued} missing tracks queued.`, "success");
+    await loadDownloads();
+  } catch (error) {
+    setStatus($("#daily-state"), error.message, "error");
   }
 }
 
@@ -319,6 +591,7 @@ async function loadPlaylists() {
     select.innerHTML = '<option value="">Add a music server in Settings first</option>';
     select.disabled = true;
     $("#load-playlist-button").disabled = true;
+    $("#playlist-count-badge").textContent = "not configured";
     setStatus($("#playlist-state"), "Add a music server in Settings, then load its playlists.", "neutral");
     return;
   }
@@ -332,15 +605,17 @@ async function loadPlaylists() {
       : '<option value="">No playlists found</option>';
     select.disabled = state.playlists.length === 0;
     $("#load-playlist-button").disabled = state.playlists.length === 0;
+    $("#playlist-count-badge").textContent = `${state.playlists.length} available`;
     setStatus($("#playlist-state"), state.playlists.length
       ? `${state.playlists.length} playlists available.`
       : "No playlists were returned by the music server.", state.playlists.length ? "success" : "neutral");
   } catch (error) {
     state.playlists = [];
-    select.innerHTML = '<option value="">No music server configured</option>';
+    select.innerHTML = '<option value="">Could not load playlists</option>';
     select.disabled = true;
     $("#load-playlist-button").disabled = true;
-    setStatus($("#playlist-state"), `${error.message} Add a server in Settings, then sync the library.`, "error");
+    $("#playlist-count-badge").textContent = "error";
+    setStatus($("#playlist-state"), `${error.message} Check the connection in Settings.`, "error");
   } finally {
     setBusy(button, false);
   }
@@ -359,17 +634,18 @@ async function loadPlaylist() {
   $("#add-download-button").disabled = true;
   try {
     state.playlist = await api.playlist(id);
+    $("#playlist-count-badge").textContent = `${state.playlist.tracks.length} tracks`;
     const rows = state.playlist.tracks.map((track) => `
       <div class="playlist-row">
-        <span class="track-index">${esc(track.serverId.slice(0, 2))}</span>
+        <span class="playlist-index">${esc(track.serverId.slice(0, 2))}</span>
         <span class="track-main">
           <span class="track-title">${esc(track.title)}</span>
-          <span class="track-byline">${esc(track.artist)}${track.album ? `, ${esc(track.album)}` : ""}</span>
+          <span class="track-byline">${esc(track.artist)}${track.album ? ` / ${esc(track.album)}` : ""}</span>
         </span>
         <span class="track-side">
           ${track.trackId !== null
-            ? '<span class="badge badge--library">In model</span>'
-            : '<span class="badge badge--quiet">Not matched</span>'}
+            ? '<span class="status-badge status-badge--library">In model</span>'
+            : '<span class="status-badge status-badge--missing">Not matched</span>'}
         </span>
       </div>`).join("");
     $("#playlist-tracks").innerHTML = rows || '<p class="result-state">This playlist is empty.</p>';
@@ -378,6 +654,9 @@ async function loadPlaylist() {
     setStatus($("#playlist-state"), mapped.length
       ? `${state.playlist.tracks.length} tracks, ${mapped.length} matched to the model.`
       : "No playlist tracks match the model. Sync the library first.", mapped.length ? "success" : "error");
+    if (mapped.length) {
+      await suggestForPlaylist(true);
+    }
   } catch (error) {
     setStatus($("#playlist-state"), error.message, "error");
   } finally {
@@ -385,29 +664,15 @@ async function loadPlaylist() {
   }
 }
 
-async function suggestForPlaylist() {
-  if (!state.playlist) return;
-  const mapped = state.playlist.tracks.filter((track) => track.trackId !== null).map((track) => track.trackId);
-  if (mapped.length === 0) {
-    setStatus($("#suggestions-state"), "No matched playlist tracks to use as seeds.", "error");
-    return;
-  }
-  const button = $("#suggest-button");
-  setBusy(button, true, "Thinking");
-  setStatus($("#suggestions-state"), "Clustering the playlist and looking for additions.", "loading");
-  $("#suggestion-list").innerHTML = "";
-  try {
-    const adventure = Number($("#adventure").value);
-    const result = await api.playlistExtend(mapped, 12, 3, adventure);
-    state.suggestions = result.items || [];
-    state.selectedSuggestions = new Set(state.suggestions.map((item) => item.trackId));
-    renderSuggestions();
-    setStatus($("#suggestions-state"), `${state.suggestions.length} suggested tracks, ${state.suggestions.filter((item) => !item.inLibrary).length} new to your library.`, "success");
-  } catch (error) {
-    setStatus($("#suggestions-state"), error.message, "error");
-  } finally {
-    setBusy(button, false);
-  }
+function updateAdventureLabel() {
+  $("#adventure-value").textContent = Number($("#adventure").value).toFixed(2);
+}
+
+function updateSuggestionPreview() {
+  const suggestions = state.suggestions;
+  $("#preview-count").textContent = formatNumber(suggestions.length);
+  $("#preview-missing").textContent = formatNumber(suggestions.filter((item) => !item.inLibrary).length);
+  $("#preview-artists").textContent = formatNumber(new Set(suggestions.map((item) => item.artistId)).size);
 }
 
 function renderSuggestions() {
@@ -417,65 +682,86 @@ function renderSuggestions() {
     .join("");
   $$("input[data-suggestion-id]", list).forEach((checkbox) => {
     checkbox.checked = state.selectedSuggestions.has(Number(checkbox.dataset.suggestionId));
-    checkbox.addEventListener("change", () => {
-      const id = Number(checkbox.dataset.suggestionId);
-      if (checkbox.checked) state.selectedSuggestions.add(id);
-      else state.selectedSuggestions.delete(id);
-      syncSuggestionButton();
-    });
   });
-  syncSuggestionButton();
+  updateSuggestionPreview();
+  updateSuggestionButton();
 }
 
-function syncSuggestionButton() {
+function updateSuggestionButton() {
   const button = $("#add-download-button");
-  if (button) button.disabled = state.selectedSuggestions.size === 0;
+  if (!button) return;
+  button.disabled = state.selectedSuggestions.size === 0;
+  button.textContent = state.selectedSuggestions.size
+    ? `Add ${state.selectedSuggestions.size} selected and request missing`
+    : "Add selected and request missing";
+}
+
+function scheduleSuggestionPreview() {
+  clearTimeout(state.suggestionTimer);
+  state.suggestionTimer = setTimeout(() => suggestForPlaylist(true), 400);
+}
+
+async function suggestForPlaylist(live = false) {
+  if (!state.playlist) return;
+  const mapped = state.playlist.tracks
+    .filter((track) => track.trackId !== null)
+    .map((track) => track.trackId);
+  if (mapped.length === 0) {
+    setStatus($("#suggestions-state"), "No matched playlist tracks to use as seeds.", "error");
+    return;
+  }
+  const token = ++state.suggestionToken;
+  if (!live) {
+    setBusy($("#suggest-button"), true, "Thinking");
+    setStatus($("#suggestions-state"), "Clustering the playlist and looking for additions.", "loading");
+  } else {
+    setStatus($("#suggestions-state"), "Updating preview.", "loading");
+  }
+  try {
+    const adventure = Number($("#adventure").value);
+    const genre = $("#genre-filter").value.trim();
+    const result = await api.playlistExtend(mapped, 12, 3, adventure, genre);
+    if (token !== state.suggestionToken) return;
+    const previous = state.selectedSuggestions;
+    state.suggestions = result.items || [];
+    const available = new Set(state.suggestions.map((item) => item.trackId));
+    state.selectedSuggestions = new Set([...previous].filter((id) => available.has(id)));
+    renderSuggestions();
+    setStatus($("#suggestions-state"), `${state.suggestions.length} suggestions, ${state.suggestions.filter((item) => !item.inLibrary).length} missing from your library.`, "success");
+  } catch (error) {
+    if (token !== state.suggestionToken) return;
+    setStatus($("#suggestions-state"), error.message, "error");
+  } finally {
+    if (!live) setBusy($("#suggest-button"), false);
+  }
+}
+
+function selectAllMissing() {
+  state.selectedSuggestions = new Set(
+    state.suggestions.filter((item) => !item.inLibrary).map((item) => item.trackId)
+  );
+  renderSuggestions();
 }
 
 async function addSelectedAndDownload() {
   if (!state.playlist || state.selectedSuggestions.size === 0) return;
   const button = $("#add-download-button");
   setBusy(button, true, "Adding");
-  setStatus($("#download-status"), "Adding tracks to the playlist and queueing downloads.", "loading");
+  setStatus($("#suggestions-state"), "Adding tracks to the playlist and queueing missing downloads.", "loading");
   try {
     const result = await api.extendPlaylist(state.playlist.id, {
       trackIds: [...state.selectedSuggestions],
       format: state.settings?.downloadFormat || "opus",
       target: "library",
     });
-    const jobs = result.downloadJobIds || [];
-    setStatus($("#download-status"), `${result.addedToPlaylist} added to the playlist. ${result.downloadsQueued} downloads queued.`, "success");
-    if (jobs.length) {
-      await pollDownloads(jobs);
-    }
+    setStatus($("#suggestions-state"), `${result.addedToPlaylist} added to the playlist. ${result.downloadsQueued} missing tracks queued.`, "success");
+    state.downloadBarHidden = false;
+    await loadDownloads();
   } catch (error) {
-    setStatus($("#download-status"), error.message, "error");
+    setStatus($("#suggestions-state"), error.message, "error");
   } finally {
     setBusy(button, false);
-    syncSuggestionButton();
-  }
-}
-
-async function pollDownloads(jobIds) {
-  const status = $("#download-status");
-  const seen = new Map(jobIds.map((id) => [id, "queued"]));
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    for (const id of jobIds) {
-      try {
-        const job = await api.download(id);
-        seen.set(id, job.status);
-      } catch {
-        seen.set(id, "unknown");
-      }
-    }
-    const completed = [...seen.values()].filter((value) => value === "completed").length;
-    const failed = [...seen.values()].filter((value) => value === "failed").length;
-    status.innerHTML = `<strong>Download queue</strong><ul>${[...seen.entries()].map(([id, value]) =>
-      `<li>${esc(id.slice(0, 8))}: ${esc(value)}</li>`).join("")}</ul>`;
-    if (completed + failed === jobIds.length) {
-      return;
-    }
+    updateSuggestionButton();
   }
 }
 
@@ -486,7 +772,8 @@ async function saveSettings(event) {
   setStatus($("#save-status"), "Saving settings to local app_config.sqlite.", "loading");
   try {
     state.settings = await api.saveSettings(collectSettings());
-    setStatus($("#save-status"), "Saved. Refreshing the active connections.", "success");
+    updateProviderBadges();
+    setStatus($("#save-status"), "Settings saved.", "success");
     await loadPlaylists();
   } catch (error) {
     setStatus($("#save-status"), error.message, "error");
@@ -564,17 +851,18 @@ async function scanLibrary() {
 async function checkUpdate() {
   const button = $("#check-update-button");
   const tier = $("#model-tier").value;
+  const channel = $("#update-channel").value;
   setBusy(button, true, "Checking");
-  setStatus($("#update-status"), "Comparing the local model with the manifest.", "loading");
+  setStatus($("#update-status"), `Checking the ${channel} channel.`, "loading");
   try {
-    const result = await api.updateCheck(tier);
+    const result = await api.updateCheck(tier, channel);
     state.updateAvailable = result.updateAvailable;
     $("#apply-update-button").disabled = !result.updateAvailable;
     setStatus($("#update-status"), result.updateAvailable
-      ? `Version ${result.remote?.version} is available for ${result.tier}.`
-      : "This model is already current.", result.updateAvailable ? "success" : "neutral");
+      ? `Version ${result.remote?.version} is available on ${result.channel}.`
+      : `The ${result.channel} channel is already current.`, result.updateAvailable ? "success" : "neutral");
   } catch (error) {
-    setStatus($("#update-status"), error.message, "error");
+    setStatus($("#update-status"), `${error.message} The ${channel} channel may have no manifest yet.`, "error");
   } finally {
     setBusy(button, false);
   }
@@ -582,6 +870,7 @@ async function checkUpdate() {
 
 function setProgress(stage, percent, running) {
   const track = $("#update-progress");
+  if (!track) return;
   const bar = $(".progress-bar", track);
   const label = $(".progress-label", track);
   track.hidden = false;
@@ -596,20 +885,22 @@ function setProgress(stage, percent, running) {
 async function applyUpdate() {
   const button = $("#apply-update-button");
   const checkButton = $("#check-update-button");
+  const tier = $("#model-tier").value;
+  const channel = $("#update-channel").value;
   setBusy(button, true, "Installing");
   if (checkButton) checkButton.disabled = true;
-  setStatus($("#update-status"), "Downloading and verifying the bundle.", "loading");
+  setStatus($("#update-status"), `Downloading the ${channel} bundle.`, "loading");
   setProgress("starting", 2, true);
   state.updateTimer = setInterval(async () => {
     try {
       const progress = await api.updateProgress();
       setProgress(progress.stage, progress.percent, progress.running);
     } catch {
-      // The final apply response is authoritative; polling is best-effort.
+      // Polling is informative only; the apply response is authoritative.
     }
   }, 500);
   try {
-    const result = await api.updateApply($("#model-tier").value);
+    const result = await api.updateApply(tier, channel);
     clearInterval(state.updateTimer);
     state.updateTimer = null;
     setProgress("done", 100, false);
@@ -633,35 +924,59 @@ function bindEvents() {
   });
   window.addEventListener("hashchange", () => setView(location.hash.slice(1) || "discover"));
 
-  let searchTimer;
+  let searchWait;
   $("#search-input").addEventListener("input", (event) => {
-    clearTimeout(searchTimer);
+    clearTimeout(searchWait);
+    if (state.selectedSeed) {
+      state.selectedSeed = null;
+      $("#radio-button").disabled = true;
+      $("#search-selection").hidden = true;
+    }
     const value = event.target.value;
-    searchTimer = setTimeout(() => searchMusic(value), 180);
+    searchWait = setTimeout(() => searchMusic(value), 180);
+  });
+  $("#search-input").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!state.searchResults.length) return;
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      state.searchIndex = (state.searchIndex + direction + state.searchResults.length) % state.searchResults.length;
+      updateSearchActive();
+    } else if (event.key === "Enter") {
+      if (state.searchResults.length) {
+        event.preventDefault();
+        selectSearchResult(state.searchIndex >= 0 ? state.searchIndex : 0);
+      }
+    } else if (event.key === "Escape") {
+      clearSearch();
+    }
   });
   $("#search-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!state.selectedTrack && state.searchResults.length > 0) {
-      selectTrack(0);
+    if (state.searchResults.length && !state.selectedSeed) {
+      selectSearchResult(state.searchIndex >= 0 ? state.searchIndex : 0);
       startRadio();
       return;
     }
     startRadio();
   });
-  $("#radio-button").addEventListener("click", startRadio);
+  $("#radio-button").addEventListener("click", () => startRadio());
   $("#discover-weekly-button").addEventListener("click", buildDiscoverWeekly);
   $("#daily-button").addEventListener("click", buildDailyMixes);
   $("#refresh-playlists-button").addEventListener("click", loadPlaylists);
   $("#load-playlist-button").addEventListener("click", loadPlaylist);
-  $("#suggest-button").addEventListener("click", suggestForPlaylist);
-  $("#select-all-suggestions").addEventListener("change", (event) => {
-    const checked = event.target.checked;
-    state.selectedSuggestions = checked
-      ? new Set(state.suggestions.map((item) => item.trackId))
-      : new Set();
-    renderSuggestions();
-  });
+  $("#suggest-button").addEventListener("click", () => suggestForPlaylist(false));
+  $("#select-missing-button").addEventListener("click", selectAllMissing);
   $("#add-download-button").addEventListener("click", addSelectedAndDownload);
+  $("#dismiss-download-bar").addEventListener("click", () => {
+    state.downloadBarHidden = true;
+    updateDownloadBar();
+  });
+  $("#adventure").addEventListener("input", () => {
+    updateAdventureLabel();
+    scheduleSuggestionPreview();
+  });
+  $("#genre-filter").addEventListener("input", scheduleSuggestionPreview);
   $("#settings-form").addEventListener("submit", saveSettings);
   $("#test-music-button").addEventListener("click", testMusicConnection);
   $("#test-downloader-button").addEventListener("click", testDownloaderConnection);
@@ -669,17 +984,62 @@ function bindEvents() {
   $("#scan-button").addEventListener("click", scanLibrary);
   $("#check-update-button").addEventListener("click", checkUpdate);
   $("#apply-update-button").addEventListener("click", applyUpdate);
+  $("#music-provider").addEventListener("change", updateProviderBadges);
+  $("#downloader-provider").addEventListener("change", updateProviderBadges);
   $("#model-tier").addEventListener("change", () => {
     state.updateAvailable = false;
     $("#apply-update-button").disabled = true;
-    setStatus($("#update-status"), "Tier changed. Check for an update before installing.", "neutral");
+    setStatus($("#update-status"), "Tier changed. Check the channel before installing.", "neutral");
+  });
+  $("#update-channel").addEventListener("change", () => {
+    state.updateAvailable = false;
+    $("#apply-update-button").disabled = true;
+    setStatus($("#update-status"), "Channel changed. Check for an update.", "neutral");
+  });
+
+  document.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]");
+    if (!action) return;
+    if (action.dataset.action === "radio") {
+      const item = state.trackCache.get(Number(action.dataset.trackId));
+      if (item) startRadio({ trackId: item.trackId });
+    } else if (action.dataset.action === "download") {
+      const item = state.trackCache.get(Number(action.dataset.trackId));
+      if (item) enqueueDownload(item);
+    } else if (action.dataset.action === "push-mix") {
+      pushMix(Number(action.dataset.mixIndex));
+    } else if (action.dataset.action === "use-fallback") {
+      if (state.searchFallback) {
+        showSelection({ artist: state.searchFallback.artist }, `Artist ${state.searchFallback.artist}`);
+        startRadio({ artist: state.searchFallback.artist });
+      }
+    }
+  });
+  document.addEventListener("change", (event) => {
+    const checkbox = event.target.closest("input[data-suggestion-id]");
+    if (!checkbox) return;
+    const id = Number(checkbox.dataset.suggestionId);
+    if (checkbox.checked) state.selectedSuggestions.add(id);
+    else state.selectedSuggestions.delete(id);
+    updateSuggestionButton();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target;
+    if (target instanceof HTMLInputElement
+        || target instanceof HTMLTextAreaElement
+        || target instanceof HTMLSelectElement
+        || target.isContentEditable) return;
+    event.preventDefault();
+    $("#search-input").focus();
   });
 }
 
 async function init() {
   bindEvents();
   setView(location.hash.slice(1) || "discover");
-  await Promise.all([loadModel(), loadSettings()]);
+  await Promise.all([loadModel(), loadSettings(), loadDownloads()]);
   const hasServer = Boolean(state.settings && state.settings.musicServerProvider !== "none");
   setStatus($("#discover-weekly-state"),
     hasServer ? "Ready when you are. Build a week from recent listening." : "Connect a music server in Settings to build from listening history.",
@@ -688,23 +1048,21 @@ async function init() {
     hasServer ? "Refresh mixes when you want a new set of taste clusters." : "Connect a music server in Settings to build daily mixes.",
     "neutral");
   setStatus($("#suggestions-state"), "Load a playlist, then find additions.", "neutral");
+  updateAdventureLabel();
   await loadPlaylists();
-  if (location.hash === "#extender") {
-    setView("extender");
-  }
 }
 
 init().catch((error) => {
   const message = error instanceof ApiError ? error.message : "The interface could not start.";
-  showToast(message);
+  showToast(message, "error");
 });
 
 window.addEventListener("unhandledrejection", (event) => {
   event.preventDefault();
   const reason = event.reason;
-  showToast(reason?.message || "An unexpected request failed.");
+  showToast(reason?.message || "An unexpected request failed.", "error");
 });
 
-window.addEventListener("error", (event) => {
-  if (event.message) showToast("A script error was caught. Check the local API log.");
+window.addEventListener("error", () => {
+  showToast("A script error was caught. Check the local API log.", "error");
 });

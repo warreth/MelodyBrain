@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>MelodyFlow | Local discovery</title>
-  <meta name="description" content="MelodyFlow finds the next track from your own library and the music you have not heard yet.">
+  <meta name="description" content="MelodyFlow finds the next track from your library and the music you have not heard yet.">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/js/app.js"></script>
 </head>
@@ -17,7 +17,7 @@
         <span class="brand-mark" aria-hidden="true"><span></span></span>
         <span>
           <strong>MelodyFlow</strong>
-          <small>local discovery</small>
+          <small>private listening room</small>
         </span>
       </a>
 
@@ -38,14 +38,14 @@
 
       <div class="sidebar-footer">
         <div class="model-chip" id="sidebar-model" aria-live="polite">Loading model</div>
-        <p>Your brain stays on this machine. No account required.</p>
+        <p>Your library and listening history stay on this machine.</p>
       </div>
     </aside>
 
     <div class="workspace">
       <header class="topbar">
         <div>
-          <p class="eyebrow">The listening room</p>
+          <p class="eyebrow">Listening room</p>
           <h1 id="view-title">A better next track.</h1>
         </div>
         <div class="topbar-status" id="connection-status" aria-live="polite">
@@ -56,29 +56,35 @@
 
       <main id="main" tabindex="-1">
         <section class="view is-visible" id="view-discover" data-view="discover" aria-labelledby="view-title">
-          <div class="search-panel">
-            <div class="section-kicker">Song radio</div>
+          <section class="search-hero" aria-labelledby="search-heading">
+            <div>
+              <p class="section-kicker">Start with a track</p>
+              <h2 id="search-heading">What should come next?</h2>
+              <p class="section-intro">Search the model, pick a seed, and let the room answer.</p>
+            </div>
             <form id="search-form" class="search-form" role="search">
-              <label class="field-label" for="search-input">Find a seed track</label>
+              <label class="sr-only" for="search-input">Search for a track</label>
               <div class="search-row">
+                <span class="search-icon" aria-hidden="true">/</span>
                 <input id="search-input" name="q" type="search" autocomplete="off"
                        aria-autocomplete="list" aria-controls="search-results"
-                       placeholder="Try Daft Punk, Radiohead or a track title" spellcheck="false">
+                       placeholder="Artist, title, or a half-remembered name" spellcheck="false">
                 <button class="button button--primary" type="submit" id="radio-button" disabled>Start radio</button>
               </div>
-              <p class="field-hint" id="search-hint">Type a title or artist. Pick a result to use it as the seed.</p>
+              <p class="field-hint" id="search-hint">Type to search. Use up and down arrows, then Enter to choose.</p>
+              <div class="search-fallback" id="search-fallback" hidden aria-live="polite"></div>
               <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
             </form>
             <div class="search-selection" id="search-selection" hidden></div>
-          </div>
+          </section>
 
           <div class="dashboard-grid">
             <section class="feature-card feature-card--week" aria-labelledby="discover-weekly-title">
               <div class="section-kicker">Weekly discovery</div>
               <h2 id="discover-weekly-title">Discover Weekly</h2>
-              <p>Unknown tracks outside your library, shaped by the last month of listening.</p>
+              <p>Unknown tracks outside your library, drawn from the last month of listening.</p>
               <div class="action-row">
-                <button class="button button--quiet" type="button" id="discover-weekly-button">Build my week</button>
+                <button class="button button--primary" type="button" id="discover-weekly-button">Build my week</button>
               </div>
               <div class="result-state" id="discover-weekly-state" aria-live="polite"></div>
               <div class="track-list" id="discover-weekly-results"></div>
@@ -87,7 +93,7 @@
             <section class="feature-card feature-card--radio" aria-labelledby="radio-title">
               <div class="section-kicker">From one seed</div>
               <h2 id="radio-title">Song radio</h2>
-              <p id="radio-description">Choose a track above. The engine returns a varied set of close neighbours and a few detours.</p>
+              <p id="radio-description">Pick a track above. The model returns close neighbours with a few deliberate detours.</p>
               <div class="result-state" id="radio-state" aria-live="polite"></div>
               <div class="track-list" id="radio-results"></div>
             </section>
@@ -109,16 +115,22 @@
         <section class="view" id="view-extender" data-view="extender" aria-labelledby="extender-title" hidden>
           <div class="section-heading section-heading--wide">
             <div>
-              <div class="section-kicker">Make a playlist longer</div>
+              <p class="section-kicker">Make a playlist longer</p>
               <h2 id="extender-title">Playlist extender</h2>
-              <p>Choose a playlist from your music server. Suggestions marked “New” can be requested through your downloader.</p>
+              <p>Choose a playlist from your server. Add matched tracks directly and request missing ones through your downloader.</p>
             </div>
             <button class="button button--quiet" type="button" id="refresh-playlists-button">Refresh playlists</button>
           </div>
 
           <div class="extender-layout">
             <section class="panel" aria-labelledby="playlist-picker-title">
-              <h3 id="playlist-picker-title">1. Choose a playlist</h3>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Step 1</div>
+                  <h3 id="playlist-picker-title">Choose a playlist</h3>
+                </div>
+                <span class="badge badge--quiet" id="playlist-count-badge">none loaded</span>
+              </div>
               <label class="field-label" for="playlist-select">Music server playlist</label>
               <select id="playlist-select" class="input" disabled>
                 <option value="">Connect a server in Settings first</option>
@@ -132,24 +144,34 @@
             </section>
 
             <section class="panel" aria-labelledby="suggestions-title">
-              <div class="section-heading section-heading--compact">
+              <div class="panel-heading">
                 <div>
-                  <div class="section-kicker">2. Choose the additions</div>
-                  <h3 id="suggestions-title">Suggested tracks</h3>
+                  <div class="section-kicker">Step 2</div>
+                  <h3 id="suggestions-title">Choose the additions</h3>
                 </div>
-                <label class="select-all-label">
-                  <input type="checkbox" id="select-all-suggestions">
-                  <span>Select all</span>
-                </label>
+                <button class="text-button" type="button" id="select-missing-button">Select all missing</button>
               </div>
-              <label class="field-label" for="adventure">Adventure</label>
-              <div class="range-row">
-                <span class="range-label">Familiar</span>
-                <input id="adventure" type="range" min="0" max="1" step="0.05" value="0.5"
-                       aria-describedby="adventure-hint">
-                <span class="range-label">Deep</span>
+              <div class="controls-row">
+                <div>
+                  <label class="field-label" for="adventure">Adventure <output id="adventure-value">0.50</output></label>
+                  <div class="range-row">
+                    <span class="range-label">Familiar</span>
+                    <input id="adventure" type="range" min="0" max="1" step="0.05" value="0.5"
+                           aria-describedby="adventure-hint">
+                    <span class="range-label">Deep</span>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="genre-filter">Genre filter</label>
+                  <input id="genre-filter" class="input" type="text" placeholder="techno, house, indie" autocomplete="off">
+                </div>
               </div>
               <p class="field-hint" id="adventure-hint">Lower values favour familiar tracks. Higher values go deeper into the long tail.</p>
+              <div class="suggestion-preview" id="suggestion-preview" aria-live="polite">
+                <span><strong id="preview-count">0</strong> suggestions</span>
+                <span><strong id="preview-missing">0</strong> missing</span>
+                <span><strong id="preview-artists">0</strong> artists</span>
+              </div>
               <div class="result-state" id="suggestions-state" aria-live="polite"></div>
               <div class="track-list" id="suggestion-list"></div>
               <div class="action-row action-row--end">
@@ -157,7 +179,6 @@
                   Add selected and request missing
                 </button>
               </div>
-              <div class="download-status" id="download-status" aria-live="polite"></div>
             </section>
           </div>
         </section>
@@ -165,16 +186,21 @@
         <section class="view" id="view-settings" data-view="settings" aria-labelledby="settings-title" hidden>
           <div class="section-heading section-heading--wide">
             <div>
-              <div class="section-kicker">Make it yours</div>
+              <p class="section-kicker">Make it yours</p>
               <h2 id="settings-title">Settings and model manager</h2>
-              <p>Connection details stay in a local SQLite file. The model lives in the browser process only as a local bundle.</p>
+              <p>Connection details and library matching stay in a local SQLite file.</p>
             </div>
           </div>
 
           <form id="settings-form" class="settings-grid">
             <section class="panel" aria-labelledby="music-server-title">
-              <div class="section-kicker">Library source</div>
-              <h3 id="music-server-title">Music server</h3>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Library source</div>
+                  <h3 id="music-server-title">Music server</h3>
+                </div>
+                <span class="badge badge--quiet" id="music-provider-badge">not configured</span>
+              </div>
               <div class="form-grid">
                 <label class="field">
                   <span class="field-label">Provider</span>
@@ -214,8 +240,13 @@
             </section>
 
             <section class="panel" aria-labelledby="downloader-title">
-              <div class="section-kicker">Missing tracks</div>
-              <h3 id="downloader-title">Downloader</h3>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Missing tracks</div>
+                  <h3 id="downloader-title">Downloader</h3>
+                </div>
+                <span class="badge badge--quiet" id="downloader-provider-badge">not configured</span>
+              </div>
               <div class="form-grid">
                 <label class="field">
                   <span class="field-label">Provider</span>
@@ -254,19 +285,37 @@
               <div class="result-state" id="downloader-status" aria-live="polite"></div>
             </section>
 
-            <section class="panel" aria-labelledby="model-title">
-              <div class="section-kicker">Brain manager</div>
-              <h3 id="model-title">Model</h3>
+            <section class="panel panel--model" aria-labelledby="model-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Brain manager</div>
+                  <h3 id="model-title">Active model</h3>
+                </div>
+                <span class="badge badge--library" id="model-state-badge">ready</span>
+              </div>
+              <div class="model-summary">
+                <div>
+                  <span class="model-version" id="model-version">Loading</span>
+                  <span class="model-tier-label" id="model-tier-label">lite</span>
+                </div>
+                <dl class="model-facts" id="model-facts"></dl>
+              </div>
               <div class="form-grid">
                 <label class="field">
-                  <span class="field-label">Tier</span>
+                  <span class="field-label">Model tier</span>
                   <select class="input" id="model-tier" name="modelTier">
-                    <option value="lite">Lite (1M)</option>
-                    <option value="deep">Deep (5M)</option>
+                    <option value="lite">Lite (1M tracks)</option>
+                    <option value="deep">Deep (5M tracks)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Update channel</span>
+                  <select class="input" id="update-channel" name="updateChannel">
+                    <option value="stable">Stable</option>
+                    <option value="beta">Beta</option>
                   </select>
                 </label>
               </div>
-              <dl class="model-facts" id="model-facts"></dl>
               <div class="action-row">
                 <button class="button button--quiet" type="button" id="check-update-button">Check for update</button>
                 <button class="button button--primary" type="button" id="apply-update-button" disabled>Install update</button>
@@ -287,6 +336,15 @@
       </main>
     </div>
   </div>
+
+  <section class="download-bar" id="download-bar" hidden aria-live="polite" aria-label="Download queue">
+    <div class="download-bar-main">
+      <span class="download-bar-title">Download queue</span>
+      <span id="download-summary">No active downloads</span>
+      <div class="download-bar-progress"><span id="download-progress"></span></div>
+    </div>
+    <button class="text-button" type="button" id="dismiss-download-bar">Hide</button>
+  </section>
 
   <nav class="mobile-nav" aria-label="Mobile navigation">
     <a class="mobile-link is-active" href="#discover" data-view-link="discover"><span aria-hidden="true">01</span>Discover</a>

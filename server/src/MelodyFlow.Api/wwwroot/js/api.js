@@ -45,23 +45,24 @@ export const api = {
       body: JSON.stringify(settings),
     }),
   model: () => request("/api/model"),
+  resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
   search: (query) =>
     request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),
-  radio: (trackId, limit = 12) =>
+  radio: (seed, limit = 12) =>
     request("/api/recommend/radio", {
       method: "POST",
       headers: JSON_HEADERS,
       body: JSON.stringify({
-        seeds: [{ trackId }],
+        seeds: [typeof seed === "number" ? { trackId: seed } : seed],
         limit,
         adventure: 0.5,
       }),
     }),
-  discoverWeekly: (history) =>
+  discoverWeekly: (history, genreFilter = "") =>
     request("/api/recommend/discover-weekly", {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ history, limit: 12 }),
+      body: JSON.stringify({ history, limit: 12, genreFilter }),
     }),
   dailyMixes: (history) =>
     request("/api/recommend/daily-mixes", {
@@ -75,13 +76,19 @@ export const api = {
   scanLibrary: () => request("/api/library/scan", { method: "POST" }),
   playlists: () => request("/api/playlists"),
   playlist: (id) => request(`/api/playlists/${encodeURIComponent(id)}`),
+  createPlaylist: (name, trackIds, format, target) =>
+    request("/api/playlists", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ name, trackIds, format, target }),
+    }),
   extendPlaylist: (id, payload) =>
     request(`/api/playlists/${encodeURIComponent(id)}/extend`, {
       method: "POST",
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
     }),
-  playlistExtend: (seeds, limit = 12, clusters = 3, adventure = 0.5) =>
+  playlistExtend: (seeds, limit = 12, clusters = 3, adventure = 0.5, genreFilter = "") =>
     request("/api/recommend/playlist-extend", {
       method: "POST",
       headers: JSON_HEADERS,
@@ -90,17 +97,32 @@ export const api = {
         limit,
         clusters,
         adventure,
+        genreFilter,
       }),
     }),
   download: (jobId) => request(`/api/downloads/${encodeURIComponent(jobId)}`),
-  downloads: (limit = 20) => request(`/api/downloads?limit=${limit}`),
-  updateCheck: (tier) =>
-    request(`/api/updater/check?tier=${encodeURIComponent(tier)}`),
-  updateApply: (tier) =>
+  downloads: (limit = 50) => request(`/api/downloads?limit=${limit}`),
+  enqueueDownload: (track) =>
+    request("/api/downloads", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        trackId: track.trackId,
+        mbid: track.recordingMbid,
+        isrc: track.isrc,
+        artist: track.artistName,
+        title: track.title,
+        format: "opus",
+        target: "discovery",
+      }),
+    }),
+  updateCheck: (tier, channel) =>
+    request(`/api/updater/check?tier=${encodeURIComponent(tier)}&channel=${encodeURIComponent(channel)}`),
+  updateApply: (tier, channel) =>
     request("/api/updater/apply", {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ tier }),
+      body: JSON.stringify({ tier, channel }),
     }),
   updateProgress: () => request("/api/updater/progress"),
 };

@@ -1,0 +1,7 @@
+bin/
+obj/
+tests/
+data/
+models/
+*.user
+*.suo

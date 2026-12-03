@@ -22,14 +22,15 @@ app = modal.App(APP_NAME)
 
 TRAINER_ROOT = "/root/trainer"
 CACHE_ROOT = "/cache"
+LOCAL_ROOT = Path(__file__).resolve().parent
 HF_SECRET = modal.Secret.from_name("hf-secret")
 CACHE = modal.Volume.from_name("melodyflow-cache", create_if_missing=True)
 
 _BASE_IMAGE = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install_from_pyproject("pyproject.toml")
+    .pip_install_from_pyproject(str(LOCAL_ROOT / "pyproject.toml"))
     .add_local_dir(
-        ".",
+        str(LOCAL_ROOT),
         remote_path=TRAINER_ROOT,
         ignore=[
             ".venv/**",
@@ -45,7 +46,7 @@ _BASE_IMAGE = (
     .workdir(TRAINER_ROOT)
 )
 GPU_IMAGE = _BASE_IMAGE.pip_install_from_pyproject(
-    "pyproject.toml", optional_dependencies=["gpu"]
+    str(LOCAL_ROOT / "pyproject.toml"), optional_dependencies=["gpu"]
 )
 
 DEFAULT_SHARDS = {"lite": 150_000, "deep": 450_000}

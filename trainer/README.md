@@ -28,7 +28,15 @@ build/dev/export/
 ```
 
 A dev run takes about a minute on a 4-core machine and is exempt from the
-one-million-track size gate in `evaluate.py`.
+one-million-track size gate in `evaluate.py`. The synthetic catalog is only
+created when `--dev` is set. A full lite or deep run never includes it.
+
+A dry-run publish of the beta channel exercises the complete chain without
+uploading:
+
+```bash
+uv run python run.py --dev --dry-run-publish --channel beta
+```
 
 ## Query a bundle
 
@@ -53,13 +61,18 @@ modal deploy modal_app.py
 The monthly cron runs on the 2nd at 03:00 UTC. Each tier runs on an L4 with
 64 GB RAM, streams Spark shards to the persistent Modal Volume, trains the
 hybrid embedding, exports the bundle, runs the mandatory anchor benchmark and
-only then uploads `melodyflow-{tier}.tar.zst` + merges `manifest.json` before
-calling `super_squash_history()`.
+only then uploads the channel artifact and manifest before calling
+`super_squash_history()`. Stable publishes use the repository root. Beta
+publishes use `beta/` and cannot replace stable files.
+
+Raw dump directories are removed after prepare and before training/export. The
+DuckDB temp directory and the prepare database are removed after prepare.
 
 One-off runs:
 
 ```bash
-modal run modal_app.py --tier lite --no-dev
+modal run modal_app.py --tier lite --no-dev --channel stable
+modal run modal_app.py --tier lite --no-dev --channel beta
 modal run modal_app.py::main --help   # parse/validate without starting compute
 ```
 

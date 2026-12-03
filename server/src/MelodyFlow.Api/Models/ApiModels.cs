@@ -1,0 +1,200 @@
+namespace MelodyFlow.Api.Models;
+
+public sealed class SeedInput
+{
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Query { get; set; }
+}
+
+public sealed class HistoryInput
+{
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public DateTimeOffset? PlayedAt { get; set; }
+}
+
+public class RecommendationRequestBase
+{
+    public List<SeedInput> Seeds { get; set; } = new();
+    public List<long> SeedTrackIds { get; set; } = new();
+    public int Limit { get; set; } = 25;
+    public double Adventure { get; set; } = 0.5;
+    public string? GenreFilter { get; set; }
+    public bool ExcludeLibrary { get; set; }
+    public List<long> LibraryTrackIds { get; set; } = new();
+    public List<HistoryInput> RecentHistory { get; set; } = new();
+    public List<long> RecentTrackIds { get; set; } = new();
+}
+
+public sealed class RadioRequest : RecommendationRequestBase
+{
+    public bool ExcludeSeeds { get; set; } = true;
+}
+
+public sealed class PlaylistExtendRequest : RecommendationRequestBase
+{
+    public int? Clusters { get; set; }
+}
+
+public sealed class DiscoverWeeklyRequest
+{
+    public List<HistoryInput> History { get; set; } = new();
+    public int Limit { get; set; } = 30;
+    public double Adventure { get; set; } = 0.5;
+    public string? GenreFilter { get; set; }
+    public bool ExcludeLibrary { get; set; } = true;
+    public List<long> LibraryTrackIds { get; set; } = new();
+    public List<long> RecentTrackIds { get; set; } = new();
+}
+
+public sealed class DailyMixesRequest
+{
+    public List<HistoryInput> History { get; set; } = new();
+    public int MixCount { get; set; } = 4;
+    public int TracksPerMix { get; set; } = 10;
+    public double Adventure { get; set; } = 0.5;
+    public string? GenreFilter { get; set; }
+    public List<long> LibraryTrackIds { get; set; } = new();
+    public List<long> RecentTrackIds { get; set; } = new();
+}
+
+public sealed class RecommendationItem
+{
+    public long TrackId { get; init; }
+    public string? RecordingMbid { get; init; }
+    public string? Isrc { get; init; }
+    public long ArtistId { get; init; }
+    public string ArtistName { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public int? ReleaseYear { get; init; }
+    public double Popularity { get; init; }
+    public string? Tags { get; init; }
+    public double Score { get; init; }
+    public bool InLibrary { get; init; }
+    public string Reason { get; init; } = "radio";
+}
+
+public sealed class DailyMixResult
+{
+    public string Name { get; init; } = string.Empty;
+    public int Cluster { get; init; }
+    public int Count => Items.Count;
+    public List<RecommendationItem> Items { get; init; } = new();
+}
+
+public sealed class RecommendationResponse
+{
+    public string Mode { get; init; } = string.Empty;
+    public ModelInfo Model { get; init; } = default!;
+    public string? SeedMethod { get; init; }
+    public long? SeedTrackId { get; init; }
+    public int Count { get; init; }
+    public int? Clusters { get; init; }
+    public List<RecommendationItem> Items { get; init; } = new();
+    public List<DailyMixResult> Mixes { get; init; } = new();
+    public List<string> Warnings { get; init; } = new();
+    public long ElapsedMs { get; init; }
+}
+
+public sealed class ResolveResponse
+{
+    public bool Found { get; init; }
+    public string Method { get; init; } = "none";
+    public TrackDetail? Track { get; init; }
+    public ArtistDetail? Artist { get; init; }
+    public ModelInfo? Model { get; init; }
+}
+
+public sealed class TrackDetail
+{
+    public long TrackId { get; init; }
+    public string? RecordingMbid { get; init; }
+    public string? Isrc { get; init; }
+    public long ArtistId { get; init; }
+    public string ArtistName { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string NormKey { get; init; } = string.Empty;
+    public int? ReleaseYear { get; init; }
+    public double Popularity { get; init; }
+    public string? Tags { get; init; }
+
+    public static TrackDetail From(TrackRecord record) => new()
+    {
+        TrackId = record.TrackId,
+        RecordingMbid = record.RecordingMbid,
+        Isrc = record.Isrc,
+        ArtistId = record.ArtistId,
+        ArtistName = record.ArtistName,
+        Title = record.Title,
+        NormKey = record.NormKey,
+        ReleaseYear = record.ReleaseYear,
+        Popularity = record.Popularity,
+        Tags = record.Tags,
+    };
+}
+
+public sealed class ArtistDetail
+{
+    public long ArtistId { get; init; }
+    public string? ArtistMbid { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string NormName { get; init; } = string.Empty;
+    public double Popularity { get; init; }
+
+    public static ArtistDetail From(ArtistRecord record) => new()
+    {
+        ArtistId = record.ArtistId,
+        ArtistMbid = record.ArtistMbid,
+        Name = record.Name,
+        NormName = record.NormName,
+        Popularity = record.Popularity,
+    };
+}
+
+public sealed class UpdateCheckResponse
+{
+    public bool UpdateAvailable { get; init; }
+    public ModelInfo Current { get; init; } = default!;
+    public ModelManifestEntry? Remote { get; init; }
+    public string ManifestUrl { get; init; } = string.Empty;
+    public string? ResolvedUrl { get; init; }
+    public DateTimeOffset CheckedAt { get; init; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class UpdateApplyRequest
+{
+    public string? ManifestUrl { get; set; }
+    public bool Force { get; set; }
+}
+
+public sealed class UpdateApplyResponse
+{
+    public bool Updated { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public ModelInfo? Current { get; init; }
+    public ModelInfo? Previous { get; init; }
+    public string? Sha256 { get; init; }
+    public long ElapsedMs { get; init; }
+}
+
+public sealed class ModelStatusResponse
+{
+    public ModelInfo Model { get; init; } = default!;
+    public string? ManifestUrl { get; init; }
+    public string ModelsRoot { get; init; } = string.Empty;
+    public string Tier { get; init; } = "lite";
+}
+
+public sealed class HealthResponse
+{
+    public string Status { get; init; } = "ok";
+    public ModelInfo Model { get; init; } = default!;
+    public long UptimeSeconds { get; init; }
+}

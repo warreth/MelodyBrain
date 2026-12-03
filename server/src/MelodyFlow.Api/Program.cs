@@ -1,3 +1,7 @@
+using MelodyFlow.Api.Configuration;
+using MelodyFlow.Api.Connectors;
+using MelodyFlow.Api.Connectors.Downloaders;
+using MelodyFlow.Api.Downloads;
 using MelodyFlow.Api.Engine;
 using MelodyFlow.Api.Infrastructure;
 using MelodyFlow.Api.Models;
@@ -24,6 +28,14 @@ builder.Services.AddHttpClient();
 builder.Services.AddHttpClient(nameof(ModelUpdater), client =>
 {
     client.Timeout = TimeSpan.FromMinutes(30);
+});
+builder.Services.AddHttpClient("MusicServer", client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(2);
+});
+builder.Services.AddHttpClient("Downloader", client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(2);
 });
 builder.Services.Configure<UpdaterOptions>(builder.Configuration.GetSection("Updater"));
 
@@ -67,6 +79,20 @@ builder.Services.AddSingleton<BrainStore>(services =>
 builder.Services.AddSingleton<TrackResolver>();
 builder.Services.AddSingleton<RecommendationService>();
 builder.Services.AddSingleton<ModelUpdater>();
+builder.Services.AddSingleton<AppConfigStore>(services =>
+{
+    var environment = services.GetRequiredService<IHostEnvironment>();
+    var configuration = services.GetRequiredService<IConfiguration>();
+    var configured = Environment.GetEnvironmentVariable("MELODYFLOW_APP_CONFIG_PATH")
+                     ?? configuration["Config:Path"]
+                     ?? "data/app_config.sqlite";
+    return new AppConfigStore(PathHelpers.ResolvePath(configured, environment.ContentRootPath));
+});
+builder.Services.AddSingleton<MusicServerFactory>();
+builder.Services.AddSingleton<DownloaderFactory>();
+builder.Services.AddSingleton<LibrarySyncService>();
+builder.Services.AddSingleton<DownloadQueue>();
+builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
 
 var app = builder.Build();
 
@@ -96,6 +122,8 @@ app.UseExceptionHandler(errorApp =>
     });
 });
 
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseSwagger();
 app.UseSwaggerUI(options =>
 {
@@ -105,7 +133,6 @@ app.UseSwaggerUI(options =>
 
 app.MapControllers();
 app.Lifetime.ApplicationStarted.Register(() => StartupWarmup.Run(app));
-app.MapGet("/", () => Results.Redirect("/swagger"));
 app.MapGet("/health", (BrainStore store, IHostEnvironment environment) =>
 {
     using var lease = store.Acquire();

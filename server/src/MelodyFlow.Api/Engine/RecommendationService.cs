@@ -419,27 +419,36 @@ public sealed class RecommendationService
         var perArtist = new Dictionary<long, int>();
         var selectedIds = new HashSet<long>();
         long previousArtist = -1;
-        foreach (var candidate in candidates
-                     .OrderByDescending(candidate => candidate.Score)
-                     .ThenByDescending(candidate => candidate.Track.Popularity))
+        var remaining = candidates
+            .OrderByDescending(candidate => candidate.Score)
+            .ThenByDescending(candidate => candidate.Track.Popularity)
+            .ToList();
+
+        // A second pass is needed: candidates for a strong artist can be
+        // adjacent in score order, while the no-consecutive-artist rule still
+        // allows a second track from that artist once another artist is picked.
+        while (selected.Count < limit && remaining.Count > 0)
         {
-            if (selectedIds.Contains(candidate.Track.TrackId))
+            var added = false;
+            for (var index = 0; index < remaining.Count && selected.Count < limit;)
             {
-                continue;
+                var candidate = remaining[index];
+                if (selectedIds.Contains(candidate.Track.TrackId)
+                    || perArtist.GetValueOrDefault(candidate.Track.ArtistId) >= 2
+                    || candidate.Track.ArtistId == previousArtist)
+                {
+                    index++;
+                    continue;
+                }
+                selected.Add(ToItem(candidate));
+                selectedIds.Add(candidate.Track.TrackId);
+                perArtist[candidate.Track.ArtistId] =
+                    perArtist.GetValueOrDefault(candidate.Track.ArtistId) + 1;
+                previousArtist = candidate.Track.ArtistId;
+                remaining.RemoveAt(index);
+                added = true;
             }
-            if (perArtist.GetValueOrDefault(candidate.Track.ArtistId) >= 2)
-            {
-                continue;
-            }
-            if (candidate.Track.ArtistId == previousArtist)
-            {
-                continue;
-            }
-            selected.Add(ToItem(candidate));
-            selectedIds.Add(candidate.Track.TrackId);
-            perArtist[candidate.Track.ArtistId] = perArtist.GetValueOrDefault(candidate.Track.ArtistId) + 1;
-            previousArtist = candidate.Track.ArtistId;
-            if (selected.Count >= limit)
+            if (!added)
             {
                 break;
             }

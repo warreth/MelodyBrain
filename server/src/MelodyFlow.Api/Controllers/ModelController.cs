@@ -52,10 +52,15 @@ public sealed class ModelController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<UpdateCheckResponse>> Check(
         [FromQuery] string? manifestUrl,
+        [FromQuery] string? tier,
         CancellationToken cancellationToken)
     {
-        return Ok(await _updater.CheckAsync(manifestUrl, cancellationToken));
+        return Ok(await _updater.CheckAsync(manifestUrl, tier, cancellationToken));
     }
+
+    [HttpGet("updater/progress")]
+    [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status200OK)]
+    public ActionResult<UpdateProgressResponse> Progress() => Ok(_updater.Progress);
 
     [HttpPost("updater/apply")]
     [ProducesResponseType(typeof(UpdateApplyResponse), StatusCodes.Status200OK)]

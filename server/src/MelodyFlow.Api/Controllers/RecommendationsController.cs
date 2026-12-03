@@ -1,3 +1,4 @@
+using MelodyFlow.Api.Configuration;
 using MelodyFlow.Api.Engine;
 using MelodyFlow.Api.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -10,37 +11,65 @@ namespace MelodyFlow.Api.Controllers;
 public sealed class RecommendationsController : ControllerBase
 {
     private readonly RecommendationService _recommendations;
+    private readonly AppConfigStore _config;
 
-    public RecommendationsController(RecommendationService recommendations)
+    public RecommendationsController(RecommendationService recommendations, AppConfigStore config)
     {
         _recommendations = recommendations;
+        _config = config;
     }
 
     /// <summary>Generate a radio from one or more seed tracks or artists.</summary>
     [HttpPost("radio")]
     [ProducesResponseType(typeof(RecommendationResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<RecommendationResponse> Radio([FromBody] RadioRequest request) =>
-        Ok(_recommendations.Radio(request));
+    public ActionResult<RecommendationResponse> Radio([FromBody] RadioRequest request)
+    {
+        FillLibrary(request);
+        return Ok(_recommendations.Radio(request));
+    }
 
     /// <summary>Extend a playlist using one to three K-Means taste clusters.</summary>
     [HttpPost("playlist-extend")]
     [ProducesResponseType(typeof(RecommendationResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<RecommendationResponse> PlaylistExtend([FromBody] PlaylistExtendRequest request) =>
-        Ok(_recommendations.PlaylistExtend(request));
+    public ActionResult<RecommendationResponse> PlaylistExtend([FromBody] PlaylistExtendRequest request)
+    {
+        FillLibrary(request);
+        return Ok(_recommendations.PlaylistExtend(request));
+    }
 
     /// <summary>Find unknown tracks outside the library based on recent listening history.</summary>
     [HttpPost("discover-weekly")]
     [ProducesResponseType(typeof(RecommendationResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<RecommendationResponse> DiscoverWeekly([FromBody] DiscoverWeeklyRequest request) =>
-        Ok(_recommendations.DiscoverWeekly(request));
+    public ActionResult<RecommendationResponse> DiscoverWeekly([FromBody] DiscoverWeeklyRequest request)
+    {
+        if (request.LibraryTrackIds.Count == 0)
+        {
+            request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
+        }
+        return Ok(_recommendations.DiscoverWeekly(request));
+    }
 
     /// <summary>Build three to five taste-clustered daily mixes (60% known / 40% new).</summary>
     [HttpPost("daily-mixes")]
     [ProducesResponseType(typeof(RecommendationResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<RecommendationResponse> DailyMixes([FromBody] DailyMixesRequest request) =>
-        Ok(_recommendations.DailyMixes(request));
+    public ActionResult<RecommendationResponse> DailyMixes([FromBody] DailyMixesRequest request)
+    {
+        if (request.LibraryTrackIds.Count == 0)
+        {
+            request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
+        }
+        return Ok(_recommendations.DailyMixes(request));
+    }
+
+    private void FillLibrary(RecommendationRequestBase request)
+    {
+        if (request.LibraryTrackIds.Count == 0)
+        {
+            request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
+        }
+    }
 }

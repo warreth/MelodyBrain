@@ -21,6 +21,13 @@ public sealed class ModelUpdater
     private readonly BundleExtractor _extractor = new();
     private readonly SemaphoreSlim _updateLock = new(1, 1);
     private readonly UpdaterOptions _options;
+    private UpdateProgressResponse _progress = new()
+    {
+        Running = false,
+        Stage = "idle",
+        Percent = 0,
+        UpdatedAt = DateTimeOffset.UtcNow,
+    };
 
     public ModelUpdater(
         BrainStore store,
@@ -39,11 +46,19 @@ public sealed class ModelUpdater
     public string ConfiguredManifestUrl => _options.ManifestUrl;
     public string ConfiguredModelsRoot => _options.ModelsRoot;
     public string Tier => _options.Tier;
+    public UpdateProgressResponse Progress => Volatile.Read(ref _progress);
+
+    public Task<UpdateCheckResponse> CheckAsync(
+        string? manifestUrl = null,
+        CancellationToken cancellationToken = default) =>
+        CheckAsync(manifestUrl, null, cancellationToken);
 
     public async Task<UpdateCheckResponse> CheckAsync(
-        string? manifestUrl = null,
+        string? manifestUrl,
+        string? tier,
         CancellationToken cancellationToken = default)
     {
+        var selectedTier = NormalizeTier(tier);
         var source = manifestUrl ?? _options.ManifestUrl;
         if (string.IsNullOrWhiteSpace(source))
         {
@@ -52,10 +67,10 @@ public sealed class ModelUpdater
 
         var resolvedManifest = PathHelpers.ResolveUrlOrPath(source, _environment.ContentRootPath);
         var manifest = await ReadManifestAsync(resolvedManifest, cancellationToken);
-        if (!manifest.Models.TryGetValue(_options.Tier, out var remote))
+        if (!manifest.Models.TryGetValue(selectedTier, out var remote))
         {
             throw new InvalidOperationException(
-                $"Manifest does not contain tier '{_options.Tier}'.");
+                $"Manifest does not contain tier '{selectedTier}'.");
         }
 
         var current = _store.CurrentInfo;
@@ -65,6 +80,7 @@ public sealed class ModelUpdater
         return new UpdateCheckResponse
         {
             UpdateAvailable = changed,
+            Tier = selectedTier,
             Current = current,
             Remote = remote,
             ManifestUrl = source,
@@ -81,7 +97,8 @@ public sealed class ModelUpdater
         try
         {
             var stopwatch = Stopwatch.StartNew();
-            var check = await CheckAsync(request.ManifestUrl, cancellationToken);
+            var selectedTier = NormalizeTier(request.Tier);
+            var check = await CheckAsync(request.ManifestUrl, selectedTier, cancellationToken);
             if (!check.UpdateAvailable && !request.Force)
             {
                 return new UpdateApplyResponse
@@ -103,20 +120,22 @@ public sealed class ModelUpdater
             Directory.CreateDirectory(modelsRoot);
             var downloads = Path.Combine(modelsRoot, ".downloads");
             Directory.CreateDirectory(downloads);
-            var downloaded = Path.Combine(downloads, $"{_options.Tier}-{Guid.NewGuid():N}.tar.zst");
+            var downloaded = Path.Combine(downloads, $"{selectedTier}-{Guid.NewGuid():N}.tar.zst");
 
             try
             {
-                _logger.LogInformation("Downloading model {Tier} {Version} from {Url}", _options.Tier,
+                SetProgress(true, "downloading", 5);
+                _logger.LogInformation("Downloading model {Tier} {Version} from {Url}", selectedTier,
                     check.Remote.Version, check.ResolvedUrl);
                 await DownloadAsync(check.ResolvedUrl, downloaded, cancellationToken);
                 await using var downloadedStream = File.OpenRead(downloaded);
                 var sha = Convert.ToHexString(
                     await SHA256.HashDataAsync(downloadedStream, cancellationToken)).ToLowerInvariant();
+                SetProgress(true, "verifying", 45);
                 if (!string.Equals(sha, check.Remote.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException(
-                        $"SHA256 mismatch for {_options.Tier}: expected {check.Remote.Sha256}, got {sha}.");
+                        $"SHA256 mismatch for {selectedTier}: expected {check.Remote.Sha256}, got {sha}.");
                 }
                 if (check.Remote.SizeBytes > 0)
                 {
@@ -124,15 +143,16 @@ public sealed class ModelUpdater
                     if (size != check.Remote.SizeBytes)
                     {
                         throw new InvalidDataException(
-                            $"Size mismatch for {_options.Tier}: expected {check.Remote.SizeBytes}, got {size}.");
+                            $"Size mismatch for {selectedTier}: expected {check.Remote.SizeBytes}, got {size}.");
                     }
                 }
 
                 var safeVersion = string.Concat(check.Remote.Version.Where(character =>
                     char.IsLetterOrDigit(character) || character is '.' or '-' or '_'));
+                SetProgress(true, "extracting", 60);
                 var target = Path.Combine(
                     modelsRoot,
-                    $"{_options.Tier}-{safeVersion}-{sha[..12]}-{DateTime.UtcNow:yyyyMMddHHmmss}");
+                    $"{selectedTier}-{safeVersion}-{sha[..12]}-{DateTime.UtcNow:yyyyMMddHHmmss}");
                 await using (var stream = File.OpenRead(downloaded))
                 {
                     await _extractor.ExtractAsync(stream, target, cancellationToken);
@@ -143,7 +163,7 @@ public sealed class ModelUpdater
                     UpdatedAt = DateTimeOffset.UtcNow,
                     Models = new Dictionary<string, ModelManifestEntry>(StringComparer.OrdinalIgnoreCase)
                     {
-                        [_options.Tier] = check.Remote,
+                        [selectedTier] = check.Remote,
                     },
                 };
                 await File.WriteAllTextAsync(
@@ -151,19 +171,21 @@ public sealed class ModelUpdater
                     JsonSerializer.Serialize(localManifest, JsonOptions),
                     cancellationToken);
 
+                SetProgress(true, "swapping", 85);
                 var previous = _store.CurrentInfo;
                 var current = await _store.HotSwapAsync(target, cancellationToken, sha);
                 await File.WriteAllTextAsync(
                     Path.Combine(modelsRoot, "active.json"),
                     JsonSerializer.Serialize(new
                     {
-                        tier = _options.Tier,
+                        tier = selectedTier,
                         version = current.Version,
                         sha256 = sha,
                         path = current.Path,
                         publishedAt = DateTimeOffset.UtcNow,
                     }, JsonOptions),
                     cancellationToken);
+                SetProgress(false, "done", 100);
                 _logger.LogInformation(
                     "Hot-swapped model to {Version} ({Sha}) from {Path}",
                     current.Version, sha[..12], target);
@@ -184,6 +206,11 @@ public sealed class ModelUpdater
                     File.Delete(downloaded);
                 }
             }
+        }
+        catch
+        {
+            SetProgress(false, "failed", 0);
+            throw;
         }
         finally
         {
@@ -230,6 +257,26 @@ public sealed class ModelUpdater
         await using var sourceStream = File.OpenRead(source);
         await using var destinationStream = File.Create(destination);
         await sourceStream.CopyToAsync(destinationStream, cancellationToken);
+    }
+
+    private void SetProgress(bool running, string stage, int percent) =>
+        Volatile.Write(ref _progress, new UpdateProgressResponse
+        {
+            Running = running,
+            Stage = stage,
+            Percent = Math.Clamp(percent, 0, 100),
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+    private string NormalizeTier(string? tier)
+    {
+        var value = string.IsNullOrWhiteSpace(tier) ? _options.Tier : tier;
+        value = value.Trim().ToLowerInvariant();
+        if (value is not ("lite" or "deep"))
+        {
+            throw new InvalidOperationException("Tier must be 'lite' or 'deep'.");
+        }
+        return value;
     }
 
     private static string ResolveArtifactUrl(string manifestSource, string artifactUrl) =>

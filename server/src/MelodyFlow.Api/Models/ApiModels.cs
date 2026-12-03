@@ -161,6 +161,7 @@ public sealed class ArtistDetail
 public sealed class UpdateCheckResponse
 {
     public bool UpdateAvailable { get; init; }
+    public string Tier { get; init; } = "lite";
     public ModelInfo Current { get; init; } = default!;
     public ModelManifestEntry? Remote { get; init; }
     public string ManifestUrl { get; init; } = string.Empty;
@@ -171,6 +172,7 @@ public sealed class UpdateCheckResponse
 public sealed class UpdateApplyRequest
 {
     public string? ManifestUrl { get; set; }
+    public string? Tier { get; set; }
     public bool Force { get; set; }
 }
 
@@ -197,4 +199,49 @@ public sealed class HealthResponse
     public string Status { get; init; } = "ok";
     public ModelInfo Model { get; init; } = default!;
     public long UptimeSeconds { get; init; }
+}
+
+
+public sealed class MusicServerTestRequest
+{
+    public string Provider { get; set; } = "jellyfin";
+    public string Url { get; set; } = string.Empty;
+    public string? ApiKey { get; set; }
+    public string? Username { get; set; }
+    public string? Password { get; set; }
+    public string? UserId { get; set; }
+}
+
+public sealed class DownloaderTestRequest
+{
+    public string Provider { get; set; } = "melodybridge";
+    public string Url { get; set; } = string.Empty;
+    public string? ApiKey { get; set; }
+}
+
+public sealed class PlaylistCreateRequest
+{
+    public string Name { get; set; } = "New playlist";
+    public List<long> TrackIds { get; set; } = new();
+    public string? Format { get; set; }
+    public string? Target { get; set; }
+}
+
+public sealed class DownloadEnqueueRequest
+{
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Format { get; set; } = "opus";
+    public string Target { get; set; } = "discovery";
+}
+
+public sealed class UpdateProgressResponse
+{
+    public bool Running { get; init; }
+    public string Stage { get; init; } = "idle";
+    public int Percent { get; init; }
+    public DateTimeOffset UpdatedAt { get; init; }
 }

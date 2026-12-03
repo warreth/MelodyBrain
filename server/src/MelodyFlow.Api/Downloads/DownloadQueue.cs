@@ -43,24 +43,31 @@ public sealed class DownloadQueue : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var job in _jobs.Reader.ReadAllAsync(stoppingToken))
+        try
         {
-            try
+            await foreach (var job in _jobs.Reader.ReadAllAsync(stoppingToken))
             {
-                await ProcessAsync(job, stoppingToken);
+                try
+                {
+                    await ProcessAsync(job, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(exception, "Download job {JobId} failed", job.Id);
+                    job.Status = "failed";
+                    job.Error = exception.Message;
+                    job.UpdatedAt = DateTimeOffset.UtcNow;
+                    _config.SaveDownloadJob(job);
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Download job {JobId} failed", job.Id);
-                job.Status = "failed";
-                job.Error = exception.Message;
-                job.UpdatedAt = DateTimeOffset.UtcNow;
-                _config.SaveDownloadJob(job);
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Normal host shutdown while waiting for the next job.
         }
     }
 

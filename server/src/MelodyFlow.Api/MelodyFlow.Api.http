@@ -1,0 +1,27 @@
+@MelodyFlow.Api_HostAddress = http://localhost:5131
+
+GET {{MelodyFlow.Api_HostAddress}}/health
+Accept: application/json
+
+###
+
+GET {{MelodyFlow.Api_HostAddress}}/api/tracks/resolve?artist=Daft%20Punk&title=One%20More%20Time%20(Remastered%202014)
+Accept: application/json
+
+###
+
+POST {{MelodyFlow.Api_HostAddress}}/api/recommend/radio
+Content-Type: application/json
+
+{
+  "seeds": [
+    { "artist": "Daft Punk", "title": "One More Time" }
+  ],
+  "limit": 10,
+  "adventure": 0.5
+}
+
+###
+
+GET {{MelodyFlow.Api_HostAddress}}/swagger
+Accept: text/html

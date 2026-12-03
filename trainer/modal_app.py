@@ -26,10 +26,16 @@ LOCAL_ROOT = Path(__file__).resolve().parent
 HF_SECRET = modal.Secret.from_name("hf-secret")
 CACHE = modal.Volume.from_name("melodyflow-cache", create_if_missing=True)
 
-_BASE_IMAGE = (
-    modal.Image.debian_slim(python_version="3.11")
-    .pip_install_from_pyproject(str(LOCAL_ROOT / "pyproject.toml"))
-    .add_local_dir(
+def _build_image(with_gpu: bool = False) -> modal.Image:
+    image = modal.Image.debian_slim(python_version="3.11").pip_install_from_pyproject(
+        str(LOCAL_ROOT / "pyproject.toml")
+    )
+    if with_gpu:
+        image = image.pip_install_from_pyproject(
+            str(LOCAL_ROOT / "pyproject.toml"), optional_dependencies=["gpu"]
+        )
+    image = image.workdir(TRAINER_ROOT)
+    return image.add_local_dir(
         str(LOCAL_ROOT),
         remote_path=TRAINER_ROOT,
         ignore=[
@@ -43,13 +49,13 @@ _BASE_IMAGE = (
             "private/**",
         ],
     )
-    .workdir(TRAINER_ROOT)
-)
-GPU_IMAGE = _BASE_IMAGE.pip_install_from_pyproject(
-    str(LOCAL_ROOT / "pyproject.toml"), optional_dependencies=["gpu"]
-)
 
-DEFAULT_SHARDS = {"lite": 150_000, "deep": 450_000}
+
+_BASE_IMAGE = _build_image()
+GPU_IMAGE = _build_image(with_gpu=True)
+
+DEFAULT_SHARDS = {"lite": 120, "deep": 500}
+EPHEMERAL_DISK_MIB = 524_288  # Modal minimum, 512 GiB
 DEFAULT_CHANNEL = os.getenv("MELODYFLOW_CHANNEL", "stable")
 
 
@@ -80,7 +86,7 @@ def train_dev(publish: bool = False, channel: str = "stable") -> dict:
     gpu="L4",
     cpu=8,
     memory=65_536,
-    ephemeral_disk=150 * 1024,
+    ephemeral_disk=EPHEMERAL_DISK_MIB,
     timeout=6 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],

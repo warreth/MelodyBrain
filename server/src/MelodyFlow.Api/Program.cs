@@ -93,6 +93,7 @@ builder.Services.AddSingleton<DownloaderFactory>();
 builder.Services.AddSingleton<LibrarySyncService>();
 builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
+builder.Services.AddHostedService<LibrarySyncWorker>();
 
 var app = builder.Build();
 

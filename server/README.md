@@ -70,3 +70,32 @@ updater hot-swap.
 - `brain.sqlite` is opened read-only; FTS5 remains external-content (`tracks`).
 - The updater accepts HTTP(S) URLs and local paths for both the manifest and
   artifact, which makes offline integration tests possible.
+
+
+## Connectors and web UI
+
+The API now also serves the local web app from `wwwroot/` at `/`.
+
+- `JellyfinConnector`: library items, recent plays, playlists, playlist update, library refresh.
+- `OpenSubsonicConnector`: Navidrome-compatible salt+MD5 token auth, album-derived library, recent albums, playlists and scan extension.
+- `MelodyBridgeDownloader` and `GenericWebhookDownloader`: the exact open downloader contract:
+  - `POST /api/v1/tracks/request`
+  - `GET /api/v1/tracks/status/{job_id}`
+- `DownloadQueue`: bounded background processing with persisted `download_jobs` in the local `app_config.sqlite`.
+- `app_config.sqlite`: settings, library matching cache and download job state.
+- `LibrarySyncService`: matches server tracks to model track ids by MBID, ISRC and normalized metadata.
+
+The web app has three working views: Discover, Playlist extender and Settings. It uses plain ES modules and CSS, no Node build in the container.
+
+## Docker
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+The app listens on `MELODYFLOW_PORT` (8080 by default). `melodyflow` and
+`melodybridge` share the `melodyflow` network, and the default downloader URL
+is `http://melodybridge:8080`. Set `MELODYBRIDGE_IMAGE` to the image you use.
+The runtime image is Debian-based `mcr.microsoft.com/dotnet/aspnet:8.0`; the
+native USearch libraries come from the NuGet runtime assets.

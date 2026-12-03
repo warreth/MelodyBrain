@@ -83,7 +83,7 @@ The API now also serves the local web app from `wwwroot/` at `/`.
   - `GET /api/v1/tracks/status/{job_id}`
 - `DownloadQueue`: bounded background processing with persisted `download_jobs` in the local `app_config.sqlite`.
 - `app_config.sqlite`: settings, library matching cache and download job state.
-- `LibrarySyncService`: matches server tracks to model track ids by MBID, ISRC and normalized metadata.
+- `LibrarySyncService`: matches server tracks to model track ids by MBID, ISRC and normalized metadata. A hosted worker refreshes the library cache every 30 minutes when a server is configured.
 
 The web app has three working views: Discover, Playlist extender and Settings. It uses plain ES modules and CSS, no Node build in the container.
 

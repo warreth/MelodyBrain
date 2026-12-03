@@ -44,6 +44,7 @@ public sealed class ModelController : ControllerBase
             ManifestUrl = _updaterOptions.ManifestUrl,
             ModelsRoot = _updaterOptions.ModelsRoot,
             Tier = _updaterOptions.Tier,
+            Channel = _updaterOptions.Channel,
         });
     }
 
@@ -53,9 +54,18 @@ public sealed class ModelController : ControllerBase
     public async Task<ActionResult<UpdateCheckResponse>> Check(
         [FromQuery] string? manifestUrl,
         [FromQuery] string? tier,
+        [FromQuery] string? channel,
         CancellationToken cancellationToken)
     {
-        return Ok(await _updater.CheckAsync(manifestUrl, tier, cancellationToken));
+        try
+        {
+            return Ok(await _updater.CheckAsync(manifestUrl, tier, channel, cancellationToken));
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or IOException or HttpRequestException)
+        {
+            return BadRequest(new { message = exception.Message });
+        }
     }
 
     [HttpGet("updater/progress")]
@@ -69,6 +79,15 @@ public sealed class ModelController : ControllerBase
         [FromBody] UpdateApplyRequest? request,
         CancellationToken cancellationToken)
     {
-        return Ok(await _updater.ApplyAsync(request, cancellationToken));
+        try
+        {
+            return Ok(await _updater.ApplyAsync(request, cancellationToken));
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or IOException or HttpRequestException
+                or InvalidDataException)
+        {
+            return BadRequest(new { message = exception.Message });
+        }
     }
 }

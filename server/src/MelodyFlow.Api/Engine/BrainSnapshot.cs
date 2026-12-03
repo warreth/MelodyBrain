@@ -12,6 +12,7 @@ public sealed class BrainSnapshot : IDisposable
 
     public string RootPath { get; }
     public BundleMeta Meta { get; }
+    public long BundleBytes { get; }
     public USearchIndex TracksIndex { get; }
     public USearchIndex ArtistsIndex { get; }
 
@@ -28,6 +29,9 @@ public sealed class BrainSnapshot : IDisposable
         Meta = meta;
         TracksIndex = tracksIndex;
         ArtistsIndex = artistsIndex;
+        BundleBytes = new[] { "brain.sqlite", "vectors.usearch", "artists.usearch", "bundle_meta.json" }
+            .Select(name => new FileInfo(Path.Combine(rootPath, name)).Length)
+            .Sum();
         _connectionString =
             $"Data Source={Path.Combine(rootPath, "brain.sqlite")};Mode=ReadOnly;Pooling=True;Default Timeout=5";
     }

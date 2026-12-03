@@ -106,6 +106,7 @@ public sealed record ModelInfo(
     int Tracks,
     int Artists,
     int Dims,
+    long BundleBytes,
     DateTimeOffset? BuiltAt,
     string? Sha256,
     string Path)
@@ -118,6 +119,7 @@ public sealed record ModelInfo(
             snapshot.Meta.Tracks,
             snapshot.Meta.Artists,
             snapshot.Meta.Dims,
+            snapshot.BundleBytes,
             snapshot.Meta.BuiltAt,
             snapshot.Meta.Sha256,
             snapshot.RootPath);

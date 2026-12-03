@@ -36,6 +36,7 @@ public sealed class SettingsController : ControllerBase
         settings.DownloadFormat = settings.DownloadFormat is "flac" ? "flac" : "opus";
         settings.DownloadTarget = settings.DownloadTarget is "library" ? "library" : "discovery";
         settings.ModelTier = settings.ModelTier is "deep" ? "deep" : "lite";
+        settings.UpdateChannel = settings.UpdateChannel is "beta" ? "beta" : "stable";
         _config.SaveSettings(settings);
         return Ok(settings);
     }

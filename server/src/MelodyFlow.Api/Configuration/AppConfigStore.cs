@@ -17,6 +17,7 @@ public sealed class AppSettings
     public string DownloadFormat { get; set; } = "opus";
     public string DownloadTarget { get; set; } = "discovery";
     public string ModelTier { get; set; } = "lite";
+    public string UpdateChannel { get; set; } = "stable";
 }
 
 public sealed record LibraryMatch(
@@ -143,6 +144,7 @@ public sealed class AppConfigStore
             defaults.DownloaderApiKey = Environment.GetEnvironmentVariable("MELODYBRIDGE_API_KEY");
         }
         defaults.ModelTier = Environment.GetEnvironmentVariable("MODEL_TIER") is "deep" ? "deep" : "lite";
+        defaults.UpdateChannel = Environment.GetEnvironmentVariable("MODEL_CHANNEL") is "beta" ? "beta" : "stable";
         return defaults;
     }
 

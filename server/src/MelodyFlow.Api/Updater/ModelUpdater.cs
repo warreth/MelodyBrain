@@ -51,21 +51,30 @@ public sealed class ModelUpdater
     public Task<UpdateCheckResponse> CheckAsync(
         string? manifestUrl = null,
         CancellationToken cancellationToken = default) =>
-        CheckAsync(manifestUrl, null, cancellationToken);
+        CheckAsync(manifestUrl, null, null, cancellationToken);
+
+    public Task<UpdateCheckResponse> CheckAsync(
+        string? manifestUrl,
+        string? tier,
+        CancellationToken cancellationToken = default) =>
+        CheckAsync(manifestUrl, tier, null, cancellationToken);
 
     public async Task<UpdateCheckResponse> CheckAsync(
         string? manifestUrl,
         string? tier,
+        string? channel,
         CancellationToken cancellationToken = default)
     {
         var selectedTier = NormalizeTier(tier);
+        var selectedChannel = NormalizeChannel(channel);
         var source = manifestUrl ?? _options.ManifestUrl;
         if (string.IsNullOrWhiteSpace(source))
         {
             throw new InvalidOperationException("Updater:ManifestUrl is not configured.");
         }
 
-        var resolvedManifest = PathHelpers.ResolveUrlOrPath(source, _environment.ContentRootPath);
+        var resolvedSource = PathHelpers.ResolveUrlOrPath(source, _environment.ContentRootPath);
+        var resolvedManifest = ResolveChannelManifest(resolvedSource, selectedChannel);
         var manifest = await ReadManifestAsync(resolvedManifest, cancellationToken);
         if (!manifest.Models.TryGetValue(selectedTier, out var remote))
         {
@@ -81,6 +90,7 @@ public sealed class ModelUpdater
         {
             UpdateAvailable = changed,
             Tier = selectedTier,
+            Channel = selectedChannel,
             Current = current,
             Remote = remote,
             ManifestUrl = source,
@@ -98,7 +108,9 @@ public sealed class ModelUpdater
         {
             var stopwatch = Stopwatch.StartNew();
             var selectedTier = NormalizeTier(request.Tier);
-            var check = await CheckAsync(request.ManifestUrl, selectedTier, cancellationToken);
+            var selectedChannel = NormalizeChannel(request.Channel);
+            var check = await CheckAsync(
+                request.ManifestUrl, selectedTier, selectedChannel, cancellationToken);
             if (!check.UpdateAvailable && !request.Force)
             {
                 return new UpdateApplyResponse
@@ -267,6 +279,45 @@ public sealed class ModelUpdater
             Percent = Math.Clamp(percent, 0, 100),
             UpdatedAt = DateTimeOffset.UtcNow,
         });
+
+    private string NormalizeChannel(string? channel)
+    {
+        var value = string.IsNullOrWhiteSpace(channel) ? _options.Channel : channel;
+        value = value.Trim().ToLowerInvariant();
+        if (value is not ("stable" or "beta"))
+        {
+            throw new InvalidOperationException("Channel must be 'stable' or 'beta'.");
+        }
+        return value;
+    }
+
+    private static string ResolveChannelManifest(string source, string channel)
+    {
+        if (channel != "beta")
+        {
+            return source;
+        }
+
+        if (IsHttp(source))
+        {
+            var uri = new Uri(source);
+            if (uri.AbsolutePath.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase))
+            {
+                return new Uri(uri, "beta/manifest.json").ToString();
+            }
+            return new Uri(uri, "beta/manifest.json").ToString();
+        }
+
+        if (Directory.Exists(source))
+        {
+            return Path.Combine(source, "beta", "manifest.json");
+        }
+
+        var parent = Path.GetDirectoryName(source);
+        return parent is null
+            ? source
+            : Path.Combine(parent, "beta", "manifest.json");
+    }
 
     private string NormalizeTier(string? tier)
     {

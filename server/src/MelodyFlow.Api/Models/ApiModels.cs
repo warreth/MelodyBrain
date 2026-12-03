@@ -162,6 +162,7 @@ public sealed class UpdateCheckResponse
 {
     public bool UpdateAvailable { get; init; }
     public string Tier { get; init; } = "lite";
+    public string Channel { get; init; } = "stable";
     public ModelInfo Current { get; init; } = default!;
     public ModelManifestEntry? Remote { get; init; }
     public string ManifestUrl { get; init; } = string.Empty;
@@ -173,6 +174,7 @@ public sealed class UpdateApplyRequest
 {
     public string? ManifestUrl { get; set; }
     public string? Tier { get; set; }
+    public string? Channel { get; set; }
     public bool Force { get; set; }
 }
 
@@ -192,6 +194,7 @@ public sealed class ModelStatusResponse
     public string? ManifestUrl { get; init; }
     public string ModelsRoot { get; init; } = string.Empty;
     public string Tier { get; init; } = "lite";
+    public string Channel { get; init; } = "stable";
 }
 
 public sealed class HealthResponse

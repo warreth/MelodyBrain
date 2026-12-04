@@ -14,8 +14,10 @@ public sealed class AppSettings
     public string DownloaderProvider { get; set; } = "none";
     public string? DownloaderUrl { get; set; }
     public string? DownloaderApiKey { get; set; }
-    public string DownloadFormat { get; set; } = "opus";
+    public string? DownloaderPublicUrl { get; set; } = "http://localhost:3333";
+    public string DownloadFormat { get; set; } = "default";
     public string DownloadTarget { get; set; } = "discovery";
+    public string DownloadTargetPlaylist { get; set; } = "downloads";
     public string ModelTier { get; set; } = "lite";
     public string UpdateChannel { get; set; } = "stable";
 }
@@ -31,8 +33,10 @@ public sealed class SettingsResponse
     public string DownloaderProvider { get; init; } = "none";
     public string? DownloaderUrl { get; init; }
     public bool DownloaderApiKeyConfigured { get; init; }
-    public string DownloadFormat { get; init; } = "opus";
+    public string? DownloaderPublicUrl { get; init; }
+    public string DownloadFormat { get; init; } = "default";
     public string DownloadTarget { get; init; } = "discovery";
+    public string DownloadTargetPlaylist { get; init; } = "downloads";
     public string ModelTier { get; init; } = "lite";
     public string UpdateChannel { get; init; } = "stable";
 
@@ -47,8 +51,10 @@ public sealed class SettingsResponse
         DownloaderProvider = settings.DownloaderProvider,
         DownloaderUrl = settings.DownloaderUrl,
         DownloaderApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.DownloaderApiKey),
+        DownloaderPublicUrl = settings.DownloaderPublicUrl,
         DownloadFormat = settings.DownloadFormat,
         DownloadTarget = settings.DownloadTarget,
+        DownloadTargetPlaylist = settings.DownloadTargetPlaylist,
         ModelTier = settings.ModelTier,
         UpdateChannel = settings.UpdateChannel,
     };
@@ -80,8 +86,10 @@ public sealed class DownloadJobRecord
     public string? Isrc { get; set; }
     public string Artist { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
-    public string Format { get; set; } = "opus";
+    public int? DurationSeconds { get; set; }
+    public string Format { get; set; } = "default";
     public string Target { get; set; } = "discovery";
+    public string TargetPlaylist { get; set; } = "downloads";
     public string Status { get; set; } = "queued";
     public string? Path { get; set; }
     public string? Error { get; set; }
@@ -139,8 +147,10 @@ public sealed class AppConfigStore
                 isrc TEXT,
                 artist TEXT NOT NULL,
                 title TEXT NOT NULL,
+                duration_seconds INTEGER,
                 format TEXT NOT NULL,
                 target TEXT NOT NULL,
+                target_playlist TEXT,
                 status TEXT NOT NULL,
                 path TEXT,
                 error TEXT,
@@ -150,6 +160,24 @@ public sealed class AppConfigStore
             );
             """;
         command.ExecuteNonQuery();
+
+        foreach (var column in new[]
+                 {
+                     "duration_seconds INTEGER",
+                     "target_playlist TEXT",
+                 })
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE download_jobs ADD COLUMN {column}";
+            try
+            {
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+                // The column already exists on a current database.
+            }
+        }
     }
 
     private SqliteConnection Open()
@@ -438,10 +466,12 @@ public sealed class AppConfigStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO download_jobs(
-                id, track_id, recording_mbid, isrc, artist, title, format, target,
-                status, path, error, attempts, created_at, updated_at)
-            VALUES ($id, $trackId, $recordingMbid, $isrc, $artist, $title, $format, $target,
-                $status, $path, $error, $attempts, $createdAt, $updatedAt)
+                id, track_id, recording_mbid, isrc, artist, title, duration_seconds,
+                format, target, target_playlist, status, path, error, attempts,
+                created_at, updated_at)
+            VALUES ($id, $trackId, $recordingMbid, $isrc, $artist, $title, $durationSeconds,
+                $format, $target, $targetPlaylist, $status, $path, $error, $attempts,
+                $createdAt, $updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
                 path = excluded.path,
@@ -455,8 +485,10 @@ public sealed class AppConfigStore
         command.Parameters.AddWithValue("$isrc", (object?)job.Isrc ?? DBNull.Value);
         command.Parameters.AddWithValue("$artist", job.Artist);
         command.Parameters.AddWithValue("$title", job.Title);
+        command.Parameters.AddWithValue("$durationSeconds", (object?)job.DurationSeconds ?? DBNull.Value);
         command.Parameters.AddWithValue("$format", job.Format);
         command.Parameters.AddWithValue("$target", job.Target);
+        command.Parameters.AddWithValue("$targetPlaylist", job.TargetPlaylist);
         command.Parameters.AddWithValue("$status", job.Status);
         command.Parameters.AddWithValue("$path", (object?)job.Path ?? DBNull.Value);
         command.Parameters.AddWithValue("$error", (object?)job.Error ?? DBNull.Value);
@@ -527,8 +559,14 @@ public sealed class AppConfigStore
                 : reader.GetString(reader.GetOrdinal("isrc")),
             Artist = reader.GetString(reader.GetOrdinal("artist")),
             Title = reader.GetString(reader.GetOrdinal("title")),
+            DurationSeconds = reader.IsDBNull(reader.GetOrdinal("duration_seconds"))
+                ? null
+                : reader.GetInt32(reader.GetOrdinal("duration_seconds")),
             Format = reader.GetString(reader.GetOrdinal("format")),
             Target = reader.GetString(reader.GetOrdinal("target")),
+            TargetPlaylist = reader.IsDBNull(reader.GetOrdinal("target_playlist"))
+                ? "downloads"
+                : reader.GetString(reader.GetOrdinal("target_playlist")),
             Status = reader.GetString(reader.GetOrdinal("status")),
             Path = reader.IsDBNull(reader.GetOrdinal("path"))
                 ? null

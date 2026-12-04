@@ -21,11 +21,17 @@ public sealed class DownloadRequest
     [JsonPropertyName("title")]
     public string Title { get; set; } = string.Empty;
 
+    [JsonPropertyName("duration_seconds")]
+    public int? DurationSeconds { get; set; }
+
     [JsonPropertyName("format")]
-    public string Format { get; set; } = "opus";
+    public string? Format { get; set; }
 
     [JsonPropertyName("target")]
-    public string Target { get; set; } = "discovery";
+    public string? Target { get; set; }
+
+    [JsonPropertyName("target_playlist")]
+    public string? TargetPlaylist { get; set; }
 }
 
 public sealed class DownloadJobResponse
@@ -36,6 +42,18 @@ public sealed class DownloadJobResponse
     [JsonPropertyName("id")]
     public string? Id { get; set; }
 
+    [JsonPropertyName("status")]
+    public string? Status { get; set; }
+
+    [JsonPropertyName("already_exists")]
+    public bool AlreadyExists { get; set; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("melody_id")]
+    public string? MelodyId { get; set; }
+
     public string GetJobId() => JobId ?? Id
         ?? throw new InvalidDataException("Downloader response did not include a job id.");
 }
@@ -45,8 +63,14 @@ public sealed class DownloadStatusResult
     [JsonPropertyName("status")]
     public string Status { get; set; } = "unknown";
 
+    [JsonPropertyName("already_exists")]
+    public bool AlreadyExists { get; set; }
+
     [JsonPropertyName("path")]
     public string? Path { get; set; }
+
+    [JsonPropertyName("melody_id")]
+    public string? MelodyId { get; set; }
 
     [JsonPropertyName("error")]
     public string? Error { get; set; }
@@ -62,7 +86,7 @@ public interface IDownloader
 
 public abstract class HttpDownloaderBase : IDownloader
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    protected static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     protected readonly HttpClient Http;
     protected readonly string BaseUrl;
     protected readonly string? ApiKey;
@@ -76,7 +100,7 @@ public abstract class HttpDownloaderBase : IDownloader
 
     public abstract string Provider { get; }
 
-    public async Task<DownloadJobResponse> RequestAsync(
+    public virtual async Task<DownloadJobResponse> RequestAsync(
         DownloadRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -86,9 +110,9 @@ public abstract class HttpDownloaderBase : IDownloader
             message.Content = JsonContent.Create(request, options: JsonOptions);
             return message;
         }, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
-        var result = await response.Content.ReadFromJsonAsync<DownloadJobResponse>(JsonOptions, cancellationToken);
-        return result ?? throw new InvalidDataException("Downloader returned an empty job response.");
+        await EnsureSuccessAsync(response);
+        return await ReadJsonAsync<DownloadJobResponse>(response, cancellationToken)
+               ?? throw new InvalidDataException("Downloader returned an empty job response.");
     }
 
     public async Task<DownloadStatusResult> GetStatusAsync(
@@ -100,12 +124,13 @@ public abstract class HttpDownloaderBase : IDownloader
                 HttpMethod.Get,
                 $"/api/v1/tracks/status/{Uri.EscapeDataString(jobId)}"),
             cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
-        var result = await response.Content.ReadFromJsonAsync<DownloadStatusResult>(JsonOptions, cancellationToken);
-        return result ?? new DownloadStatusResult { Status = "unknown" };
+        await EnsureSuccessAsync(response);
+        return await ReadJsonAsync<DownloadStatusResult>(response, cancellationToken)
+               ?? new DownloadStatusResult { Status = "unknown" };
     }
 
-    public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
+    public virtual async Task<ConnectionTestResult> TestConnectionAsync(
+        CancellationToken cancellationToken = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -130,7 +155,7 @@ public abstract class HttpDownloaderBase : IDownloader
         }
     }
 
-    private async Task<HttpResponseMessage> SendWithRetryAsync(
+    protected async Task<HttpResponseMessage> SendWithRetryAsync(
         Func<HttpRequestMessage> requestFactory,
         CancellationToken cancellationToken)
     {
@@ -168,15 +193,20 @@ public abstract class HttpDownloaderBase : IDownloader
     protected HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
         var request = new HttpRequestMessage(method, BaseUrl + path);
+        ApplyAuthentication(request);
+        return request;
+    }
+
+    protected virtual void ApplyAuthentication(HttpRequestMessage request)
+    {
         if (!string.IsNullOrWhiteSpace(ApiKey))
         {
             request.Headers.TryAddWithoutValidation("X-Api-Key", ApiKey);
             request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {ApiKey}");
         }
-        return request;
     }
 
-    private static Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    protected static Task EnsureSuccessAsync(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
         {
@@ -187,6 +217,37 @@ public abstract class HttpDownloaderBase : IDownloader
             null,
             response.StatusCode);
     }
+
+    protected static async Task<T?> ReadJsonAsync<T>(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken) =>
+        await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken);
+
+    protected async Task<T?> GetJsonAsync<T>(
+        string path,
+        CancellationToken cancellationToken)
+    {
+        using var response = await SendWithRetryAsync(
+            () => CreateRequest(HttpMethod.Get, path), cancellationToken);
+        await EnsureSuccessAsync(response);
+        return await ReadJsonAsync<T>(response, cancellationToken);
+    }
+
+    protected async Task<TResponse?> SendJsonAsync<TRequest, TResponse>(
+        HttpMethod method,
+        string path,
+        TRequest body,
+        CancellationToken cancellationToken)
+    {
+        using var response = await SendWithRetryAsync(() =>
+        {
+            var message = CreateRequest(method, path);
+            message.Content = JsonContent.Create(body, options: JsonOptions);
+            return message;
+        }, cancellationToken);
+        await EnsureSuccessAsync(response);
+        return await ReadJsonAsync<TResponse>(response, cancellationToken);
+    }
 }
 
 public sealed class MelodyBridgeDownloader : HttpDownloaderBase
@@ -195,13 +256,125 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
         : base(
             http,
             string.IsNullOrWhiteSpace(baseUrl)
-                ? Environment.GetEnvironmentVariable("DOWNLOADER_URL") ?? "http://melodybridge:8080"
+                ? Environment.GetEnvironmentVariable("DOWNLOADER_URL") ?? "http://melodybridge:3333"
                 : baseUrl,
             apiKey)
     {
     }
 
     public override string Provider => "melodybridge";
+
+    public override async Task<DownloadJobResponse> RequestAsync(
+        DownloadRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var body = new MelodyBridgeTrackRequest
+        {
+            Isrc = request.Isrc,
+            RecordingMbid = request.RecordingMbid,
+            Artist = request.Artist,
+            Title = request.Title,
+            DurationSeconds = request.DurationSeconds,
+            Format = NormalizeFormat(request.Format),
+            TargetPlaylist = string.IsNullOrWhiteSpace(request.TargetPlaylist)
+                ? "downloads"
+                : request.TargetPlaylist.Trim(),
+        };
+        return await SendJsonAsync<MelodyBridgeTrackRequest, DownloadJobResponse>(
+                   HttpMethod.Post,
+                   "/api/v1/tracks/request",
+                   body,
+                   cancellationToken)
+               ?? throw new InvalidDataException("MelodyBridge returned an empty job response.");
+    }
+
+    public override async Task<ConnectionTestResult> TestConnectionAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var health = await GetJsonAsync<MelodyBridgeHealth>("/api/v1/health", timeout.Token);
+            var healthy = string.Equals(health?.Status, "ok", StringComparison.OrdinalIgnoreCase);
+            return new ConnectionTestResult(
+                healthy,
+                Provider,
+                healthy ? "MelodyBridge reached." : "MelodyBridge health check failed.",
+                health?.Version);
+        }
+        catch (HttpRequestException exception)
+        {
+            return new ConnectionTestResult(false, Provider, exception.Message);
+        }
+        catch (JsonException)
+        {
+            return new ConnectionTestResult(false, Provider, "MelodyBridge returned an invalid health response.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ConnectionTestResult(false, Provider, "MelodyBridge did not respond within 10 seconds.");
+        }
+    }
+
+    public async Task<IReadOnlyList<MelodyBridgePlaylist>> GetPlaylistsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await GetJsonAsync<List<MelodyBridgePlaylist>>(
+                   "/api/v1/playlists", cancellationToken)
+               ?? new List<MelodyBridgePlaylist>();
+    }
+
+    public Task<MelodyBridgeDownloadsSettings?> GetDownloadsSettingsAsync(
+        CancellationToken cancellationToken = default) =>
+        GetJsonAsync<MelodyBridgeDownloadsSettings>(
+            "/api/v1/downloads-playlist/settings", cancellationToken);
+
+    public Task<MelodyBridgeDownloadsSettings?> UpdateDownloadsSettingsAsync(
+        MelodyBridgeDownloadsUpdate update,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync<MelodyBridgeDownloadsUpdate, MelodyBridgeDownloadsSettings>(
+            HttpMethod.Put,
+            "/api/v1/downloads-playlist/settings",
+            update,
+            cancellationToken);
+
+    public async Task<MelodyBridgeConnection?> GetDefaultConnectionAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var response = await SendWithRetryAsync(
+            () => CreateRequest(HttpMethod.Get, "/api/v1/connections/default"),
+            cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        await EnsureSuccessAsync(response);
+        return await ReadJsonAsync<MelodyBridgeConnection>(response, cancellationToken);
+    }
+
+    public Task<MelodyBridgeConnection?> SaveDefaultConnectionAsync(
+        MelodyBridgeConnectionRequest connection,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync<MelodyBridgeConnectionRequest, MelodyBridgeConnection>(
+            HttpMethod.Post,
+            "/api/v1/connections/default",
+            connection,
+            cancellationToken);
+
+    protected override void ApplyAuthentication(HttpRequestMessage request)
+    {
+        if (!string.IsNullOrWhiteSpace(ApiKey))
+        {
+            request.Headers.TryAddWithoutValidation("X-Api-Key", ApiKey);
+        }
+    }
+
+    private static string NormalizeFormat(string? format)
+    {
+        var value = (format ?? "default").Trim().ToLowerInvariant();
+        return value is "opus" or "flac" or "mp3" ? value : "default";
+    }
 }
 
 public sealed class GenericWebhookDownloader : HttpDownloaderBase
@@ -212,6 +385,18 @@ public sealed class GenericWebhookDownloader : HttpDownloaderBase
     }
 
     public override string Provider => "webhook";
+
+    public override Task<DownloadJobResponse> RequestAsync(
+        DownloadRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Format)
+            || string.Equals(request.Format, "default", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Format = "opus";
+        }
+        return base.RequestAsync(request, cancellationToken);
+    }
 }
 
 public sealed class DownloaderFactory
@@ -228,16 +413,27 @@ public sealed class DownloaderFactory
     public IDownloader? Create(AppSettings settings)
     {
         var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
-        if (provider is "none" or "")
+        return provider switch
+        {
+            "melodybridge" => CreateMelodyBridge(settings),
+            "webhook" or "generic" => CreateGeneric(settings),
+            _ => null,
+        };
+    }
+
+    public MelodyBridgeDownloader? CreateMelodyBridge(AppSettings settings)
+    {
+        var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider != "melodybridge")
         {
             return null;
         }
 
         var configuredUrl = settings.DownloaderUrl;
-        if (provider == "melodybridge" && string.IsNullOrWhiteSpace(configuredUrl))
+        if (string.IsNullOrWhiteSpace(configuredUrl))
         {
             configuredUrl = Environment.GetEnvironmentVariable("DOWNLOADER_URL")
-                            ?? "http://melodybridge:8080";
+                            ?? "http://melodybridge:3333";
         }
 
         if (!UrlValidation.TryNormalizeHttpUrl(configuredUrl, out var baseUrl, out var error))
@@ -246,12 +442,23 @@ public sealed class DownloaderFactory
         }
 
         var client = _httpClientFactory.CreateClient("Downloader");
-        return provider switch
+        return new MelodyBridgeDownloader(client, baseUrl, settings.DownloaderApiKey);
+    }
+
+    public GenericWebhookDownloader? CreateGeneric(AppSettings settings)
+    {
+        var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider is not ("webhook" or "generic"))
         {
-            "melodybridge" => new MelodyBridgeDownloader(client, baseUrl, settings.DownloaderApiKey),
-            "webhook" or "generic" => new GenericWebhookDownloader(
-                client, baseUrl, settings.DownloaderApiKey),
-            _ => null,
-        };
+            return null;
+        }
+        if (!UrlValidation.TryNormalizeHttpUrl(
+                settings.DownloaderUrl, out var baseUrl, out var error))
+        {
+            throw new InvalidOperationException($"Downloader {error}");
+        }
+
+        var client = _httpClientFactory.CreateClient("Downloader");
+        return new GenericWebhookDownloader(client, baseUrl, settings.DownloaderApiKey);
     }
 }

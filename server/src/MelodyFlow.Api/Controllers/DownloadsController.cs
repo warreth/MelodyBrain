@@ -60,8 +60,10 @@ public sealed class DownloadsController : ControllerBase
             Isrc = request.Isrc,
             Artist = artist,
             Title = title,
+            DurationSeconds = request.DurationSeconds,
             Format = request.Format,
             Target = request.Target,
+            TargetPlaylist = request.TargetPlaylist,
         }, trackId);
         return AcceptedAtAction(nameof(Get), new { jobId = job.Id }, job);
     }

@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--canonical-rows", type=int, default=30_000)
     parser.add_argument("--max-spark-shards", type=int, default=150_000)
     parser.add_argument("--target-tracks", type=int, default=0)
-    parser.add_argument("--repo-id", default="melodyflow/melodyflow")
+    parser.add_argument("--repo-id", default="wa-th/melodybrain-models")
     parser.add_argument("--gpu", action="store_true")
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--dry-run-publish", action="store_true")

@@ -110,7 +110,7 @@ def evaluate_bundle(
         bundle.close()
 
 
-def _print_human(report: dict[str, Any]) -> None:
+def print_report(report: dict[str, Any]) -> None:
     print(
         f"Bundle: tier={report['tier']} tracks={report['tracks']:,} "
         f"artists={report['artists']:,} dev={report['dev']}"
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:
-        _print_human(report)
+        print_report(report)
     return 0 if report["passed"] else 1
 
 

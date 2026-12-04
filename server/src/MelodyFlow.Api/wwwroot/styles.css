@@ -1041,6 +1041,52 @@ output {
   font-variant-numeric: tabular-nums;
 }
 
+.panel--melodybridge {
+  grid-column: 1 / -1;
+}
+
+.melodybridge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.2rem;
+  margin-top: 0.9rem;
+}
+
+.melodybridge-block {
+  min-width: 0;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.melodybridge-block h4 {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+}
+
+.melodybridge-block p {
+  max-width: 48ch;
+  margin: 0 0 0.7rem;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+}
+
+.melodybridge-settings {
+  margin-top: 0.25rem;
+}
+
+.melodybridge-target {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  align-items: start;
+  margin-top: 1rem;
+}
+
+.melodybridge-target .field-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .panel--automation {
   margin-top: 1.1rem;
 }
@@ -1348,6 +1394,15 @@ output {
   .form-grid,
   .controls-row {
     grid-template-columns: 1fr;
+  }
+
+  .melodybridge-grid,
+  .melodybridge-target {
+    grid-template-columns: 1fr;
+  }
+
+  .panel--melodybridge .panel-heading {
+    flex-wrap: wrap;
   }
 
   .automation-row {

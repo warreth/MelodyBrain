@@ -14,10 +14,13 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import numpy as np
 import polars as pl
 from scipy import sparse
@@ -102,31 +105,82 @@ def _l2(matrix: np.ndarray) -> np.ndarray:
     return (matrix / norms).astype(np.float32)
 
 
+def _sql_str(value: str | Path) -> str:
+    return str(value).replace("'", "''")
+
+
+def _build_session_corpus(
+    sessions_path: Path,
+    corpus_path: Path,
+    *,
+    memory_limit: str = "8GB",
+) -> dict[str, Any]:
+    """Write one space-separated track-id line per session with DuckDB."""
+    if not sessions_path.exists():
+        raise FileNotFoundError(sessions_path)
+    started = time.time()
+    temp_dir = Path(os.getenv("MELODYFLOW_DUCKDB_TEMP", corpus_path.parent / "duckdb_tmp"))
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect()
+    try:
+        con.execute(f"PRAGMA memory_limit='{memory_limit}'")
+        con.execute(f"PRAGMA temp_directory='{_sql_str(temp_dir)}'")
+        con.execute("PRAGMA preserve_insertion_order=false")
+        con.execute(
+            f"""
+            COPY (
+                SELECT string_agg(CAST(track_id AS VARCHAR), ' ' ORDER BY position) AS sentence
+                FROM read_parquet('{_sql_str(sessions_path)}')
+                GROUP BY session_id
+                HAVING count(*) BETWEEN 2 AND 200
+                ORDER BY session_id
+            ) TO '{_sql_str(corpus_path)}'
+            (FORMAT CSV, HEADER false, DELIMITER '\t')
+            """
+        )
+    finally:
+        con.close()
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    return {
+        "path": str(corpus_path),
+        "bytes": corpus_path.stat().st_size if corpus_path.exists() else 0,
+        "seconds": round(time.time() - started, 2),
+    }
+
+
+def _corpus_sentences(path: Path) -> Iterator[list[str]]:
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            tokens = line.split()
+            if tokens:
+                yield tokens
+
+
+class _SessionCorpus:
+    """Re-iterable view of the disk-backed session corpus for gensim."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __iter__(self) -> Iterator[list[str]]:
+        return _corpus_sentences(self.path)
+
+
 def _session_vectors(
-    sessions: pl.DataFrame,
+    corpus_path: Path,
     n_tracks: int,
     vector_size: int,
     min_count: int,
     workers: int,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     vectors = np.zeros((n_tracks, vector_size), dtype=np.float32)
-    if sessions.height == 0:
-        return vectors, {"sessions": 0, "trained": False}
-    grouped = sessions.group_by("session_id", maintain_order=True).agg(
-        pl.col("track_id").sort_by("position").alias("tracks")
-    )
-    sentences = [
-        [str(track_id) for track_id in tracks]
-        for tracks in grouped["tracks"].to_list()
-        if len(tracks) >= 2
-    ]
-    if not sentences:
-        return vectors, {"sessions": 0, "trained": False}
+    if not corpus_path.exists() or corpus_path.stat().st_size == 0:
+        return vectors, {"sessions": 0, "trained": False, "corpus": str(corpus_path)}
     started = time.time()
     from gensim.models import Word2Vec
 
     model = Word2Vec(
-        sentences=sentences,
+        sentences=_SessionCorpus(corpus_path),
         vector_size=vector_size,
         window=5,
         min_count=min_count,
@@ -141,9 +195,10 @@ def _session_vectors(
     vectors = _l2(vectors)
     trained = int((np.linalg.norm(vectors, axis=1) > 0).sum())
     report = {
-        "sessions": len(sentences),
+        "sessions": int(model.corpus_count),
         "vocab": len(model.wv.key_to_index),
         "trained_tracks": trained,
+        "corpus": str(corpus_path),
         "seconds": round(time.time() - started, 2),
     }
     return vectors, report
@@ -264,16 +319,14 @@ def train(
     tracks = pl.read_parquet(prepared_dir / "tracks.parquet").sort("track_id")
     artists = pl.read_parquet(prepared_dir / "artists.parquet").sort("artist_id")
     interactions = pl.read_parquet(prepared_dir / "interactions.parquet")
-    sessions = pl.read_parquet(prepared_dir / "sessions.parquet")
     n_tracks = tracks.height
     n_artists = artists.height
     log.info(
-        "training %s: %s tracks, %s artists, %s interactions, %s sessions",
+        "training %s: %s tracks, %s artists, %s interactions",
         tier,
         f"{n_tracks:,}",
         f"{n_artists:,}",
         f"{interactions.height:,}",
-        f"{sessions.height:,}",
     )
 
     users = interactions["user_id"].unique(maintain_order=True)
@@ -306,11 +359,23 @@ def train(
         signal_b = np.zeros((n_tracks, session_dims), dtype=np.float32)
         session_report = {"sessions": 0, "trained": False, "skipped": True}
     else:
-        session_count = sessions["session_id"].n_unique()
-        log.info("Item2Vec: training on %s sessions", f"{session_count:,}")
-        signal_b, session_report = _session_vectors(
-            sessions, n_tracks, session_dims, min_count=3, workers=workers
-        )
+        corpus_path = prepared_dir / "sessions.txt"
+        if corpus_path.exists():
+            log.info("Item2Vec: streaming %s", corpus_path)
+            signal_b, session_report = _session_vectors(
+                corpus_path, n_tracks, session_dims, min_count=3, workers=workers
+            )
+        else:
+            corpus_path = out_dir / "sessions.txt"
+            log.info("Item2Vec: building a disk-backed corpus from sessions.parquet")
+            _build_session_corpus(prepared_dir / "sessions.parquet", corpus_path)
+            try:
+                signal_b, session_report = _session_vectors(
+                    corpus_path, n_tracks, session_dims, min_count=3, workers=workers
+                )
+            finally:
+                corpus_path.unlink(missing_ok=True)
+        log.info("Item2Vec: %s sessions", f"{session_report.get('sessions', 0):,}")
     log.info("Tag/Era: TF-IDF + SVD(%s)", tag_dims)
     signal_c, tag_report = _tag_vectors(tracks, tag_dims)
 

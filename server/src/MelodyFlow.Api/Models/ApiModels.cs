@@ -237,8 +237,10 @@ public sealed class DownloadEnqueueRequest
     public string? Isrc { get; set; }
     public string Artist { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
-    public string Format { get; set; } = "opus";
-    public string Target { get; set; } = "discovery";
+    public int? DurationSeconds { get; set; }
+    public string? Format { get; set; }
+    public string? Target { get; set; }
+    public string? TargetPlaylist { get; set; }
 }
 
 public sealed class UpdateProgressResponse

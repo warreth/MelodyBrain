@@ -339,6 +339,10 @@ async function loadSettings() {
     state.settings = await api.settings();
     fillSettingsForm(state.settings);
     updateProviderBadges();
+    if (state.settings?.downloaderProvider === "melodybridge") {
+      // The settings page must not wait on a slow or offline MelodyBridge.
+      void loadMelodyBridge();
+    }
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -351,8 +355,10 @@ function fillSettingsForm(settings) {
   $("#music-user-id").value = settings.musicServerUserId || "";
   $("#downloader-provider").value = settings.downloaderProvider || "none";
   $("#downloader-url").value = settings.downloaderUrl || "";
-  $("#download-format").value = settings.downloadFormat || "opus";
+  $("#downloader-public-url").value = settings.downloaderPublicUrl || "";
+  $("#download-format").value = settings.downloadFormat || "default";
   $("#download-target").value = settings.downloadTarget || "discovery";
+  $("#download-target-playlist").value = settings.downloadTargetPlaylist || "downloads";
   $("#model-tier").value = settings.modelTier || "lite";
   $("#update-channel").value = settings.updateChannel || "stable";
 
@@ -384,6 +390,134 @@ function updateSecretPlaceholders() {
   $("#downloader-api-key").placeholder = sameDownloader && settings.downloaderApiKeyConfigured
     ? "Saved. Leave blank to keep."
     : "";
+}
+
+function updateMelodyBridgeLink() {
+  const link = $("#melodybridge-open");
+  const url = ($("#downloader-public-url").value || "").trim();
+  if (!url) {
+    link.hidden = true;
+    link.removeAttribute("href");
+    return;
+  }
+  link.hidden = false;
+  link.href = url;
+}
+
+function updateMelodyBridgePanel() {
+  const active = $("#downloader-provider").value === "melodybridge";
+  $("#melodybridge-panel").hidden = !active;
+  if (active) {
+    updateMelodyBridgeLink();
+  }
+}
+
+function renderMelodyBridgePlaylists(playlists) {
+  const select = $("#download-target-playlist");
+  const saved = state.settings?.downloadTargetPlaylist || "downloads";
+  const items = Array.isArray(playlists) ? playlists : [];
+  select.innerHTML = "";
+  for (const playlist of items) {
+    const option = document.createElement("option");
+    option.value = playlist.isSystemDownloads ? "downloads" : playlist.id;
+    option.textContent = playlist.name;
+    select.appendChild(option);
+  }
+  if (items.length === 0) {
+    const option = document.createElement("option");
+    option.value = "downloads";
+    option.textContent = "Downloads";
+    select.appendChild(option);
+  }
+  const match = items.find((playlist) =>
+    (playlist.isSystemDownloads ? "downloads" : playlist.id) === saved
+    || playlist.name === saved);
+  select.value = match
+    ? (match.isSystemDownloads ? "downloads" : match.id)
+    : "downloads";
+}
+
+function fillMelodyBridgeDownloads(settings) {
+  $("#melodybridge-retention-days").value = settings?.retentionDays ?? 0;
+  $("#melodybridge-max-gb").value = settings?.maxGb ?? 0;
+}
+
+async function loadMelodyBridge() {
+  if ($("#downloader-provider").value !== "melodybridge") return;
+  setStatus($("#melodybridge-connection-status"), "Reading MelodyBridge playlists and cleanup settings.", "loading");
+  try {
+    const [playlists, downloads] = await Promise.all([
+      api.melodyBridgePlaylists(),
+      api.melodyBridgeDownloads(),
+    ]);
+    renderMelodyBridgePlaylists(playlists);
+    fillMelodyBridgeDownloads(downloads);
+    setStatus($("#melodybridge-connection-status"), "MelodyBridge is reachable.", "success");
+  } catch (error) {
+    setStatus(
+      $("#melodybridge-connection-status"),
+      `${error.message} Check the MelodyBridge URL and API key.`,
+      "error"
+    );
+  }
+}
+
+async function importMelodyBridgeConnection() {
+  const button = $("#melodybridge-import-button");
+  setBusy(button, true, "Importing");
+  setStatus($("#melodybridge-connection-status"), "Importing the default connection from MelodyBridge.", "loading");
+  try {
+    state.settings = await api.importMelodyBridgeConnection();
+    fillSettingsForm(state.settings);
+    updateProviderBadges();
+    updateSecretPlaceholders();
+    updateMelodyBridgePanel();
+    setStatus($("#melodybridge-connection-status"), "Media server connection imported.", "success");
+  } catch (error) {
+    setStatus($("#melodybridge-connection-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function syncMelodyBridgeConnection() {
+  const button = $("#melodybridge-sync-button");
+  setBusy(button, true, "Syncing");
+  setStatus($("#melodybridge-connection-status"), "Saving the media server and sending it to MelodyBridge.", "loading");
+  try {
+    state.settings = await api.saveSettings(collectSettings());
+    updateProviderBadges();
+    updateSecretPlaceholders();
+    const result = await api.syncMelodyBridgeConnection();
+    const warning = result.warning ? ` ${result.warning}` : "";
+    setStatus(
+      $("#melodybridge-connection-status"),
+      `${result.name || result.kind || "Connection"} saved in MelodyBridge.${warning}`,
+      result.warning ? "error" : "success"
+    );
+  } catch (error) {
+    setStatus($("#melodybridge-connection-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function saveMelodyBridgeDownloads() {
+  const button = $("#melodybridge-save-downloads-button");
+  setBusy(button, true, "Saving");
+  setStatus($("#melodybridge-downloads-status"), "Saving Downloads cleanup settings.", "loading");
+  try {
+    const updated = await api.saveMelodyBridgeDownloads({
+      retentionDays: Number($("#melodybridge-retention-days").value) || 0,
+      maxGb: Number($("#melodybridge-max-gb").value) || 0,
+    });
+    fillMelodyBridgeDownloads(updated);
+    setStatus($("#melodybridge-downloads-status"), "Downloads cleanup saved.", "success");
+  } catch (error) {
+    setStatus($("#melodybridge-downloads-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 async function loadAutomation() {
@@ -520,8 +654,10 @@ function collectSettings() {
     downloaderProvider: $("#downloader-provider").value,
     downloaderUrl: $("#downloader-url").value.trim(),
     downloaderApiKey: $("#downloader-api-key").value,
+    downloaderPublicUrl: $("#downloader-public-url").value.trim(),
     downloadFormat: $("#download-format").value,
     downloadTarget: $("#download-target").value,
+    downloadTargetPlaylist: $("#download-target-playlist").value || "downloads",
     modelTier: $("#model-tier").value,
     updateChannel: $("#update-channel").value,
   };
@@ -532,6 +668,7 @@ function updateProviderBadges() {
   const downloader = $("#downloader-provider").value;
   $("#music-provider-badge").textContent = music === "none" ? "not configured" : music;
   $("#downloader-provider-badge").textContent = downloader === "none" ? "not configured" : downloader;
+  updateMelodyBridgePanel();
 }
 
 function setView(view) {
@@ -723,7 +860,7 @@ async function pushMix(index) {
     const result = await api.createPlaylist(
       mix.name,
       trackIds,
-      state.settings.downloadFormat || "opus",
+      state.settings.downloadFormat || "default",
       "library"
     );
     setStatus($("#daily-state"), `${mix.name} saved to ${state.settings.musicServerProvider}. ${result.downloadsQueued} missing tracks queued.`, "success");
@@ -901,7 +1038,7 @@ async function addSelectedAndDownload() {
   try {
     const result = await api.extendPlaylist(state.playlist.id, {
       trackIds: [...state.selectedSuggestions],
-      format: state.settings?.downloadFormat || "opus",
+      format: state.settings?.downloadFormat || "default",
       target: "library",
     });
     setStatus($("#suggestions-state"), `${result.addedToPlaylist} added to the playlist. ${result.downloadsQueued} missing tracks queued.`, "success");
@@ -925,6 +1062,9 @@ async function saveSettings(event) {
     updateProviderBadges();
     updateSecretPlaceholders();
     setStatus($("#save-status"), "Settings saved.", "success");
+    if (state.settings.downloaderProvider === "melodybridge") {
+      void loadMelodyBridge();
+    }
     if (state.view === "extender") {
       await loadPlaylists();
     }
@@ -1137,6 +1277,10 @@ function bindEvents() {
   });
   $("#test-music-button").addEventListener("click", testMusicConnection);
   $("#test-downloader-button").addEventListener("click", testDownloaderConnection);
+  $("#melodybridge-import-button").addEventListener("click", importMelodyBridgeConnection);
+  $("#melodybridge-sync-button").addEventListener("click", syncMelodyBridgeConnection);
+  $("#melodybridge-save-downloads-button").addEventListener("click", saveMelodyBridgeDownloads);
+  $("#downloader-public-url").addEventListener("input", updateMelodyBridgeLink);
   $("#sync-library-button").addEventListener("click", syncLibrary);
   $("#scan-button").addEventListener("click", scanLibrary);
   $("#check-update-button").addEventListener("click", checkUpdate);
@@ -1148,6 +1292,9 @@ function bindEvents() {
   $("#downloader-provider").addEventListener("change", () => {
     updateProviderBadges();
     updateSecretPlaceholders();
+    if ($("#downloader-provider").value === "melodybridge") {
+      void loadMelodyBridge();
+    }
   });
   $("#music-url").addEventListener("input", updateSecretPlaceholders);
   $("#downloader-url").addEventListener("input", updateSecretPlaceholders);

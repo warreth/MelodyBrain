@@ -250,6 +250,9 @@ public sealed class LibrarySyncService
                     Title = track.Title,
                     Format = request.Format ?? settings.DownloadFormat,
                     Target = request.Target ?? "library",
+                    TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                        ? "downloads"
+                        : settings.DownloadTargetPlaylist,
                 }, trackId);
                 jobs.Add(job.Id);
             }
@@ -297,6 +300,9 @@ public sealed class LibrarySyncService
                     Title = track.Title,
                     Format = request.Format ?? settings.DownloadFormat,
                     Target = request.Target ?? "library",
+                    TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                        ? "downloads"
+                        : settings.DownloadTargetPlaylist,
                 }, trackId);
                 jobs.Add(job.Id);
             }
@@ -356,9 +362,12 @@ public sealed class LibrarySyncService
                         Artist = track.ArtistName,
                         Title = track.Title,
                         Format = string.IsNullOrWhiteSpace(settings.DownloadFormat)
-                            ? "opus"
+                            ? "default"
                             : settings.DownloadFormat,
                         Target = "library",
+                        TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                            ? "downloads"
+                            : settings.DownloadTargetPlaylist,
                     }, trackId);
                     downloadsQueued++;
                 }

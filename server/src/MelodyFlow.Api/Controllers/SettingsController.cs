@@ -38,8 +38,30 @@ public sealed class SettingsController : ControllerBase
         var existing = _config.GetSettings();
         settings.MusicServerProvider = NormalizeProvider(settings.MusicServerProvider);
         settings.DownloaderProvider = NormalizeDownloader(settings.DownloaderProvider);
-        settings.DownloadFormat = settings.DownloadFormat is "flac" ? "flac" : "opus";
+        settings.DownloadFormat = (settings.DownloadFormat ?? "default").Trim().ToLowerInvariant() switch
+        {
+            "opus" => "opus",
+            "flac" => "flac",
+            "mp3" => "mp3",
+            _ => "default",
+        };
         settings.DownloadTarget = settings.DownloadTarget is "library" ? "library" : "discovery";
+        settings.DownloadTargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+            ? "downloads"
+            : settings.DownloadTargetPlaylist.Trim();
+        if (settings.DownloadTargetPlaylist.Length > 200)
+        {
+            return BadRequest(new { message = "Target playlist name is too long." });
+        }
+        if (!string.IsNullOrWhiteSpace(settings.DownloaderPublicUrl))
+        {
+            if (!UrlValidation.TryNormalizeHttpUrl(
+                    settings.DownloaderPublicUrl, out var publicUrl, out var publicError))
+            {
+                return BadRequest(new { message = $"MelodyBridge web URL {publicError}" });
+            }
+            settings.DownloaderPublicUrl = publicUrl;
+        }
         settings.ModelTier = settings.ModelTier is "deep" ? "deep" : "lite";
         settings.UpdateChannel = settings.UpdateChannel is "beta" ? "beta" : "stable";
 

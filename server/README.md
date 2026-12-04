@@ -89,9 +89,15 @@ The API now also serves the local web app from `wwwroot/` at `/`.
 
 - `JellyfinConnector`: library items, recent plays, playlists, playlist update, library refresh.
 - `OpenSubsonicConnector`: Navidrome-compatible salt+MD5 token auth, album-derived library, recent albums, playlists and scan extension.
-- `MelodyBridgeDownloader` and `GenericWebhookDownloader`: the exact open downloader contract:
+- `MelodyBridgeDownloader`: MelodyBridge v1 with `X-Api-Key` auth:
+  - `GET /api/v1/health`
   - `POST /api/v1/tracks/request`
   - `GET /api/v1/tracks/status/{job_id}`
+  - `GET /api/v1/playlists`
+  - `GET` and `PUT /api/v1/downloads-playlist/settings`
+  - `GET` and `POST /api/v1/connections/default`
+- `GenericWebhookDownloader`: the original open webhook contract with
+  `POST /api/v1/tracks/request` and `GET /api/v1/tracks/status/{job_id}`.
 - `DownloadQueue`: bounded background processing with persisted `download_jobs` in the local `app_config.sqlite`.
 - `app_config.sqlite`: settings, library matching cache and download job state.
 - `LibrarySyncService`: matches server tracks to model track ids by MBID, ISRC and normalized metadata. A hosted worker refreshes the library cache every 30 minutes when a server is configured.
@@ -111,7 +117,7 @@ The default compose file pulls `ghcr.io/warreth/melodybrain:latest`. The app
 listens on `MELODYFLOW_BIND:MELODYFLOW_PORT`, which defaults to
 `127.0.0.1:8080`. MelodyBridge is optional and uses the `bridge` profile:
 `docker compose --profile bridge up -d`. Set `DOWNLOADER_URL` to
-`http://melodybridge:8080` or configure it in Settings.
+`http://melodybridge:3333` or configure it in Settings.
 
 The published image is `linux/amd64` because the current USearch NuGet package
 only ships `linux-x64` native binaries. To build locally, uncomment the build

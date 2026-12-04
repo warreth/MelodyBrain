@@ -1,9 +1,9 @@
 # MelodyFlow trainer
 
-Python 3.11+ / Modal pipeline that turns public ListenBrainz and MusicBrainz
-dumps into the read-only `brain.sqlite` + USearch bundle used by the C# server.
+Python 3.11+ pipeline that turns public ListenBrainz and MusicBrainz dumps into
+the read-only `brain.sqlite` and USearch bundle used by the C# server.
 
-## Quick start
+## Local development
 
 ```bash
 cd trainer
@@ -48,37 +48,33 @@ uv run python test_query.py \
 
 `--bundle` accepts the export directory or `melodyflow-lite.tar.zst`. The tool
 resolves a seed in the same priority order as the C# engine (MBID, ISRC,
-normalized/FTS match, artist fallback) and prints the top neighbours with
-cosine similarity and genre tags. `--json` emits the same data as JSON.
+normalized/FTS match, artist fallback) and prints the top neighbours with cosine
+similarity and genre tags. `--json` emits the same data as JSON.
 
-## Production tiers
+## Production pipeline
 
-```bash
-modal secret create hf-secret HF_TOKEN=... HF_REPO_ID=owner/dataset
-modal deploy modal_app.py
-```
+The Modal app runs lite and deep as separate jobs on an L4 GPU with 64 GB RAM
+and a 512 GiB ephemeral disk. A monthly schedule trains both tiers, runs the
+mandatory anchor benchmark and publishes only when the gate passes.
 
-The monthly cron runs on the 2nd at 03:00 UTC. Each tier runs on an L4 with
-64 GB RAM, streams Spark shards to the persistent Modal Volume, trains the
-hybrid embedding, exports the bundle, runs the mandatory anchor benchmark and
-only then uploads the channel artifact and manifest before calling
-`super_squash_history()`. Stable publishes use the repository root. Beta
-publishes use `beta/` and cannot replace stable files.
+Memory and disk are bounded at every stage:
 
-Raw dump directories are removed after prepare and before training/export. The
-DuckDB temp directory and the prepare database are removed after prepare.
+- DuckDB uses `memory_limit=32GB` plus a `temp_directory` on the ephemeral disk,
+  so large aggregations spill instead of consuming the whole host.
+- The listens ranking keeps the top candidate pool inside DuckDB before the
+  result is materialized in Python.
+- Recording metadata is filtered to the candidate MBIDs before it is stored.
+- Sessions are written to a disk-backed `sessions.txt` corpus. Gensim streams
+  one line per session instead of loading every session into a Python list.
+- Raw Spark and MusicBrainz dumps are removed after prepare and before
+  training, export and upload. The DuckDB temp directory and prepare database
+  are removed at the end of prepare.
 
-One-off runs:
-
-```bash
-modal run modal_app.py --tier lite --no-dev --channel stable
-modal run modal_app.py --tier lite --no-dev --channel beta
-modal run modal_app.py::main --help   # parse/validate without starting compute
-```
-
-The scheduled Spark cap is deliberately bounded (150k shards for Lite, 450k
-for Deep) so the 150 GB ephemeral disk and the monthly window stay sane; the
-raw cache lives on the `melodyflow-cache` Volume.
+Stable publishes write to the repository root. Beta publishes write
+`beta/melodyflow-lite.tar.zst`, `beta/melodyflow-deep.tar.zst` and
+`beta/manifest.json`, so a beta run cannot replace a stable release. Both
+channels upload the dataset card and squash the Git LFS history after a
+confirmed upload.
 
 ## Bundle contract
 
@@ -95,5 +91,5 @@ uv run ruff check src test_query.py run.py modal_app.py tests
 ```
 
 The tests cover normalization, BM25 weighting, synthetic anchor coverage,
-projection, SQLite/FTS schema, tar members and a complete mini-bundle
-round-trip query.
+projection, SQLite/FTS schema, tar members, session corpus generation and a
+complete mini-bundle round-trip query.

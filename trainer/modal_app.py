@@ -3,10 +3,8 @@
 Cron: monthly on the 2nd at 03:00 UTC, train Lite and Deep, run the mandatory
 evaluate.py gate and publish only when the gate passes.
 
-Useful commands:
-    modal run modal_app.py --dev
-    modal run modal_app.py --tier lite
-    modal deploy modal_app.py
+The local entrypoint supports a dev run, a single production tier and a dry-run
+publish on either channel.
 """
 
 from __future__ import annotations
@@ -25,6 +23,7 @@ CACHE_ROOT = "/cache"
 LOCAL_ROOT = Path(__file__).resolve().parent
 HF_SECRET = modal.Secret.from_name("hf-secret")
 CACHE = modal.Volume.from_name("melodyflow-cache", create_if_missing=True)
+
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
     image = modal.Image.debian_slim(python_version="3.11").pip_install_from_pyproject(
@@ -54,8 +53,11 @@ def _build_image(with_gpu: bool = False) -> modal.Image:
 _BASE_IMAGE = _build_image()
 GPU_IMAGE = _build_image(with_gpu=True)
 
-DEFAULT_SHARDS = {"lite": 500, "deep": 500}
-EPHEMERAL_DISK_MIB = 524_288  # Modal minimum, 512 GiB
+DEFAULT_SHARDS = {
+    "lite": int(os.getenv("MELODYFLOW_LITE_SHARDS", "500")),
+    "deep": int(os.getenv("MELODYFLOW_DEEP_SHARDS", "500")),
+}
+EPHEMERAL_DISK_MIB = 524_288  # Modal maximum, 512 GiB
 DEFAULT_CHANNEL = os.getenv("MELODYFLOW_CHANNEL", "stable")
 
 
@@ -76,7 +78,7 @@ def train_dev(publish: bool = False, channel: str = "stable") -> dict:
         memory_limit="12GB",
         publish_bundle=publish,
         channel=channel,
-        repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+        repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
         log_level="INFO",
     )
 
@@ -91,8 +93,13 @@ def train_dev(publish: bool = False, channel: str = "stable") -> dict:
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],
 )
-def train_tier(tier: str = "lite", publish: bool = True, channel: str = "stable") -> dict:
-    """Train one production tier on its own 150 GB ephemeral disk."""
+def train_tier(
+    tier: str = "lite",
+    publish: bool = True,
+    channel: str = "stable",
+    dry_run_publish: bool = False,
+) -> dict:
+    """Train one production tier on its own 512 GiB ephemeral disk."""
     os.environ.setdefault("MELODYFLOW_APPROX_LISTENERS", "1")
     os.environ.setdefault("MELODYFLOW_DUCKDB_TEMP", "/tmp/melodyflow-duckdb")
     from src.pipeline import run_pipeline
@@ -103,11 +110,14 @@ def train_tier(tier: str = "lite", publish: bool = True, channel: str = "stable"
         tier=tier,
         dev=False,
         max_spark_shards=DEFAULT_SHARDS.get(tier, 150_000),
-        publish_bundle=publish,
+        publish_bundle=publish or dry_run_publish,
+        dry_run_publish=dry_run_publish,
         channel=channel,
-        repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+        repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
         gpu=True,
-        memory_limit="58GB",
+        # DuckDB spills to the ephemeral disk. This leaves headroom for polars,
+        # NumPy, gensim and the sparse ALS matrix in the 64 GB host.
+        memory_limit="32GB",
         log_level="INFO",
     )
 
@@ -162,23 +172,28 @@ def main(
         from src.pipeline import run_pipeline
 
         summary = run_pipeline(
-            Path(CACHE_ROOT) / "build" / tier,
+            Path("build") / tier,
             tier=tier,
             dev=False,
             max_spark_shards=max_spark_shards,
             publish_bundle=publish or dry_run_publish,
             dry_run_publish=dry_run_publish,
             channel=channel,
-            repo_id=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+            repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
             gpu=True,
-            memory_limit="58GB",
+            memory_limit="32GB",
             log_level="INFO",
         )
         print(json.dumps(summary, indent=2, default=str))
         return
 
     print(json.dumps(
-        train_tier.remote(tier=tier, publish=publish, channel=channel),
+        train_tier.remote(
+            tier=tier,
+            publish=publish,
+            channel=channel,
+            dry_run_publish=dry_run_publish,
+        ),
         indent=2,
         default=str,
     ))

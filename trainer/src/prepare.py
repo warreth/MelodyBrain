@@ -125,8 +125,15 @@ def _fetch_scalar(con: duckdb.DuckDBPyConnection, query: str) -> Any:
     return row[0] if row else None
 
 
-def load_recording_metadata(path: Path) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
-    """Read the MusicBrainz recording JSONL dump into compact lookup tables."""
+def load_recording_metadata(
+    path: Path,
+    wanted_mbids: set[str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+    """Read the MusicBrainz recording JSONL dump into compact lookup tables.
+
+    Production passes the candidate recording ids so metadata for recordings
+    that did not survive the listens ranking is never kept in memory.
+    """
     if not path.exists():
         return {}, {}
     by_mbid: dict[str, dict[str, Any]] = {}
@@ -144,6 +151,9 @@ def load_recording_metadata(path: Path) -> tuple[dict[str, dict[str, Any]], dict
             mbid = row.get("id")
             if not mbid:
                 continue
+            mbid = str(mbid)
+            if wanted_mbids is not None and mbid not in wanted_mbids:
+                continue
             credits = row.get("artist-credit") or []
             artist = (credits[0].get("artist") if credits else {}) or {}
             artist_name = artist.get("name") or (credits[0].get("name") if credits else "")
@@ -159,7 +169,7 @@ def load_recording_metadata(path: Path) -> tuple[dict[str, dict[str, Any]], dict
             tags = [name for name, _ in tag_counter.most_common(8) if name]
             isrcs = [str(value) for value in row.get("isrcs") or [] if value]
             title = row.get("title") or ""
-            by_mbid[str(mbid)] = {
+            by_mbid[mbid] = {
                 "title": title,
                 "artist_name": artist_name,
                 "artist_mbid": artist.get("id"),
@@ -324,19 +334,18 @@ def _release_year_from_dumps(
     return result
 
 
-def _limit_candidates(recordings: pl.DataFrame, target_tracks: int) -> pl.DataFrame:
-    """Keep a bounded candidate pool before Python-level metadata merging."""
-    if target_tracks <= 0 or recordings.height <= target_tracks * 2:
-        return recordings
-    return recordings.sort(
-        ["listener_count", "play_count"], descending=[True, True]
-    ).head(target_tracks * 2)
-
-
 def _real_recordings(
-    con: duckdb.DuckDBPyConnection, spark_dir: Path
+    con: duckdb.DuckDBPyConnection,
+    spark_dir: Path,
+    *,
+    limit: int = 0,
 ) -> pl.DataFrame:
-    """Create the listens_clean view and return per-recording aggregates."""
+    """Create the listens_clean view and return per-recording aggregates.
+
+    A production limit is applied inside DuckDB before the result is
+    materialized. That keeps the Python heap bounded by the candidate pool
+    instead of every recording in the full ListenBrainz dump.
+    """
     parquet_glob = spark_dir / "*.parquet"
     if not any(spark_dir.glob("*.parquet")):
         raise FileNotFoundError(f"No Spark parquet shards in {spark_dir}")
@@ -369,8 +378,7 @@ def _real_recordings(
     )
     if approx:
         log.info("listener counts: approximate (HyperLogLog)")
-    relation = con.sql(
-        f"""
+    query = f"""
         SELECT recording_mbid,
                any_value(artist_name) AS artist_name,
                any_value(title) AS title,
@@ -382,7 +390,14 @@ def _real_recordings(
         FROM listens_clean
         GROUP BY recording_mbid
         """
-    )
+    if limit > 0:
+        log.info("real recordings: keeping the top %s by listeners", f"{limit:,}")
+        query = f"""
+            SELECT * FROM ({query}) AS ranked
+            ORDER BY listener_count DESC, play_count DESC
+            LIMIT {int(limit)}
+            """
+    relation = con.sql(query)
     try:
         frame = relation.to_arrow_table()
     finally:
@@ -545,32 +560,6 @@ def _merge_track_metadata(
     canonical: dict[str, dict[str, Any]],
     artist_tags: dict[str, list[str]],
 ) -> pl.DataFrame:
-    rows: list[dict[str, Any]] = []
-    for row in recordings.iter_rows(named=True):
-        mbid = row["recording_mbid"]
-        meta = metadata.get(mbid, {})
-        canon = canonical.get(mbid, {})
-        artist_name = canon.get("artist_name") or meta.get("artist_name") or row["artist_name"]
-        title = canon.get("title") or meta.get("title") or row["title"]
-        tags = split_tags(meta.get("tags") or [])
-        if not tags:
-            tags = split_tags(artist_tags.get(normalize_text(artist_name), []))
-        rows.append(
-            {
-                **row,
-                "artist_name": artist_name,
-                "title": title,
-                "artist_mbid": canon.get("artist_mbid") or row.get("artist_mbid") or meta.get("artist_mbid"),
-                "release_mbid": canon.get("release_mbid") or row.get("release_mbid"),
-                "release_name": canon.get("release_name") or row.get("release_name"),
-                "isrc": meta.get("isrc"),
-                "tags": tags,
-                "release_year": meta.get("year"),
-                "is_anchor": False,
-                "source": "listenbrainz",
-                "genre": None,
-            }
-        )
     schema = {
         "recording_mbid": pl.String,
         "artist_name": pl.String,
@@ -587,7 +576,34 @@ def _merge_track_metadata(
         "source": pl.String,
         "genre": pl.String,
     }
-    return pl.DataFrame(rows, schema=schema, strict=False)
+    # Column lists avoid one dict per recording, which matters at the 5M tier.
+    columns: dict[str, list[Any]] = {name: [] for name in schema}
+    for row in recordings.iter_rows(named=True):
+        mbid = row["recording_mbid"]
+        meta = metadata.get(mbid, {})
+        canon = canonical.get(mbid, {})
+        artist_name = canon.get("artist_name") or meta.get("artist_name") or row["artist_name"]
+        title = canon.get("title") or meta.get("title") or row["title"]
+        tags = split_tags(meta.get("tags") or [])
+        if not tags:
+            tags = split_tags(artist_tags.get(normalize_text(artist_name), []))
+        columns["recording_mbid"].append(mbid)
+        columns["artist_name"].append(artist_name)
+        columns["title"].append(title)
+        columns["artist_mbid"].append(
+            canon.get("artist_mbid") or row.get("artist_mbid") or meta.get("artist_mbid")
+        )
+        columns["release_mbid"].append(canon.get("release_mbid") or row.get("release_mbid"))
+        columns["release_name"].append(canon.get("release_name") or row.get("release_name"))
+        columns["listener_count"].append(row["listener_count"])
+        columns["play_count"].append(row["play_count"])
+        columns["isrc"].append(meta.get("isrc"))
+        columns["tags"].append(tags)
+        columns["release_year"].append(meta.get("year"))
+        columns["is_anchor"].append(False)
+        columns["source"].append("listenbrainz")
+        columns["genre"].append(None)
+    return pl.DataFrame(columns, schema=schema, strict=False)
 
 
 def _select_tracks(
@@ -776,6 +792,21 @@ def _write_sessions_and_interactions(
         con,
         f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')",
     )
+    # A disk-backed sentence corpus lets gensim stream one line per session
+    # instead of materializing every session as a Python list.
+    corpus_path = out_dir / "sessions.txt"
+    con.execute(
+        f"""
+        COPY (
+            SELECT string_agg(CAST(track_id AS VARCHAR), ' ' ORDER BY position) AS sentence
+            FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')
+            GROUP BY session_id
+            HAVING count(*) BETWEEN 2 AND 200
+            ORDER BY session_id
+        ) TO '{_sql_str(corpus_path)}'
+        (FORMAT CSV, HEADER false, DELIMITER '\\t')
+        """
+    )
     interactions = _fetch_scalar(
         con,
         f"SELECT count(*) FROM read_parquet('{_sql_str(out_dir / 'interactions.parquet')}')",
@@ -784,6 +815,7 @@ def _write_sessions_and_interactions(
         "indexed_listens": int(indexed),
         "sessions": int(sessions),
         "interactions": int(interactions),
+        "session_corpus_bytes": corpus_path.stat().st_size if corpus_path.exists() else 0,
     }
 
 
@@ -813,16 +845,21 @@ def prepare(
     duckdb_temp = Path(os.getenv("MELODYFLOW_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
     con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
-        real = _real_recordings(con, raw_dir / "spark")
-        if not dev:
-            real = _limit_candidates(real, target_tracks)
+        real = _real_recordings(
+            con,
+            raw_dir / "spark",
+            limit=0 if dev else target_tracks * 2,
+        )
         log.info("real recordings: %s candidates", f"{real.height:,}")
 
-        metadata, artist_tags = load_recording_metadata(raw_dir / "mb" / "recording.jsonl")
+        wanted = set(real["recording_mbid"].to_list())
+        metadata, artist_tags = load_recording_metadata(
+            raw_dir / "mb" / "recording.jsonl",
+            wanted,
+        )
         canonical_path = raw_dir / "mb" / "canonical.csv"
         if not canonical_path.exists():
             canonical_path = raw_dir / "mb" / "canonical_sample.csv"
-        wanted = set(real["recording_mbid"].to_list())
         canonical = load_canonical_metadata(con, canonical_path, wanted)
 
         real = _merge_track_metadata(real, metadata, canonical, artist_tags)
@@ -863,7 +900,11 @@ def prepare(
                 }
             )
 
-        tracks = pl.concat([real, synth_tracks], how="diagonal_relaxed")
+        tracks = (
+            real
+            if synth_tracks.height == 0
+            else pl.concat([real, synth_tracks], how="diagonal_relaxed")
+        )
         tracks = tracks.with_columns(
             pl.col("release_year").cast(pl.Int64, strict=False),
             pl.col("is_anchor").fill_null(False),

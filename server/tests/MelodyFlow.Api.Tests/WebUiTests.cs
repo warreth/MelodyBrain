@@ -30,6 +30,10 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("Playlist extender", html);
         Assert.Contains("Settings and model manager", html);
         Assert.Contains("Automation &amp; Schedules", html);
+        Assert.Contains("MelodyBridge integration", html);
+        Assert.Contains("Downloads cleanup", html);
+        Assert.Contains("download-target-playlist", html);
+        Assert.Contains("downloader-public-url", html);
 
         foreach (var asset in new[] { "/styles.css", "/js/app.js", "/js/api.js" })
         {
@@ -57,6 +61,9 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         var roundTrip = await _client.GetFromJsonAsync<SettingsResponse>("/api/settings");
         Assert.NotNull(roundTrip);
         Assert.Equal("deep", roundTrip.ModelTier);
+        Assert.Equal("default", roundTrip.DownloadFormat);
+        Assert.Equal("downloads", roundTrip.DownloadTargetPlaylist);
+        Assert.Equal("http://localhost:3333", roundTrip.DownloaderPublicUrl);
 
         var status = await _client.GetAsync("/api/library/status");
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);

@@ -56,7 +56,7 @@ def _sqlite_schema(con: sqlite3.Connection) -> None:
         """
         PRAGMA journal_mode = OFF;
         PRAGMA synchronous = OFF;
-        PRAGMA temp_store = MEMORY;
+        PRAGMA temp_store = FILE;
         PRAGMA foreign_keys = OFF;
 
         CREATE TABLE meta (
@@ -379,7 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", default="")
     parser.add_argument(
         "--repo-id",
-        default=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"),
+        default=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
     )
     parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
     parser.add_argument("--dev", action="store_true")

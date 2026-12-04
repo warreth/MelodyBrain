@@ -22,7 +22,7 @@ services:
       MODEL_TIER: ${MODEL_TIER:-lite}
       MODEL_CHANNEL: ${MODEL_CHANNEL:-stable}
       Config__Path: /app/data/app_config.sqlite
-      DOWNLOADER_URL: ${DOWNLOADER_URL:-}
+      DOWNLOADER_URL: ${DOWNLOADER_URL:-http://melodybridge:3333}
       MELODYBRIDGE_API_KEY: ${MELODYBRIDGE_API_KEY:-}
     ports:
       - "${MELODYFLOW_BIND:-127.0.0.1}:${MELODYFLOW_PORT:-8080}:8080"
@@ -35,7 +35,7 @@ services:
       - melodyflow
 
   melodybridge:
-    image: ${MELODYBRIDGE_IMAGE:-ghcr.io/melodybridge/melodybridge:latest}
+    image: ${MELODYBRIDGE_IMAGE:-ghcr.io/warreth/melodybridge:latest}
     container_name: melodybridge
     restart: unless-stopped
     profiles:
@@ -43,9 +43,17 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      ASPNETCORE_URLS: http://+:3333
       MELODYBRIDGE_API_KEY: ${MELODYBRIDGE_API_KEY:-}
-    expose:
-      - "8080"
+      MELODYBRIDGE_DB: /app/state/melodybridge.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${MELODYBRIDGE_MUSIC_PATH:-./melodybridge-data/music}:/music
+      - ${MELODYBRIDGE_PLAYLISTS_PATH:-./melodybridge-data/playlists}:/app/playlists
+      - ${MELODYBRIDGE_STATE_PATH:-./melodybridge-data/app}:/app/state
+    ports:
+      - "${MELODYBRIDGE_BIND:-127.0.0.1}:${MELODYBRIDGE_PORT:-3333}:3333"
     networks:
       - melodyflow
 

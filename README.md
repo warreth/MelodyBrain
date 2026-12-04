@@ -3,18 +3,19 @@
 [![CI](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml/badge.svg)](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml)
 
 MelodyFlow is a self-hosted music discovery engine. It uses a local vector model
-to find related tracks from your own library and from music you do not own yet.
-The API and web interface run on CPU, and the model is stored locally.
+to find tracks related to the music you already listen to, including tracks that
+are not in your library yet. Inference runs on the CPU and your library data stays
+on your machine.
 
-## What it does
+## Features
 
-- Song radio from a track or artist seed.
-- Discover Weekly and Daily Mixes based on recent listening history.
+- Song radio from one or more tracks or artists.
+- Discover Weekly and Daily Mixes from recent listening history.
 - Playlist Extender with artist diversity and a discovery slider.
-- Fuzzy matching for titles with remaster tags, featured artists and punctuation.
-- Automatic download requests for recommended tracks that are not in your library.
-- Scheduled Discover Weekly and Daily Mixes playlists with a per-run download limit.
-- Model updates from a Hugging Face dataset without restarting the API.
+- Fuzzy matching for remaster tags, featured artists and punctuation.
+- Automatic download requests for recommendations that are not in your library.
+- Scheduled playlists with a per-run download limit.
+- Model updates from Hugging Face without restarting the API.
 
 ## Music servers
 
@@ -23,113 +24,77 @@ MelodyFlow connects to:
 - Jellyfin
 - Navidrome and other OpenSubsonic compatible servers
 
-Configure the server URL, credentials and library sync in Settings. The server
-caches library matches so recommendations show an In library or New badge.
+Add the server URL and credentials in Settings. A library sync marks each
+recommendation as `In library` or `New`.
 
 ## Models
 
 | Tier | Tracks | Vector size | Use case |
 | --- | ---: | ---: | --- |
-| Lite | about 1 million | 64 | Small servers and quick updates |
-| Deep | about 5 million | 128 | Larger libraries and deeper discovery |
+| Lite | 1M | 64 | Small servers and quick updates |
+| Deep | 5M | 128 | Larger libraries and deeper discovery |
 
-Both tiers use the same bundle format and API contract.
+Both tiers use the same bundle format and API.
 
 ## Quick start
 
-1. Download a Lite or Deep bundle from the Hugging Face dataset and unpack it
-   into `./model`.
-2. Copy `.env.example` to `.env` and keep `MODEL_PATH=./model` and
-   `MODEL_MANIFEST_PATH=./model`.
-3. Start the stack with `docker compose up -d`.
+1. Download a Lite or Deep bundle and the matching `manifest.json` from the
+   [model dataset](https://huggingface.co/datasets/wa-th/melodybrain-models).
+   Unpack the bundle into `./model` and put `manifest.json` there as well, so
+   that `brain.sqlite`, `vectors.usearch`, `artists.usearch`,
+   `bundle_meta.json` and `manifest.json` sit in that directory.
+2. Copy the example environment file and start the stack:
 
-Open <http://localhost:8080>. The default compose file pulls the published
-container image. The API binds to `127.0.0.1` by default. The Model Manager can
-check for and install a newer release once the service is running.
+```bash
+cp .env.example .env
+docker compose up -d
+```
 
-The stack creates a shared Docker network named `melodyflow`. MelodyBridge is
-optional and uses the `bridge` profile:
+Open <http://localhost:8080>. The API binds to `127.0.0.1` by default. Settings
+and automation state are stored in the `melodyflow_data` volume. Downloaded
+model updates are stored in the `melodyflow_models` volume.
+
+MelodyBridge is optional and runs on port `3333`:
 
 ```bash
 docker compose --profile bridge up -d
 ```
 
-Set `DOWNLOADER_URL=http://melodybridge:8080` in `.env` or configure the URL in
-Settings. Set `MELODYBRIDGE_IMAGE` and `MELODYBRIDGE_API_KEY` for the bridge
-image and key you use.
-
-Data is stored in the `melodyflow_data` and `melodyflow_models` volumes.
-
-## Container images
-
-The Docker workflow publishes `ghcr.io/warreth/melodybrain`:
-
-- `latest` and `edge` on every main build that changes the server sources or Dockerfile.
-- `1.2.3`, `1.2` and `1` for a `v1.2.3` tag.
-
-```bash
-docker pull ghcr.io/warreth/melodybrain:latest
-```
-
-Update an existing install with `docker compose pull && docker compose up -d`.
-
-The image is `linux/amd64`. `Cloud.Unum.USearch` 2.26.6 includes native
-binaries only for `linux-x64`, so a `linux/arm64` image is not built. Add
-arm64 to the workflow when the package ships a `linux-arm64` runtime.
-
-The first publish creates a private GHCR package. Set its visibility to public
-in GitHub Packages so self-hosters can pull it without credentials. For a
-private image, run `docker login ghcr.io` first.
-
-To build locally, uncomment the build block in `docker-compose.yml` and run:
-
-```bash
-docker compose up -d --build
-```
-
-## Automation
-
-Settings > Automation & Schedules can refresh Discover Weekly and Daily Mixes
-automatically. Times use the server timezone. Schedules, last run state and
-playlist results are stored in `app_config.sqlite`. Existing MelodyFlow
-playlists are updated in place, so the scheduler does not create a new copy on
-every run.
-
-Missing-track downloads are opt-in. `Max downloads per run` is a hard cap
-across all playlists in one run, and the scheduler skips downloads when no
-downloader is configured.
-
-## Security
-
-MelodyFlow has no user accounts and no built-in authentication. Keep
-`MELODYFLOW_BIND=127.0.0.1` for a single-machine install. If you expose the API
-to a LAN or the internet, put it behind a reverse proxy that enforces
-authentication and TLS, and restrict access to trusted clients.
-
-The API stores Jellyfin, Navidrome and downloader credentials in
-`app_config.sqlite`. The settings API masks secrets in responses. Protect and
-back up the `melodyflow_data` volume. The container runs as the unprivileged
-`app` user.
+Set `MELODYBRIDGE_API_KEY` in `.env` before starting both services. MelodyFlow
+uses `http://melodybridge:3333` and the shared key. The bridge profile keeps
+downloads, playlists and state under `./melodybridge-data` by default. Point
+`MELODYBRIDGE_MUSIC_PATH` at the folder that Jellyfin or Navidrome reads, then
+open <http://localhost:3333> to configure sources and accounts.
 
 ## Downloader contract
 
-Any downloader can be used when it implements this JSON contract:
+MelodyFlow can send missing tracks to MelodyBridge or to any webhook that
+implements the open contract.
+
+Request:
 
 ```http
 POST {base}/api/v1/tracks/request
 Content-Type: application/json
+X-Api-Key: {shared key}
 
 {
   "isrc": "GBDUW0000059",
   "recording_mbid": "6e9fb609-dab3-4399-a29a-e7f5c01308e5",
   "artist": "Daft Punk",
   "title": "One More Time",
-  "format": "opus",
+  "duration_seconds": 320,
+  "format": "default",
+  "target_playlist": "downloads",
   "target": "discovery"
 }
 ```
 
-The request returns a job identifier:
+MelodyBridge ignores `target`, follows the playlist quality for `default` and
+accepts `downloads`, another playlist id or a playlist name. The generic
+webhook uses `target` and receives `opus` when the selected format is `default`.
+
+The response contains a job id:
 
 ```json
 {
@@ -137,7 +102,9 @@ The request returns a job identifier:
 }
 ```
 
-Poll the job with:
+A track that is already present returns `200 OK` with `already_exists: true`,
+`status: completed` and the file path. MelodyFlow completes that job without
+polling. New work returns a job id and is polled with:
 
 ```http
 GET {base}/api/v1/tracks/status/job-123
@@ -151,8 +118,20 @@ GET {base}/api/v1/tracks/status/job-123
 ```
 
 Statuses are `queued`, `downloading`, `completed` and `failed`. A completed job
-returns the saved file path. MelodyBridge uses this same contract and can be
-selected in Settings.
+returns the saved file path.
+
+When MelodyBridge is selected, MelodyFlow uses its v1 API with the `X-Api-Key`
+header, requests into the `Downloads` playlist by default and can import or sync
+the media server connection. Settings also shows the Downloads cleanup policy
+and a direct link to MelodyBridge. MelodyBridge owns Downloads cleanup,
+hardlinks, two-way playlist sync and quality upgrades. MelodyFlow never deletes
+audio files or manages library links.
+
+## Security
+
+MelodyFlow has no user accounts or built-in authentication. Keep the default
+`127.0.0.1` bind. If you expose the API to a network, put it behind a reverse
+proxy that enforces authentication and TLS.
 
 ## Data and license
 

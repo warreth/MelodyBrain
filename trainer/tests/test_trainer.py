@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import tarfile
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -13,9 +14,14 @@ from src import export as export_mod
 from src import publish as publish_mod
 from src.fetch import _latest_named
 from src.pipeline import _cleanup_raw
-from src.prepare import _synthetic_catalog, prepare
+from src.prepare import (
+    _real_recordings,
+    _synthetic_catalog,
+    load_recording_metadata,
+    prepare,
+)
 from src.query import Bundle
-from src.train import _bm25_weight, _project
+from src.train import _bm25_weight, _build_session_corpus, _corpus_sentences, _project
 from src.utils import norm_key, normalize_text
 
 
@@ -77,6 +83,82 @@ def test_synthetic_catalog_contains_every_anchor() -> None:
     assert expected.issubset(anchor_titles)
     assert listens.height > 0
     assert listens.schema["listened_at"] == pl.Datetime("us")
+
+
+def test_recording_metadata_filters_to_candidate_mbids(tmp_path: Path) -> None:
+    path = tmp_path / "recording.jsonl"
+    rows = [
+        {
+            "id": "rec-1",
+            "title": "One",
+            "artist-credit": [{"artist": {"id": "artist-1", "name": "Artist One"}}],
+            "isrcs": ["AAA00000001"],
+        },
+        {
+            "id": "rec-2",
+            "title": "Two",
+            "artist-credit": [{"artist": {"id": "artist-2", "name": "Artist Two"}}],
+            "isrcs": ["AAA00000002"],
+            "tags": [{"name": "rock", "count": 1}],
+        },
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+
+    metadata, artists = load_recording_metadata(path, {"rec-2"})
+
+    assert set(metadata) == {"rec-2"}
+    assert metadata["rec-2"]["title"] == "Two"
+    assert "artist two" in artists
+
+
+def test_session_corpus_orders_tracks_and_drops_singletons(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions.parquet"
+    corpus = tmp_path / "sessions.txt"
+    pl.DataFrame(
+        {
+            "session_id": ["a", "a", "b"],
+            "track_id": [5, 3, 9],
+            "position": [1, 2, 1],
+        }
+    ).write_parquet(sessions)
+
+    report = _build_session_corpus(sessions, corpus, memory_limit="1GB")
+
+    assert report["bytes"] > 0
+    assert list(_corpus_sentences(corpus)) == [["5", "3"]]
+
+
+def test_real_recordings_limits_candidates_inside_duckdb(tmp_path: Path) -> None:
+    import duckdb
+
+    spark = tmp_path / "spark"
+    spark.mkdir()
+    rows = []
+    for recording in ("rec-1", "rec-2", "rec-3"):
+        listeners = {"rec-1": 3, "rec-2": 2, "rec-3": 1}[recording]
+        for user in range(listeners):
+            rows.append(
+                {
+                    "listened_at": datetime(2026, 1, 1, 0, user),
+                    "user_id": user,
+                    "recording_mbid": recording,
+                    "artist_name": "Artist",
+                    "recording_name": recording,
+                    "release_mbid": None,
+                    "release_name": None,
+                    "artist_credit_mbids": ["artist-1"],
+                }
+            )
+    pl.DataFrame(rows).write_parquet(spark / "0.parquet")
+    con = duckdb.connect()
+    try:
+        frame = _real_recordings(con, spark, limit=2)
+    finally:
+        con.close()
+
+    assert frame.height == 2
+    assert set(frame["recording_mbid"].to_list()) == {"rec-1", "rec-2"}
+    assert frame["listener_count"].to_list() == [3, 2]
 
 
 def _write_mini_bundle(tmp_path: Path, channel: str = "stable") -> Path:
@@ -224,7 +306,7 @@ def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:
         prepared,
         tier="lite",
         dev=False,
-        target_tracks=2,
+        target_tracks=3,
         min_listeners=1,
         memory_limit="1GB",
         threads=2,
@@ -235,6 +317,8 @@ def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:
     assert report["synthetic_disabled"] is True
     output = pl.read_parquet(prepared / "tracks.parquet")
     assert output["source"].unique().to_list() == ["listenbrainz"]
+    assert (prepared / "sessions.txt").exists()
+    assert (prepared / "sessions.txt").read_text(encoding="utf-8").strip()
     assert not (prepared / "duckdb_tmp").exists()
     assert not (prepared / "prepare.duckdb").exists()
 

@@ -25,6 +25,7 @@ public sealed class DownloadQueue : BackgroundService
 
     public DownloadJobRecord Enqueue(DownloadRequest request, long? trackId = null)
     {
+        var settings = _config.GetSettings();
         var job = new DownloadJobRecord
         {
             TrackId = trackId,
@@ -32,8 +33,11 @@ public sealed class DownloadQueue : BackgroundService
             Isrc = request.Isrc,
             Artist = request.Artist,
             Title = request.Title,
-            Format = request.Format,
-            Target = request.Target,
+            DurationSeconds = request.DurationSeconds,
+            Format = NormalizeFormat(request.Format ?? settings.DownloadFormat),
+            Target = NormalizeTarget(request.Target ?? settings.DownloadTarget),
+            TargetPlaylist = NormalizeTargetPlaylist(
+                request.TargetPlaylist ?? settings.DownloadTargetPlaylist),
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
@@ -108,9 +112,22 @@ public sealed class DownloadQueue : BackgroundService
             RecordingMbid = job.RecordingMbid,
             Artist = job.Artist,
             Title = job.Title,
+            DurationSeconds = job.DurationSeconds,
             Format = job.Format,
             Target = job.Target,
+            TargetPlaylist = job.TargetPlaylist,
         }, cancellationToken);
+
+        if (requested.AlreadyExists
+            || string.Equals(requested.Status, "completed", StringComparison.OrdinalIgnoreCase))
+        {
+            job.Status = "completed";
+            job.Path = requested.Path;
+            job.Error = null;
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            _config.SaveDownloadJob(job);
+            return;
+        }
 
         var remoteJobId = requested.GetJobId();
         var deadline = DateTimeOffset.UtcNow.AddMinutes(20);
@@ -140,4 +157,19 @@ public sealed class DownloadQueue : BackgroundService
         job.UpdatedAt = DateTimeOffset.UtcNow;
         _config.SaveDownloadJob(job);
     }
+
+    private static string NormalizeFormat(string? value)
+    {
+        var format = (value ?? "default").Trim().ToLowerInvariant();
+        return format is "opus" or "flac" or "mp3" ? format : "default";
+    }
+
+    private static string NormalizeTarget(string? value)
+    {
+        var target = (value ?? "discovery").Trim().ToLowerInvariant();
+        return target is "library" ? "library" : "discovery";
+    }
+
+    private static string NormalizeTargetPlaylist(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "downloads" : value.Trim();
 }

@@ -39,7 +39,7 @@ def run_pipeline(
     dry_run_publish: bool = False,
     channel: str = "stable",
     keep_raw: bool = False,
-    repo_id: str = "melodyflow/melodyflow",
+    repo_id: str = "wa-th/melodybrain-models",
     gpu: bool = False,
     threads: int | None = None,
     memory_limit: str = "4GB",
@@ -158,6 +158,7 @@ def run_pipeline(
         summary["stages"]["evaluate"] = evaluation
         summary["evaluation_passed"] = bool(evaluation.get("passed"))
         write_json(export_dir / "evaluation_report.json", evaluation)
+        evaluate.print_report(evaluation)
         log.info("evaluate done in %.1fs: %s", time.time() - stage, evaluation.get("passed"))
         if not evaluation.get("passed"):
             raise PipelineFailed("evaluate.py did not pass; bundle will not be published")

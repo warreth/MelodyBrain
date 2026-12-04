@@ -204,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export", type=Path, default=Path("build/dev/export"))
     parser.add_argument("--tier", choices=("lite", "deep"), default="lite")
     parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
-    parser.add_argument("--repo-id", default=os.getenv("HF_REPO_ID", "melodyflow/melodyflow"))
+    parser.add_argument("--repo-id", default=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"))
     parser.add_argument("--confirm", action="store_true", help="actually upload")
     parser.add_argument("--log-level", default="INFO")
     return parser

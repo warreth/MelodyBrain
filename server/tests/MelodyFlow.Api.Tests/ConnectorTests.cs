@@ -6,7 +6,9 @@ using System.Text.Json;
 using MelodyFlow.Api.Configuration;
 using MelodyFlow.Api.Connectors;
 using MelodyFlow.Api.Connectors.Downloaders;
+using MelodyFlow.Api.Controllers;
 using MelodyFlow.Api.Downloads;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -197,40 +199,207 @@ public sealed class ConnectorTests
     }
 
     [Fact]
-    public async Task MelodyBridgeDownloader_UsesExactContractAndPolls()
+    public async Task MelodyBridgeDownloader_UsesV1ContractAndPolls()
     {
-        string? body = null;
         var handler = new MockHandler(request =>
         {
-            if (request.Method == HttpMethod.Post)
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/tracks/request")
             {
-                return MockHandler.Json("{\"job_id\":\"job-1\"}");
+                return MockHandler.Json("{\"job_id\":\"job-1\",\"status\":\"queued\"}");
             }
-            return MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/one.opus\"}");
+            if (path == "/api/v1/tracks/status/job-1")
+            {
+                return MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/one.opus\"}");
+            }
+            return MockHandler.Empty(HttpStatusCode.NotFound);
         });
         var downloader = new MelodyBridgeDownloader(
-            new HttpClient(handler), "http://melodybridge:8080", "key-1");
+            new HttpClient(handler), "http://melodybridge:3333", "key-1");
         var job = await downloader.RequestAsync(new DownloadRequest
         {
             Isrc = "GBDUW0000059",
             RecordingMbid = "mbid-1",
             Artist = "Daft Punk",
             Title = "One More Time",
-            Format = "opus",
+            DurationSeconds = 320,
+            Format = "default",
             Target = "discovery",
+            TargetPlaylist = "downloads",
         });
         Assert.Equal("job-1", job.GetJobId());
-        body = handler.Bodies.Single();
+
+        var body = handler.Bodies.Single();
         using var json = JsonDocument.Parse(body);
         Assert.Equal("GBDUW0000059", json.RootElement.GetProperty("isrc").GetString());
         Assert.Equal("mbid-1", json.RootElement.GetProperty("recording_mbid").GetString());
-        Assert.Equal("discovery", json.RootElement.GetProperty("target").GetString());
+        Assert.Equal("Daft Punk", json.RootElement.GetProperty("artist").GetString());
+        Assert.Equal("One More Time", json.RootElement.GetProperty("title").GetString());
+        Assert.Equal(320, json.RootElement.GetProperty("duration_seconds").GetInt32());
+        Assert.Equal("default", json.RootElement.GetProperty("format").GetString());
+        Assert.Equal("downloads", json.RootElement.GetProperty("target_playlist").GetString());
+        Assert.False(json.RootElement.TryGetProperty("target", out _));
 
         var status = await downloader.GetStatusAsync(job.GetJobId());
         Assert.Equal("completed", status.Status);
         Assert.Equal("/music/one.opus", status.Path);
         Assert.Contains(handler.Requests, request =>
             request.Headers.TryGetValues("X-Api-Key", out var values) && values.Contains("key-1"));
+        Assert.DoesNotContain(handler.Requests, request =>
+            request.Headers.Contains("Authorization"));
+    }
+
+    [Fact]
+    public async Task MelodyBridgeDownloader_HealthCheckReadsV1Status()
+    {
+        var handler = new MockHandler(request =>
+            request.RequestUri!.AbsolutePath == "/api/v1/health"
+                ? MockHandler.Json("{\"status\":\"ok\",\"version\":\"1.4.0\"}")
+                : MockHandler.Empty(HttpStatusCode.NotFound));
+        var downloader = new MelodyBridgeDownloader(
+            new HttpClient(handler), "http://melodybridge:3333", "key-1");
+
+        var result = await downloader.TestConnectionAsync();
+
+        Assert.True(result.Ok);
+        Assert.Equal("1.4.0", result.Version);
+        Assert.Contains(handler.Requests, request =>
+            request.RequestUri!.AbsolutePath == "/api/v1/health"
+            && request.Headers.TryGetValues("X-Api-Key", out var values)
+            && values.Contains("key-1"));
+    }
+
+    [Fact]
+    public async Task MelodyBridgeDownloader_ReadsAndUpdatesDownloadsAndConnection()
+    {
+        var handler = new MockHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return (request.Method.Method, path) switch
+            {
+                (_, "/api/v1/playlists") => MockHandler.Json("""
+                    [{"id":"p1","name":"Discoveries","is_system_downloads":false,"quality":"opus"}]
+                    """),
+                ("GET", "/api/v1/downloads-playlist/settings") => MockHandler.Json("""
+                    {"retention_days":30,"max_gb":25,"max_bytes":26843545600,"quality":"opus"}
+                    """),
+                ("PUT", "/api/v1/downloads-playlist/settings") => MockHandler.Json("""
+                    {"retention_days":14,"max_gb":10,"max_bytes":10737418240,"quality":"flac"}
+                    """),
+                ("GET", "/api/v1/connections/default") => MockHandler.Json("""
+                    {"id":"conn-1","name":"Jellyfin","kind":"jellyfin","url":"http://jellyfin.local",
+                     "username":"user","api_key":"token","has_managed_library":true,"library_path":"/music"}
+                    """),
+                ("POST", "/api/v1/connections/default") => MockHandler.Json("""
+                    {"id":"conn-1","name":"MelodyFlow jellyfin","kind":"jellyfin",
+                     "url":"http://jellyfin.local","has_managed_library":true}
+                    """),
+                _ => MockHandler.Empty(HttpStatusCode.NotFound),
+            };
+        });
+        var downloader = new MelodyBridgeDownloader(
+            new HttpClient(handler), "http://melodybridge:3333", "key-1");
+
+        var playlists = await downloader.GetPlaylistsAsync();
+        Assert.Single(playlists);
+        Assert.Equal("Discoveries", playlists[0].Name);
+
+        var settings = await downloader.GetDownloadsSettingsAsync();
+        Assert.NotNull(settings);
+        Assert.Equal(30, settings.RetentionDays);
+        Assert.Equal(25, settings.MaxGb);
+
+        var updated = await downloader.UpdateDownloadsSettingsAsync(
+            new MelodyBridgeDownloadsUpdate { RetentionDays = 14, MaxGb = 10 });
+        Assert.NotNull(updated);
+        Assert.Equal(14, updated.RetentionDays);
+        Assert.Equal(10, updated.MaxGb);
+        using (var updateBody = JsonDocument.Parse(handler.Bodies.Last()))
+        {
+            Assert.Equal(14, updateBody.RootElement.GetProperty("retention_days").GetInt32());
+            Assert.Equal(10, updateBody.RootElement.GetProperty("max_gb").GetDouble());
+        }
+
+        var connection = await downloader.GetDefaultConnectionAsync();
+        Assert.NotNull(connection);
+        Assert.Equal("jellyfin", connection.Kind);
+        Assert.True(connection.HasManagedLibrary);
+
+        var saved = await downloader.SaveDefaultConnectionAsync(new MelodyBridgeConnectionRequest
+        {
+            Name = "MelodyFlow jellyfin",
+            Kind = "jellyfin",
+            Url = "http://jellyfin.local",
+            Username = "user",
+            ApiKey = "token",
+        });
+        Assert.NotNull(saved);
+        Assert.Equal("conn-1", saved.Id);
+    }
+
+    [Fact]
+    public async Task MelodyBridgeController_ImportsAndSyncsDefaultConnection()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "melodybridge",
+                DownloaderUrl = "http://melodybridge.local",
+                MusicServerProvider = "jellyfin",
+                MusicServerUrl = "http://jellyfin.local",
+                MusicServerApiKey = "jellyfin-key",
+                MusicServerUsername = "user",
+                MusicServerUserId = "user-id",
+            });
+            var handler = new MockHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                return (request.Method.Method, path) switch
+                {
+                    ("GET", "/api/v1/connections/default") => MockHandler.Json("""
+                        {"id":"conn-1","name":"Jellyfin","kind":"jellyfin",
+                         "url":"http://jellyfin.local","username":"user","api_key":"jellyfin-key",
+                         "user_id":"user-id","has_managed_library":true,"library_path":"/music"}
+                        """),
+                    ("POST", "/api/v1/connections/default") => MockHandler.Json("""
+                        {"id":"conn-1","name":"MelodyFlow jellyfin","kind":"jellyfin",
+                         "url":"http://jellyfin.local","has_managed_library":true,
+                         "library_path":"/music","warning":null}
+                        """),
+                    _ => MockHandler.Empty(HttpStatusCode.NotFound),
+                };
+            });
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+            var controller = new MelodyBridgeController(config, factory);
+
+            var imported = await controller.ImportConnection(CancellationToken.None);
+            var importedOk = Assert.IsType<OkObjectResult>(imported.Result);
+            var importedSettings = Assert.IsType<SettingsResponse>(importedOk.Value);
+            Assert.Equal("jellyfin", importedSettings.MusicServerProvider);
+            Assert.Equal("http://jellyfin.local", importedSettings.MusicServerUrl);
+            Assert.True(importedSettings.MusicServerApiKeyConfigured);
+
+            var synced = await controller.SyncConnection(CancellationToken.None);
+            var syncedOk = Assert.IsType<OkObjectResult>(synced.Result);
+            var syncResult = Assert.IsType<MelodyBridgeSyncResult>(syncedOk.Value);
+            Assert.Equal("conn-1", syncResult.Id);
+            Assert.True(syncResult.HasManagedLibrary);
+            Assert.Contains(handler.Bodies, body => body.Contains("\"kind\":\"jellyfin\"", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
     }
 
     [Fact]
@@ -291,6 +460,63 @@ public sealed class ConnectorTests
             Assert.NotNull(persisted);
             Assert.Equal("completed", persisted.Status);
             Assert.Equal("/music/queued.opus", persisted.Path);
+        }
+        finally
+        {
+            await queue.StopAsync(CancellationToken.None);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadQueue_CompletesAlreadyExistingTrackWithoutPolling()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}");
+        var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+        config.SaveSettings(new AppSettings
+        {
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+        });
+        var handler = new MockHandler(request => request.Method == HttpMethod.Post
+            ? MockHandler.Json(
+                "{\"already_exists\":true,\"status\":\"completed\",\"path\":\"/music/one.flac\"}")
+            : MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/polled.flac\"}"));
+        var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+        var queue = new DownloadQueue(config, factory, NullLogger<DownloadQueue>.Instance);
+        await queue.StartAsync(CancellationToken.None);
+        try
+        {
+            var job = queue.Enqueue(new DownloadRequest
+            {
+                Artist = "Daft Punk",
+                Title = "One More Time",
+                Format = "default",
+                TargetPlaylist = "downloads",
+            });
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DownloadJobRecord? persisted = null;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                persisted = config.GetDownloadJob(job.Id);
+                if (persisted?.Status == "completed")
+                {
+                    break;
+                }
+                await Task.Delay(50);
+            }
+            Assert.NotNull(persisted);
+            Assert.Equal("completed", persisted.Status);
+            Assert.Equal("/music/one.flac", persisted.Path);
+            Assert.Single(handler.Requests);
+            Assert.Equal(HttpMethod.Post, handler.Requests[0].Method);
         }
         finally
         {

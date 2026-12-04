@@ -54,6 +54,18 @@ export const api = {
     }),
   runAutomation: (task) =>
     request(`/api/automation/${encodeURIComponent(task)}/run`, { method: "POST" }),
+  melodyBridgePlaylists: () => request("/api/settings/melodybridge/playlists"),
+  melodyBridgeDownloads: () => request("/api/settings/melodybridge/downloads-settings"),
+  saveMelodyBridgeDownloads: (settings) =>
+    request("/api/settings/melodybridge/downloads-settings", {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(settings),
+    }),
+  importMelodyBridgeConnection: () =>
+    request("/api/settings/melodybridge/import-connection", { method: "POST" }),
+  syncMelodyBridgeConnection: () =>
+    request("/api/settings/melodybridge/sync-connection", { method: "POST" }),
   resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
   search: (query) =>
     request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),
@@ -121,7 +133,6 @@ export const api = {
         isrc: track.isrc,
         artist: track.artistName,
         title: track.title,
-        format: "opus",
         target: "discovery",
       }),
     }),

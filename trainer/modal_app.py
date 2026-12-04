@@ -34,7 +34,7 @@ CACHE = modal.Volume.from_name("melodybrain-cache", create_if_missing=True)
 DEFAULT_REPO_ID = "wa-th/melodybrain-models"
 DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
 EPHEMERAL_DISK_MIB = 524_288  # 512 GiB, used by train/export for local spill
-PREPARE_DISK_MIB = 1_048_576  # 1 TiB: the full dump is 263 GB of parquet
+PREPARE_DISK_MIB = 2_097_152  # 2 TiB: 263 GB parquet plus heavy external group-by spill
 
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
@@ -190,7 +190,8 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
     # enough headroom for the external group-by and session windows.
     memory=131_072,
     ephemeral_disk=PREPARE_DISK_MIB,
-    timeout=8 * 60 * 60,
+    timeout=12 * 60 * 60,
+    nonpreemptible=True,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
@@ -322,6 +323,7 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
     timeout=6 * 60 * 60,
+    nonpreemptible=True,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_train_eval(

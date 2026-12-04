@@ -53,28 +53,43 @@ similarity and genre tags. `--json` emits the same data as JSON.
 
 ## Production pipeline
 
-The Modal app runs lite and deep as separate jobs on an L4 GPU with 64 GB RAM
-and a 512 GiB ephemeral disk. A monthly schedule trains both tiers, runs the
-mandatory anchor benchmark and publishes only when the gate passes.
+The Modal app is split into four resumable stages on the persistent
+`melodybrain-cache` volume:
+
+1. `stage_fetch` inspects the Spark tar, builds a byte-offset index and
+   downloads only missing shards. Complete files are skipped, partial files
+   resume with HTTP ranges, and the volume is committed during the download.
+2. `stage_prepare` prepares the Deep tier on the local ephemeral disk, then
+   derives Lite from the same prepared parquet files. Raw dumps stay on the
+   volume until both prepared tiers exist.
+3. `stage_train_eval` runs on an L4 GPU, writes `bundle/`, the tar,
+   `evaluate.json` and reports under `artifacts/{dump_id}/{tier}/`.
+4. `stage_publish` refuses to upload unless `evaluate.json` says PASS, then
+   publishes to `beta/` or stable and verifies the uploaded object.
+
+A remote orchestrator calls all four stages inside Modal, so a local client
+disconnect cannot stop a run. The monthly cron uses the same stages and cleans
+raw dumps after prepare.
 
 Memory and disk are bounded at every stage:
 
-- DuckDB uses `memory_limit=32GB` plus a `temp_directory` on the ephemeral disk,
-  so large aggregations spill instead of consuming the whole host.
-- The listens ranking keeps the top candidate pool inside DuckDB before the
+- Deep prepare uses DuckDB `memory_limit=32GB` plus a `temp_directory` on the
+  local ephemeral disk, never on the network volume.
+- The listens ranking keeps a bounded candidate pool inside DuckDB before the
   result is materialized in Python.
 - Recording metadata is filtered to the candidate MBIDs before it is stored.
 - Sessions are written to a disk-backed `sessions.txt` corpus. Gensim streams
   one line per session instead of loading every session into a Python list.
-- Raw Spark and MusicBrainz dumps are removed after prepare and before
-  training, export and upload. The DuckDB temp directory and prepare database
-  are removed at the end of prepare.
+- Lite is derived from Deep by selecting the top tracks and filtering the
+  interactions and sessions with DuckDB. The recommendation algorithm itself
+  is unchanged.
 
 Stable publishes write to the repository root. Beta publishes write
 `beta/melodybrain-lite.tar.zst`, `beta/melodybrain-deep.tar.zst` and
 `beta/manifest.json`, so a beta run cannot replace a stable release. Both
 channels upload the dataset card and squash the Git LFS history after a
-confirmed upload.
+confirmed upload. Smoke publishes use `beta/smoke/` and never overwrite the
+real beta artifacts.
 
 ## Bundle contract
 

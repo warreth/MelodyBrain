@@ -1,17 +1,25 @@
-"""Modal app for the MelodyBrain training pipeline.
+"""Resumable four-stage MelodyBrain training pipeline on Modal.
 
-Cron: monthly on the 2nd at 03:00 UTC, train Lite and Deep, run the mandatory
-evaluate.py gate and publish only when the gate passes.
+Every stage runs on its own hardware and writes to the persistent
+``melodybrain-cache`` volume. A broken local connection cannot lose a stage:
+the orchestrator runs inside Modal and the local CLI only submits and polls.
 
-The local entrypoint supports a dev run, a single production tier and a dry-run
-publish on either channel.
+Stages:
+    stage_fetch       resolve dumps and download raw data
+    stage_prepare     prepare Deep, then derive Lite from it
+    stage_train_eval  train, export and evaluate one tier
+    stage_publish     verify evaluate.json and publish to Hugging Face
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import time
 from pathlib import Path
+from typing import Any
 
 import modal
 
@@ -23,15 +31,25 @@ CACHE_ROOT = "/cache"
 LOCAL_ROOT = Path(__file__).resolve().parent
 HF_SECRET = modal.Secret.from_name("hf-secret")
 CACHE = modal.Volume.from_name("melodybrain-cache", create_if_missing=True)
+DEFAULT_REPO_ID = "wa-th/melodybrain-models"
+DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
+EPHEMERAL_DISK_MIB = 524_288  # 512 GiB, used by Deep prepare for DuckDB spill
 
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
-    image = modal.Image.debian_slim(python_version="3.11").pip_install_from_pyproject(
-        str(LOCAL_ROOT / "pyproject.toml")
-    )
     if with_gpu:
+        # implicit 0.7.1 ships CUDA 11 kernels. The CUDA 11.8 runtime image
+        # provides libcublas, libcurand and libcudart at the expected sonames.
+        image = modal.Image.from_registry(
+            "nvidia/cuda:11.8.0-runtime-ubuntu22.04",
+            add_python="3.11",
+        ).apt_install("libgomp1", "libstdc++6", "ca-certificates")
         image = image.pip_install_from_pyproject(
             str(LOCAL_ROOT / "pyproject.toml"), optional_dependencies=["gpu"]
+        )
+    else:
+        image = modal.Image.debian_slim(python_version="3.11").pip_install_from_pyproject(
+            str(LOCAL_ROOT / "pyproject.toml")
         )
     image = image.workdir(TRAINER_ROOT)
     return image.add_local_dir(
@@ -53,73 +71,393 @@ def _build_image(with_gpu: bool = False) -> modal.Image:
 _BASE_IMAGE = _build_image()
 GPU_IMAGE = _build_image(with_gpu=True)
 
-DEFAULT_SHARDS = {
-    "lite": int(os.getenv("MELODYBRAIN_LITE_SHARDS", "500")),
-    "deep": int(os.getenv("MELODYBRAIN_DEEP_SHARDS", "500")),
-}
-EPHEMERAL_DISK_MIB = 524_288  # Modal maximum, 512 GiB
-DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
+
+def _dump_id(sources: dict[str, Any]) -> str:
+    raw = (
+        f"lb-{sources.get('listenbrainz_dump', 'unknown')}"
+        f"__mb-{sources.get('musicbrainz_dump', 'unknown')}"
+        f"__json-{sources.get('json_dump', 'unknown')}"
+    )
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-")
+
+
+def _json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, default=str) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def _du(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            total += item.stat().st_size
+    return total
+
+
+def _prepared_complete(path: Path, mode: str = "full") -> bool:
+    required = (
+        "tracks.parquet",
+        "artists.parquet",
+        "interactions.parquet",
+        "sessions.parquet",
+        "sessions.txt",
+        "prepare_report.json",
+    )
+    if not all((path / name).exists() for name in required):
+        return False
+    return _json(path / "prepare_report.json").get("mode") == mode
+
+
+def _artifact_complete(path: Path, prepared: Path, smoke: bool = False) -> bool:
+    evaluation = _json(path / "evaluate.json")
+    report = _json(path / "export_report.json")
+    tar = Path(report.get("tar", ""))
+    if not evaluation.get("passed") or not tar.exists():
+        return False
+    if bool(evaluation.get("dev")) != smoke:
+        return False
+    prepared_report = prepared / "prepare_report.json"
+    if prepared_report.exists() and evaluation.get("built_at"):
+        return (path / "evaluate.json").stat().st_mtime >= prepared_report.stat().st_mtime
+    return True
 
 
 @app.function(
     image=_BASE_IMAGE,
-    cpu=8,
-    memory=16_384,
-    timeout=3_600,
+    cpu=4,
+    memory=8_192,
+    timeout=4 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
 )
-def train_dev(publish: bool = False, channel: str = "stable") -> dict:
-    from src.pipeline import run_pipeline
+def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
+    """Stage 1: resolve sources and fetch raw dumps with per-file resume."""
+    from src import fetch
 
-    return run_pipeline(
-        Path(CACHE_ROOT) / "build" / "dev",
-        tier="lite",
-        dev=True,
-        memory_limit="12GB",
-        publish_bundle=publish,
-        channel=channel,
-        repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
-        log_level="INFO",
-    )
+    sources = fetch.resolve_sources()
+    sources_json = sources.to_json()
+    resolved_id = dump_id or _dump_id(sources_json)
+    if tier == "smoke":
+        resolved_id = f"{resolved_id}-smoke"
+    raw_dir = Path(CACHE_ROOT) / "raw" / resolved_id
+    meta_path = Path(CACHE_ROOT) / "meta" / f"{resolved_id}.json"
+    _write_json(meta_path, {"dump_id": resolved_id, "sources": sources_json})
+    CACHE.commit()
+
+    if tier == "smoke":
+        report = fetch.fetch_smoke(sources, raw_dir)
+    elif tier == "full":
+        report = fetch.fetch_full(
+            sources,
+            raw_dir,
+            workers=8,
+            commit=CACHE.commit,
+            commit_every=20,
+        )
+    else:
+        raise ValueError("tier must be 'smoke' or 'full'")
+
+    _write_json(raw_dir / "fetch_report.json", report)
+    CACHE.commit()
+    return {
+        "stage": "fetch",
+        "tier": tier,
+        "dump_id": resolved_id,
+        "raw_dir": str(raw_dir),
+        "structure": report.get("structure"),
+        "spark": report.get("spark"),
+        "report": report,
+    }
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=16,
+    memory=65_536,
+    ephemeral_disk=EPHEMERAL_DISK_MIB,
+    timeout=3 * 60 * 60,
+    volumes={CACHE_ROOT: CACHE},
+)
+def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
+    """Stage 2: prepare Deep once, then derive Lite from the Deep artifacts."""
+    from src import prepare
+
+    raw_dir = Path(CACHE_ROOT) / "raw" / dump_id
+    prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
+    prepared_root.mkdir(parents=True, exist_ok=True)
+    meta = _json(Path(CACHE_ROOT) / "meta" / f"{dump_id}.json")
+    sources = meta.get("sources", {})
+    _write_json(prepared_root / "sources.json", sources)
+    os.environ["MELODYBRAIN_DUCKDB_TEMP"] = "/tmp/melodybrain-duckdb"
+    os.environ["MELODYBRAIN_APPROX_LISTENERS"] = "1"
+    shutil.rmtree("/tmp/melodybrain-duckdb", ignore_errors=True)
+
+    if tier == "smoke":
+        lite_dir = prepared_root / "lite"
+        if _prepared_complete(lite_dir, mode="dev"):
+            report = _json(lite_dir / "prepare_report.json")
+            reused = True
+        else:
+            report = prepare.prepare(
+                raw_dir,
+                lite_dir,
+                tier="lite",
+                dev=True,
+                target_tracks=0,
+                min_listeners=1,
+                memory_limit="8GB",
+                threads=8,
+                local_db=True,
+            )
+            reused = False
+        CACHE.commit()
+        return {
+            "stage": "prepare",
+            "tier": "smoke",
+            "dump_id": dump_id,
+            "reused": reused,
+            "lite": report,
+        }
+
+    deep_dir = prepared_root / "deep"
+    if _prepared_complete(deep_dir, mode="full"):
+        deep_report = _json(deep_dir / "prepare_report.json")
+        deep_reused = True
+    else:
+        deep_report = prepare.prepare(
+            raw_dir,
+            deep_dir,
+            tier="deep",
+            dev=False,
+            target_tracks=5_000_000,
+            min_listeners=2,
+            memory_limit="32GB",
+            threads=16,
+            candidate_limit=6_500_000,
+            local_db=True,
+        )
+        deep_reused = False
+        CACHE.commit()
+
+    lite_dir = prepared_root / "lite"
+    if _prepared_complete(lite_dir, mode="full"):
+        lite_report = _json(lite_dir / "prepare_report.json")
+        lite_reused = True
+    else:
+        lite_report = prepare.derive_lite_from_deep(
+            deep_dir,
+            lite_dir,
+            target_tracks=1_000_000,
+            memory_limit="16GB",
+            threads=16,
+            local_db=True,
+        )
+        lite_reused = False
+        CACHE.commit()
+
+    CACHE.commit()
+    return {
+        "stage": "prepare",
+        "tier": "full",
+        "dump_id": dump_id,
+        "deep_reused": deep_reused,
+        "lite_reused": lite_reused,
+        "deep": deep_report,
+        "lite": lite_report,
+    }
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=2,
+    memory=4_096,
+    timeout=60 * 60,
+    volumes={CACHE_ROOT: CACHE},
+)
+def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
+    """Remove raw dumps only after both prepared tiers exist."""
+    prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
+    deep_ok = _prepared_complete(prepared_root / "deep", mode="full")
+    lite_ok = _prepared_complete(prepared_root / "lite", mode="full")
+    if not deep_ok or not lite_ok:
+        raise RuntimeError("refusing to delete raw data before Deep and Lite prepare reports exist")
+    raw_dir = Path(CACHE_ROOT) / "raw" / dump_id
+    removed = _du(raw_dir)
+    if raw_dir.exists():
+        shutil.rmtree(raw_dir)
+    CACHE.commit()
+    return {
+        "stage": "cleanup_raw",
+        "dump_id": dump_id,
+        "removed_bytes": removed,
+        "deep_ready": deep_ok,
+        "lite_ready": lite_ok,
+    }
 
 
 @app.function(
     image=GPU_IMAGE,
     gpu="L4",
-    cpu=8,
+    cpu=16,
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
-    timeout=12 * 60 * 60,
+    timeout=3 * 60 * 60,
+    volumes={CACHE_ROOT: CACHE},
+)
+def stage_train_eval(
+    dump_id: str,
+    tier: str = "lite",
+    channel: str = "beta",
+    smoke: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Stage 3: train, export and evaluate one tier on prepared data only."""
+    from src import evaluate, export, train
+    from src.utils import model_version
+
+    if tier not in {"lite", "deep"}:
+        raise ValueError("tier must be 'lite' or 'deep'")
+    prepared_dir = Path(CACHE_ROOT) / "prepared" / dump_id / tier
+    if not _prepared_complete(prepared_dir, mode="dev" if smoke else "full"):
+        raise FileNotFoundError(f"prepared tier is incomplete: {prepared_dir}")
+    artifact_dir = Path(CACHE_ROOT) / "artifacts" / dump_id / tier
+    model_dir = artifact_dir / "model"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    if force:
+        for name in ("evaluate.json", "evaluation_report.json", "export_report.json", "manifest.json"):
+            (artifact_dir / name).unlink(missing_ok=True)
+    if _artifact_complete(artifact_dir, prepared_dir, smoke=smoke):
+        evaluation = _json(artifact_dir / "evaluate.json")
+        return {
+            "stage": "train_eval",
+            "tier": tier,
+            "dump_id": dump_id,
+            "reused": True,
+            "passed": bool(evaluation.get("passed")),
+            "evaluation": evaluation,
+            "artifact_dir": str(artifact_dir),
+        }
+
+    prepared_report = prepared_dir / "prepare_report.json"
+    prepared_mtime = prepared_report.stat().st_mtime if prepared_report.exists() else 0
+    model_path = model_dir / "embeddings.npz"
+    model_stale = force or not model_path.exists() or model_path.stat().st_mtime < prepared_mtime
+    if model_stale:
+        train_report = train.train(
+            prepared_dir,
+            model_dir,
+            tier=tier,
+            dev=smoke,
+            use_gpu=True,
+            workers=16,
+        )
+        CACHE.commit()
+    else:
+        train_report = _json(model_dir / "train_report.json")
+
+    sources = _json(Path(CACHE_ROOT) / "prepared" / dump_id / "sources.json")
+    export_report = export.export(
+        prepared_dir,
+        model_dir,
+        artifact_dir,
+        tier=tier,
+        dims=64 if tier == "lite" else 128,
+        version=model_version(),
+        repo_id=os.getenv("HF_REPO_ID", DEFAULT_REPO_ID),
+        dev=smoke,
+        channel=channel,
+        sources=sources,
+    )
+    CACHE.commit()
+    evaluation = evaluate.evaluate_bundle(artifact_dir, tier=tier, dev=smoke)
+    _write_json(artifact_dir / "evaluation_report.json", evaluation)
+    _write_json(artifact_dir / "evaluate.json", evaluation)
+    _write_json(
+        artifact_dir / "artifact_report.json",
+        {
+            "dump_id": dump_id,
+            "tier": tier,
+            "smoke": smoke,
+            "train": train_report,
+            "export": export_report,
+            "evaluation": evaluation,
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        },
+    )
+    CACHE.commit()
+    return {
+        "stage": "train_eval",
+        "tier": tier,
+        "dump_id": dump_id,
+        "reused": False,
+        "passed": bool(evaluation.get("passed")),
+        "evaluation": evaluation,
+        "export": export_report,
+        "artifact_dir": str(artifact_dir),
+    }
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=2,
+    memory=4_096,
+    timeout=2 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],
 )
-def train_tier(
+def stage_publish(
+    dump_id: str,
     tier: str = "lite",
-    publish: bool = True,
-    channel: str = "stable",
-    dry_run_publish: bool = False,
-) -> dict:
-    """Train one production tier on its own 512 GiB ephemeral disk."""
-    os.environ.setdefault("MELODYBRAIN_APPROX_LISTENERS", "1")
-    os.environ.setdefault("MELODYBRAIN_DUCKDB_TEMP", "/tmp/melodybrain-duckdb")
-    from src.pipeline import run_pipeline
+    channel: str = "beta",
+    smoke: bool = False,
+) -> dict[str, Any]:
+    """Stage 4: publish only after evaluate.json confirms PASS."""
+    from huggingface_hub import HfApi
 
-    out_dir = Path(CACHE_ROOT) / "build" / tier
-    return run_pipeline(
-        out_dir,
+    from src import publish
+
+    artifact_dir = Path(CACHE_ROOT) / "artifacts" / dump_id / tier
+    evaluation = _json(artifact_dir / "evaluate.json")
+    if evaluation.get("passed") is not True:
+        raise RuntimeError("evaluate.json is missing or did not pass; refusing to publish")
+    result = publish.publish(
+        artifact_dir,
         tier=tier,
-        dev=False,
-        max_spark_shards=DEFAULT_SHARDS.get(tier, 150_000),
-        publish_bundle=publish or dry_run_publish,
-        dry_run_publish=dry_run_publish,
+        repo_id=os.getenv("HF_REPO_ID", DEFAULT_REPO_ID),
+        token=None,
+        confirm=True,
         channel=channel,
-        repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
-        gpu=True,
-        # DuckDB spills to the ephemeral disk. This leaves headroom for polars,
-        # NumPy, gensim and the sparse ALS matrix in the 64 GB host.
-        memory_limit="32GB",
-        log_level="INFO",
+        prefix="smoke" if smoke else "",
+        allow_dev=smoke,
     )
+    api = HfApi(token=os.getenv("HF_TOKEN"))
+    exists = api.file_exists(
+        result["repo_id"],
+        result["artifact_path"],
+        repo_type="dataset",
+    )
+    if not exists:
+        raise RuntimeError(f"uploaded artifact is not visible in the dataset: {result['artifact_path']}")
+    CACHE.commit()
+    return {
+        "stage": "publish",
+        "dump_id": dump_id,
+        "tier": tier,
+        "channel": channel,
+        "smoke": smoke,
+        "verified": bool(exists),
+        "publish": result,
+    }
 
 
 @app.function(
@@ -128,103 +466,112 @@ def train_tier(
     memory=4_096,
     timeout=24 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
-    secrets=[HF_SECRET],
-    schedule=modal.Cron("0 3 2 * *"),
 )
-def monthly() -> dict:
-    """Monthly retrain. A tier that fails evaluate.py is not published."""
-    results = {}
-    for tier in ("lite", "deep"):
-        try:
-            results[tier] = train_tier.remote(
-                tier=tier, publish=True, channel=DEFAULT_CHANNEL)
-        except Exception as exc:  # pragma: no cover - remote orchestration
-            results[tier] = {"error": repr(exc)}
+def run_pipeline_remote(
+    tier: str = "smoke",
+    channel: str = "beta",
+    dump_id: str = "",
+) -> dict[str, Any]:
+    """Remote orchestrator. A local disconnect cannot interrupt this function."""
+    started = time.time()
+    results: dict[str, Any] = {"tier": tier, "channel": channel, "stages": {}}
+    fetched = stage_fetch.remote(tier="smoke" if tier == "smoke" else "full", dump_id=dump_id)
+    resolved_id = fetched["dump_id"]
+    results["dump_id"] = resolved_id
+    results["stages"]["fetch"] = fetched
+
+    if tier == "smoke":
+        prepared = stage_prepare.remote(resolved_id, tier="smoke")
+        results["stages"]["prepare"] = prepared
+        trained = stage_train_eval.remote(
+            resolved_id, tier="lite", channel=channel, smoke=True, force=True
+        )
+        results["stages"]["train_eval"] = trained
+        if trained.get("passed"):
+            results["stages"]["publish"] = stage_publish.remote(
+                resolved_id, tier="lite", channel=channel, smoke=True
+            )
+        else:
+            results["stages"]["publish"] = {"skipped": "evaluate did not pass"}
+        results["seconds"] = round(time.time() - started, 2)
+        return results
+
+    if tier != "full":
+        raise ValueError("tier must be 'smoke' or 'full'")
+    prepared = stage_prepare.remote(resolved_id, tier="full")
+    results["stages"]["prepare"] = prepared
+    results["stages"]["cleanup"] = stage_cleanup_raw.remote(resolved_id)
+
+    trained: dict[str, Any] = {}
+    for model_tier in ("lite", "deep"):
+        trained[model_tier] = stage_train_eval.remote(
+            resolved_id,
+            tier=model_tier,
+            channel=channel,
+        )
+        results["stages"][f"train_eval_{model_tier}"] = trained[model_tier]
+    for model_tier in ("lite", "deep"):
+        if trained[model_tier].get("passed"):
+            results["stages"][f"publish_{model_tier}"] = stage_publish.remote(
+                resolved_id,
+                tier=model_tier,
+                channel=channel,
+            )
+        else:
+            results["stages"][f"publish_{model_tier}"] = {
+                "skipped": "evaluate did not pass"
+            }
+    results["seconds"] = round(time.time() - started, 2)
     return results
-
-
-@app.local_entrypoint()
-def main(
-    dev: bool = True,
-    tier: str = "lite",
-    publish: bool = False,
-    dry_run_publish: bool = False,
-    channel: str = "stable",
-    max_spark_shards: int = 0,
-) -> None:
-    if dev:
-        from src.pipeline import run_pipeline
-
-        summary = run_pipeline(
-            Path("build/dev"),
-            tier="lite",
-            dev=True,
-            publish_bundle=publish or dry_run_publish,
-            dry_run_publish=dry_run_publish,
-            channel=channel,
-            log_level="INFO",
-        )
-        print(json.dumps(summary, indent=2, default=str))
-        return
-
-    if max_spark_shards:
-        # A one-off run with a custom shard cap; the scheduled job uses defaults.
-        from src.pipeline import run_pipeline
-
-        summary = run_pipeline(
-            Path("build") / tier,
-            tier=tier,
-            dev=False,
-            max_spark_shards=max_spark_shards,
-            publish_bundle=publish or dry_run_publish,
-            dry_run_publish=dry_run_publish,
-            channel=channel,
-            repo_id=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"),
-            gpu=True,
-            memory_limit="32GB",
-            log_level="INFO",
-        )
-        print(json.dumps(summary, indent=2, default=str))
-        return
-
-    print(json.dumps(
-        train_tier.remote(
-            tier=tier,
-            publish=publish,
-            channel=channel,
-            dry_run_publish=dry_run_publish,
-        ),
-        indent=2,
-        default=str,
-    ))
 
 
 @app.function(
     image=_BASE_IMAGE,
-    cpu=8,
-    memory=8_192,
-    timeout=3_600,
-    volumes={CACHE_ROOT: CACHE},
+    cpu=2,
+    memory=4_096,
+    timeout=24 * 60 * 60,
+    schedule=modal.Cron("0 3 2 * *"),
 )
-def copy_cache(src: str, dst: str) -> dict:
-    """Copy a directory inside the cache volume server-side (one-off ops helper)."""
-    import shutil
-    from pathlib import Path
+def monthly() -> dict[str, Any]:
+    """Monthly retrain through the same resumable stages."""
+    return run_pipeline_remote.remote(tier="full", channel=DEFAULT_CHANNEL)
 
-    source = Path(CACHE_ROOT) / src
-    target = Path(CACHE_ROOT) / dst
-    target.mkdir(parents=True, exist_ok=True)
-    files = copied = 0
-    total = 0
-    for path in sorted(source.iterdir()):
-        if not path.is_file():
-            continue
-        files += 1
-        destination = target / path.name
-        if destination.exists() and destination.stat().st_size == path.stat().st_size:
-            continue
-        shutil.copy2(path, destination)
-        copied += 1
-        total += destination.stat().st_size
-    CACHE.commit()
-    return {"source": str(source), "target": str(target), "files": files, "copied": copied, "bytes": total}
+
+@app.local_entrypoint()
+def main(tier: str = "smoke", channel: str = "beta", dump_id: str = "") -> None:
+    """Submit a detached pipeline run and print its durable call id."""
+    call = run_pipeline_remote.spawn(tier=tier, channel=channel, dump_id=dump_id)
+    print(
+        json.dumps(
+            {
+                "call_id": call.object_id,
+                "dashboard_url": call.get_dashboard_url(),
+                "tier": tier,
+                "channel": channel,
+            },
+            indent=2,
+        )
+    )
+
+
+@app.local_entrypoint()
+def poll(call_id: str) -> None:
+    """Check one Modal function call without resubmitting the pipeline."""
+    from modal.functions import FunctionCall
+
+    call = FunctionCall.from_id(call_id)
+    try:
+        result = call.get(timeout=10)
+    except TimeoutError:
+        print(
+            json.dumps(
+                {
+                    "status": "running",
+                    "call_id": call_id,
+                    "dashboard_url": call.get_dashboard_url(),
+                },
+                indent=2,
+            )
+        )
+        return
+    print(json.dumps({"status": "finished", "call_id": call_id, "result": result}, indent=2, default=str))

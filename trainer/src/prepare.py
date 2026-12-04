@@ -16,6 +16,7 @@ import os
 import random
 import shutil
 import tarfile
+import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -819,6 +820,144 @@ def _write_sessions_and_interactions(
     }
 
 
+def derive_lite_from_deep(
+    deep_dir: Path,
+    lite_dir: Path,
+    *,
+    target_tracks: int = 1_000_000,
+    memory_limit: str = "16GB",
+    threads: int | None = None,
+    local_db: bool = False,
+) -> dict[str, Any]:
+    """Build the Lite tier from the prepared Deep tier without touching raw data."""
+    started = time.time()
+    lite_dir.mkdir(parents=True, exist_ok=True)
+    threads = threads or cpu_count()
+    deep_tracks = pl.read_parquet(deep_dir / "tracks.parquet")
+    columns = deep_tracks.columns
+    selected = deep_tracks.sort(
+        ["listener_count", "play_count"], descending=[True, True]
+    ).head(target_tracks)
+    selected = selected.rename({"track_id": "source_track_id"}).drop(
+        ["artist_id", "artist_key", "norm_artist", "norm_title", "popularity"]
+    )
+    lite, artists = _add_ids(selected)
+    mapping = lite.select("source_track_id", "track_id")
+    lite = lite.select(columns).unique(subset=["track_id"], keep="first").sort("track_id")
+    artists = artists.sort("artist_id")
+    lite.write_parquet(lite_dir / "tracks.parquet", compression="zstd")
+    artists.write_parquet(lite_dir / "artists.parquet", compression="zstd")
+
+    if local_db:
+        db_path = Path(tempfile.gettempdir()) / f"melodybrain-derive-{uuid.uuid4().hex}.duckdb"
+    else:
+        db_path = lite_dir / "derive.duckdb"
+    if db_path.exists():
+        db_path.unlink()
+    duckdb_temp = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", lite_dir / "duckdb_tmp"))
+    con = _new_con(db_path, threads, memory_limit, duckdb_temp)
+    try:
+        con.register("mapping_frame", mapping.to_arrow())
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE track_mapping AS "
+            "SELECT source_track_id, track_id FROM mapping_frame"
+        )
+        con.unregister("mapping_frame")
+        con.register("lite_tracks_frame", lite.select("track_id", "recording_mbid").to_arrow())
+        con.execute(
+            f"COPY lite_tracks_frame TO '{_sql_str(lite_dir / 'track_index.parquet')}' "
+            "(FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        con.unregister("lite_tracks_frame")
+        con.execute(
+            f"""
+            COPY (
+                SELECT i.user_id, m.track_id, i.plays
+                FROM read_parquet('{_sql_str(deep_dir / 'interactions.parquet')}') i
+                JOIN track_mapping m ON m.source_track_id = i.track_id
+            ) TO '{_sql_str(lite_dir / 'interactions.parquet')}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)
+            """
+        )
+        con.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE lite_sessions AS
+            SELECT s.session_id, s.user_id, m.track_id, s.position, s.listened_at
+            FROM read_parquet('{_sql_str(deep_dir / 'sessions.parquet')}') s
+            JOIN track_mapping m ON m.source_track_id = s.track_id
+            """
+        )
+        con.execute(
+            f"""
+            COPY (
+                SELECT * FROM lite_sessions
+                WHERE session_id IN (
+                    SELECT session_id FROM lite_sessions
+                    GROUP BY session_id HAVING count(*) BETWEEN 2 AND 200
+                )
+            ) TO '{_sql_str(lite_dir / 'sessions.parquet')}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)
+            """
+        )
+        corpus_path = lite_dir / "sessions.txt"
+        con.execute(
+            f"""
+            COPY (
+                SELECT string_agg(CAST(track_id AS VARCHAR), ' ' ORDER BY position) AS sentence
+                FROM lite_sessions
+                GROUP BY session_id
+                HAVING count(*) BETWEEN 2 AND 200
+                ORDER BY session_id
+            ) TO '{_sql_str(corpus_path)}'
+            (FORMAT CSV, HEADER false, DELIMITER '\t')
+            """
+        )
+        interactions = _fetch_scalar(
+            con,
+            f"SELECT count(*) FROM read_parquet('{_sql_str(lite_dir / 'interactions.parquet')}')",
+        )
+        sessions = _fetch_scalar(
+            con,
+            f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(lite_dir / 'sessions.parquet')}')",
+        )
+    finally:
+        con.close()
+        for path in (db_path, db_path.with_name(db_path.name + ".wal")):
+            if path.exists():
+                path.unlink()
+        shutil.rmtree(duckdb_temp, ignore_errors=True)
+
+    anchor_keys = [norm_key(anchor.artist, anchor.title) for anchor in ANCHORS]
+    anchor_present = lite.filter(pl.col("norm_key").is_in(anchor_keys)).height
+    report = {
+        "mode": "full",
+        "tier": "lite",
+        "derived_from": "deep",
+        "tracks": lite.height,
+        "anchor_tracks_present": anchor_present,
+        "anchor_tracks_total": len(ANCHORS),
+        "artists": artists.height,
+        "synthetic_tracks": 0,
+        "synthetic_disabled": True,
+        "target_tracks": target_tracks,
+        "interactions": int(interactions),
+        "sessions": int(sessions),
+        "session_corpus_bytes": corpus_path.stat().st_size if corpus_path.exists() else 0,
+        "memory_limit": memory_limit,
+        "seconds": round(time.time() - started, 2),
+        "built_at": iso_z(utc_now()),
+    }
+    write_json(lite_dir / "prepare_report.json", report)
+    log.info(
+        "derived lite: %s tracks / %s artists / %s sessions in %.1fs",
+        f"{lite.height:,}",
+        f"{artists.height:,}",
+        f"{int(sessions):,}",
+        time.time() - started,
+    )
+    return report
+
+
 def prepare(
     raw_dir: Path,
     out_dir: Path,
@@ -830,6 +969,8 @@ def prepare(
     memory_limit: str = "4GB",
     threads: int | None = None,
     skip_synthetic: bool = False,
+    candidate_limit: int = 0,
+    local_db: bool = False,
 ) -> dict[str, Any]:
     started = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -838,8 +979,15 @@ def prepare(
         target_tracks = 0 if dev else TIER_TARGETS[tier]
     if min_listeners < 0:
         min_listeners = 1 if dev else 2
+    if candidate_limit <= 0 and target_tracks:
+        # Keep a bounded Python-side candidate pool. The old 2x multiplier is
+        # too large for the 5M tier on a 64 GB host.
+        candidate_limit = target_tracks + max(500_000, target_tracks // 3)
 
-    db_path = out_dir / "prepare.duckdb"
+    if local_db:
+        db_path = Path(tempfile.gettempdir()) / f"melodybrain-prepare-{uuid.uuid4().hex}.duckdb"
+    else:
+        db_path = out_dir / "prepare.duckdb"
     if db_path.exists():
         db_path.unlink()
     duckdb_temp = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
@@ -848,7 +996,7 @@ def prepare(
         real = _real_recordings(
             con,
             raw_dir / "spark",
-            limit=0 if dev else target_tracks * 2,
+            limit=0 if dev else candidate_limit,
         )
         log.info("real recordings: %s candidates", f"{real.height:,}")
 
@@ -1012,10 +1160,14 @@ def prepare(
         artists.write_parquet(out_dir / "artists.parquet", compression="zstd")
 
         stats = _write_sessions_and_interactions(con, tracks, synth_listens, out_dir)
+        anchor_keys = [norm_key(anchor.artist, anchor.title) for anchor in ANCHORS]
+        anchor_present = tracks.filter(pl.col("norm_key").is_in(anchor_keys)).height
         report = {
             "mode": "dev" if dev else "full",
             "tier": tier,
             "tracks": tracks.height,
+            "anchor_tracks_present": anchor_present,
+            "anchor_tracks_total": len(ANCHORS),
             "artists": artists.height,
             "synthetic_tracks": 0 if not dev else synth_tracks.height,
             "synthetic_disabled": not dev,
@@ -1023,6 +1175,7 @@ def prepare(
             "duckdb_memory_limit": memory_limit,
             "listener_counts": "approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
+            "candidate_limit": candidate_limit or None,
             "min_listeners": min_listeners,
             **stats,
             "seconds": round(time.time() - started, 2),
@@ -1039,8 +1192,7 @@ def prepare(
         return report
     finally:
         con.close()
-        for temp in ("prepare.duckdb", "prepare.duckdb.wal"):
-            path = out_dir / temp
+        for path in (db_path, db_path.with_name(db_path.name + ".wal")):
             if path.exists():
                 path.unlink()
         shutil.rmtree(duckdb_temp, ignore_errors=True)

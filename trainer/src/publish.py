@@ -81,6 +81,8 @@ def publish(
     token: str | None,
     confirm: bool = False,
     channel: str = "stable",
+    prefix: str = "",
+    allow_dev: bool = False,
 ) -> dict[str, Any]:
     if channel not in {"stable", "beta"}:
         raise ValueError("channel must be 'stable' or 'beta'")
@@ -97,7 +99,7 @@ def publish(
     evaluation = read_json(evaluation_path)
     if evaluation.get("passed") is not True:
         raise RuntimeError("evaluate.py did not pass; refusing to publish")
-    if confirm and evaluation.get("dev"):
+    if confirm and evaluation.get("dev") and not allow_dev:
         raise RuntimeError("a dev evaluation cannot be confirmed for upload")
 
     report = read_json(report_path)
@@ -112,9 +114,12 @@ def publish(
     if tier not in local_manifest.get("models", {}):
         raise ValueError(f"Tier {tier} missing from local manifest")
 
-    prefix = "beta/" if channel == "beta" else ""
-    artifact_path = f"{prefix}{tar_path.name}"
-    remote_manifest_path = f"{prefix}manifest.json"
+    channel_prefix = "beta/" if channel == "beta" else ""
+    extra_prefix = prefix.strip("/")
+    if extra_prefix:
+        channel_prefix = f"{channel_prefix}{extra_prefix}/"
+    artifact_path = f"{channel_prefix}{tar_path.name}"
+    remote_manifest_path = f"{channel_prefix}manifest.json"
     entry = deepcopy(local_manifest["models"][tier])
     entry["url"] = (
         f"https://huggingface.co/datasets/{repo_id}/resolve/main/{artifact_path}"

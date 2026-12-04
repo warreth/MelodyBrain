@@ -28,6 +28,8 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -390,6 +392,266 @@ def extract_spark_shards(
     return meta
 
 
+def _range_get(client: httpx.Client, url: str, start: int, end: int) -> bytes:
+    """Read one HTTP byte range. The MetaBrainz host supports range requests."""
+    response = client.get(url, headers={"Range": f"bytes={start}-{end}"})
+    if response.status_code != 206:
+        raise FetchError(
+            f"range request failed for {url} at {start}-{end}: HTTP {response.status_code}"
+        )
+    return response.content
+
+
+def _tar_name(block: bytes) -> tuple[str, int, bytes]:
+    name = block[0:100].split(b"\0", 1)[0].decode("utf-8", "replace")
+    prefix = block[345:500].split(b"\0", 1)[0].decode("utf-8", "replace")
+    full = f"{prefix}/{name}" if prefix else name
+    try:
+        size = int(block[124:136].split(b"\0", 1)[0].strip() or b"0", 8)
+    except ValueError:
+        size = 0
+    return full, size, block[156:157]
+
+
+def build_spark_index(
+    url: str,
+    total_size: int,
+    index_path: Path,
+    *,
+    progress_every: int = 100,
+    commit: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Build a resumable index of tar member offsets without downloading data.
+
+    A tar header is 512 bytes and the next header starts after the file data.
+    Reading only the headers makes it possible to resume a large ListenBrainz
+    download by HTTP range, one shard at a time.
+    """
+    if index_path.exists():
+        existing = read_json(index_path)
+        if (
+            existing.get("url") == url
+            and existing.get("total_size") == total_size
+            and existing.get("complete")
+        ):
+            log.info("spark index: reusing %s shards", existing.get("parquet_shards"))
+            return existing
+    partial_path = index_path.with_name(index_path.name + ".partial.json")
+    start_offset = 0
+    entries: list[dict[str, Any]] = []
+    members = 0
+    if partial_path.exists():
+        partial = read_json(partial_path)
+        if partial.get("url") == url and partial.get("total_size") == total_size:
+            start_offset = int(partial.get("next_offset", 0))
+            entries = list(partial.get("entries", []))
+            members = int(partial.get("members", 0))
+            log.info(
+                "spark index: resuming at byte %s with %s shards",
+                f"{start_offset:,}",
+                len(entries),
+            )
+    started = time.time()
+    offset = start_offset
+    pending_name = ""
+    client = httpx.Client(
+        headers={"User-Agent": USER_AGENT},
+        timeout=httpx.Timeout(60.0, connect=30.0),
+        follow_redirects=True,
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+    )
+    try:
+        while offset < total_size:
+            block = _range_get(client, url, offset, offset + 511)
+            if len(block) < 512:
+                break
+            full_name, size, typeflag = _tar_name(block)
+            if not full_name:
+                break
+            data_offset = offset + 512
+            next_offset = data_offset + ((size + 511) // 512) * 512
+            if typeflag == b"L":
+                long_name = _range_get(client, url, data_offset, data_offset + size - 1)
+                pending_name = long_name.rstrip(b"\0").decode("utf-8", "replace")
+                offset = next_offset
+                continue
+            name = pending_name or full_name
+            pending_name = ""
+            members += 1
+            if typeflag in (b"0", b"\0", b"7") and name.endswith(".parquet"):
+                entries.append(
+                    {
+                        "name": Path(name).name,
+                        "path": name,
+                        "offset": data_offset,
+                        "size": size,
+                    }
+                )
+            offset = next_offset
+            if members % progress_every == 0:
+                write_json(
+                    partial_path,
+                    {
+                        "url": url,
+                        "total_size": total_size,
+                        "next_offset": offset,
+                        "members": members,
+                        "entries": entries,
+                    },
+                )
+                if commit is not None:
+                    commit()
+                log.info(
+                    "spark index: %s members, %s shards, %s / %s",
+                    f"{members:,}",
+                    f"{len(entries):,}",
+                    human_bytes(offset),
+                    human_bytes(total_size),
+                )
+    finally:
+        client.close()
+    index = {
+        "url": url,
+        "total_size": total_size,
+        "complete": True,
+        "members": members,
+        "parquet_shards": len(entries),
+        "parquet_bytes": sum(int(entry["size"]) for entry in entries),
+        "entries": entries,
+        "seconds": round(time.time() - started, 2),
+        "built_at": iso_z(utc_now()),
+    }
+    write_json(index_path, index)
+    if partial_path.exists():
+        partial_path.unlink()
+    if commit is not None:
+        commit()
+    log.info(
+        "spark index complete: %s shards, %s",
+        f"{len(entries):,}",
+        human_bytes(index["parquet_bytes"]),
+    )
+    return index
+
+
+def _download_index_shard(
+    url: str,
+    entry: dict[str, Any],
+    target_dir: Path,
+) -> dict[str, Any]:
+    target = target_dir / entry["name"]
+    expected = int(entry["size"])
+    if target.exists() and target.stat().st_size == expected:
+        return {"name": target.name, "status": "skipped", "bytes": 0}
+    part = target.with_name(target.name + ".part")
+    existing = part.stat().st_size if part.exists() else 0
+    if existing > expected:
+        part.unlink()
+        existing = 0
+    start = int(entry["offset"]) + existing
+    end = int(entry["offset"]) + expected - 1
+    with httpx.stream(
+        "GET",
+        url,
+        headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT},
+        timeout=httpx.Timeout(120.0, connect=30.0),
+        follow_redirects=True,
+    ) as response:
+        if response.status_code != 206:
+            raise FetchError(
+                f"shard {entry['name']} range failed: HTTP {response.status_code}"
+            )
+        mode = "ab" if existing else "wb"
+        with part.open(mode) as handle:
+            for chunk in response.iter_bytes(8 * 1024 * 1024):
+                handle.write(chunk)
+    if part.stat().st_size != expected:
+        raise FetchError(
+            f"shard {entry['name']} incomplete: {part.stat().st_size} != {expected}"
+        )
+    with part.open("rb") as handle:
+        handle.seek(max(0, expected - 4))
+        if handle.read(4) != b"PAR1":
+            part.unlink()
+            raise FetchError(f"shard {entry['name']} is not a complete parquet file")
+    part.replace(target)
+    return {"name": target.name, "status": "downloaded", "bytes": expected}
+
+
+def download_spark_index(
+    index_path: Path,
+    out_dir: Path,
+    *,
+    max_shards: int = 0,
+    workers: int = 8,
+    commit_every: int = 20,
+    commit: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Download parquet shards named by build_spark_index, skipping complete files."""
+    index = read_json(index_path)
+    if not index.get("complete"):
+        raise FetchError("spark index is not complete")
+    entries = list(index["entries"])
+    if max_shards:
+        entries = entries[:max_shards]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    skipped = 0
+    downloaded = 0
+    downloaded_bytes = 0
+    failed: list[str] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {
+            pool.submit(_download_index_shard, index["url"], entry, out_dir): entry
+            for entry in entries
+        }
+        for number, future in enumerate(as_completed(futures), start=1):
+            entry = futures[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                failed.append(f"{entry['name']}: {exc}")
+                log.warning("spark shard %s failed: %s", entry["name"], exc)
+            else:
+                if result["status"] == "skipped":
+                    skipped += 1
+                else:
+                    downloaded += 1
+                    downloaded_bytes += int(result["bytes"])
+            if number % commit_every == 0:
+                if commit is not None:
+                    commit()
+                log.info(
+                    "spark download: %s / %s shards, %s new, %s skipped",
+                    number,
+                    len(entries),
+                    downloaded,
+                    skipped,
+                )
+    if commit is not None:
+        commit()
+    if failed:
+        raise FetchError(
+            f"{len(failed)} spark shards failed; rerun to resume: {failed[:3]}"
+        )
+    shards = sorted(out_dir.glob("*.parquet"))
+    report = {
+        "url": index["url"],
+        "shards": len(shards),
+        "bytes_extracted": sum(path.stat().st_size for path in shards),
+        "indexed_shards": len(entries),
+        "downloaded_shards": downloaded,
+        "skipped_shards": skipped,
+        "bytes_downloaded": downloaded_bytes,
+        "max_shards": max_shards,
+        "seconds": round(time.time() - started, 2),
+        "downloaded_at": iso_z(utc_now()),
+    }
+    write_json(out_dir / "_spark_meta.json", report)
+    return report
+
+
+
 def _parse_csv_line(raw_line: bytes) -> list[str]:
     text = raw_line.decode("utf-8", errors="replace").rstrip("\r")
     try:
@@ -543,9 +805,17 @@ def extract_canonical_csv(
 
 
 def extract_recording_json(
-    url: str, out_file: Path, *, local_path: Path | None = None
+    url: str,
+    out_file: Path,
+    *,
+    local_path: Path | None = None,
+    max_bytes: int = 0,
 ) -> dict[str, Any]:
-    """Download the small recording JSON dump and extract its JSONL member."""
+    """Download the small recording JSON dump and extract its JSONL member.
+
+    ``max_bytes`` keeps the smoke sample bounded. A truncated final JSON line
+    is ignored by the metadata reader.
+    """
     out_file.parent.mkdir(parents=True, exist_ok=True)
     started = time.time()
     if local_path is not None:
@@ -562,7 +832,19 @@ def extract_recording_json(
             if source is None:
                 continue
             with out_file.open("wb") as handle:
-                shutil.copyfileobj(source, handle, length=4 * 1024 * 1024)
+                remaining = max_bytes
+                while True:
+                    size = 4 * 1024 * 1024
+                    if remaining:
+                        size = min(size, remaining)
+                    chunk = source.read(size)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    if remaining:
+                        remaining -= len(chunk)
+                        if remaining <= 0:
+                            break
             extracted = True
             break
     finally:
@@ -616,6 +898,7 @@ def fetch_dev(
     spark_shards: int,
     canonical_rows: int,
     spark_range_bytes: int,
+    recording_max_bytes: int = 0,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {"sources": sources.to_json(), "mode": "dev"}
@@ -637,9 +920,34 @@ def fetch_dev(
 
     log.info("dev: fetching recording JSON metadata")
     report["recording_json"] = extract_recording_json(
-        sources.recording_json_url, out_dir / "mb" / "recording.jsonl"
+        sources.recording_json_url,
+        out_dir / "mb" / "recording.jsonl",
+        max_bytes=recording_max_bytes,
     )
     report["finished_at"] = iso_z(utc_now())
+    write_json(out_dir / "fetch_report.json", report)
+    return report
+
+
+def fetch_smoke(
+    sources: DumpSources,
+    out_dir: Path,
+    *,
+    spark_shards: int = 3,
+    spark_range_mb: int = 256,
+    canonical_rows: int = 20_000,
+    recording_max_bytes: int = 50 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Small real-data sample for a cheap end-to-end Modal smoke test."""
+    report = fetch_dev(
+        sources,
+        out_dir,
+        spark_shards=spark_shards,
+        canonical_rows=canonical_rows,
+        spark_range_bytes=spark_range_mb * 1024 * 1024,
+        recording_max_bytes=recording_max_bytes,
+    )
+    report["mode"] = "smoke"
     write_json(out_dir / "fetch_report.json", report)
     return report
 
@@ -650,61 +958,133 @@ def fetch_full(
     *,
     max_spark_shards: int = 0,
     with_years: bool = True,
+    workers: int = 8,
+    commit: Callable[[], None] | None = None,
+    commit_every: int = 20,
 ) -> dict[str, Any]:
-    """Production fetch: download the dumps Modal will actually train on."""
+    """Production fetch with a resumable tar index and per-file skip checks."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    report: dict[str, Any] = {"sources": sources.to_json(), "mode": "full"}
-
-    log.info(
-        "full: extracting Spark shards from %s (%s)",
-        sources.listenbrainz_dump,
-        human_bytes(sources.listenbrainz_spark_size or 0),
-    )
-    report["spark"] = extract_spark_shards(
+    report: dict[str, Any] = {
+        "sources": sources.to_json(),
+        "mode": "full",
+        "started_at": iso_z(utc_now()),
+    }
+    spark_dir = out_dir / "spark"
+    spark_dir.mkdir(parents=True, exist_ok=True)
+    index_path = spark_dir / "_spark_index.json"
+    index = build_spark_index(
         sources.listenbrainz_spark_url,
-        out_dir / "spark",
+        sources.listenbrainz_spark_size or 0,
+        index_path,
+        commit=commit,
+    )
+    path_years = sorted(
+        {
+            match.group(0)
+            for entry in index.get("entries", [])
+            for match in re.finditer(r"20\d{2}", entry.get("path", ""))
+        }
+    )
+    structure = {
+        "dump": sources.listenbrainz_dump,
+        "url": sources.listenbrainz_spark_url,
+        "total_bytes": sources.listenbrainz_spark_size,
+        "members": index.get("members"),
+        "parquet_shards": index.get("parquet_shards"),
+        "parquet_bytes": index.get("parquet_bytes"),
+        "path_years": path_years,
+        "indexed_at": index.get("built_at"),
+    }
+    write_json(out_dir / "dump_structure.json", structure)
+    report["structure"] = structure
+    log.info(
+        "full: %s parquet shards, %s, path years %s",
+        f"{index.get('parquet_shards', 0):,}",
+        human_bytes(index.get("parquet_bytes", 0)),
+        path_years or "none",
+    )
+    report["spark"] = download_spark_index(
+        index_path,
+        spark_dir,
         max_shards=max_spark_shards,
+        workers=workers,
+        commit_every=commit_every,
+        commit=commit,
     )
 
-    log.info("full: downloading canonical dump")
-    canonical_tar = out_dir / "mb" / "canonical.tar.zst"
+    mb_dir = out_dir / "mb"
+    mb_dir.mkdir(parents=True, exist_ok=True)
+    canonical_tar = mb_dir / "canonical.tar.zst"
     report["canonical_download"] = download_file(
         sources.canonical_url, canonical_tar, expected_size=sources.canonical_size
     )
-    report["canonical"] = extract_canonical_csv(
-        sources.canonical_url,
-        out_dir / "mb" / "canonical.csv",
-        local_path=canonical_tar,
-    )
+    if commit is not None:
+        commit()
+    canonical_csv = mb_dir / "canonical.csv"
+    canonical_marker = mb_dir / "canonical.complete"
+    if canonical_csv.exists() and canonical_marker.exists():
+        report["canonical"] = {"reused": True, "bytes": canonical_csv.stat().st_size}
+    else:
+        log.info("full: extracting canonical CSV")
+        temporary = mb_dir / "canonical.csv.tmp"
+        temporary.unlink(missing_ok=True)
+        report["canonical"] = extract_canonical_csv(
+            sources.canonical_url,
+            temporary,
+            local_path=canonical_tar,
+        )
+        temporary.replace(canonical_csv)
+        canonical_marker.write_text(iso_z(utc_now()), encoding="utf-8")
+        if commit is not None:
+            commit()
 
-    log.info("full: downloading recording JSON dump")
-    recording_tar = out_dir / "mb" / "recording.tar.xz"
+    recording_tar = mb_dir / "recording.tar.xz"
     report["recording_download"] = download_file(
         sources.recording_json_url,
         recording_tar,
         expected_size=sources.recording_json_size,
     )
-    report["recording_json"] = extract_recording_json(
-        sources.recording_json_url,
-        out_dir / "mb" / "recording.jsonl",
-        local_path=recording_tar,
-    )
+    if commit is not None:
+        commit()
+    recording_json = mb_dir / "recording.jsonl"
+    recording_marker = mb_dir / "recording.complete"
+    if recording_json.exists() and recording_marker.exists():
+        report["recording_json"] = {"reused": True, "bytes": recording_json.stat().st_size}
+    else:
+        log.info("full: extracting recording JSON")
+        temporary = mb_dir / "recording.jsonl.tmp"
+        temporary.unlink(missing_ok=True)
+        report["recording_json"] = extract_recording_json(
+            sources.recording_json_url,
+            temporary,
+            local_path=recording_tar,
+        )
+        temporary.replace(recording_json)
+        recording_marker.write_text(iso_z(utc_now()), encoding="utf-8")
+        if commit is not None:
+            commit()
 
     if with_years:
         log.info("full: downloading MusicBrainz core + derived dumps for release years")
         report["core"] = download_file(
             sources.musicbrainz_core_url,
-            out_dir / "mb" / "mbdump.tar.bz2",
+            mb_dir / "mbdump.tar.bz2",
             expected_size=sources.musicbrainz_core_size,
         )
+        if commit is not None:
+            commit()
         report["derived"] = download_file(
             sources.musicbrainz_derived_url,
-            out_dir / "mb" / "mbdump-derived.tar.bz2",
+            mb_dir / "mbdump-derived.tar.bz2",
             expected_size=sources.musicbrainz_derived_size,
         )
+        if commit is not None:
+            commit()
 
     report["finished_at"] = iso_z(utc_now())
     write_json(out_dir / "fetch_report.json", report)
+    if commit is not None:
+        commit()
     return report
 
 

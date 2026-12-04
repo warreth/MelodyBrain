@@ -15,8 +15,11 @@ from src import publish as publish_mod
 from src.fetch import _latest_named
 from src.pipeline import _cleanup_raw
 from src.prepare import (
+    _add_ids,
     _real_recordings,
+    _select_tracks,
     _synthetic_catalog,
+    derive_lite_from_deep,
     load_recording_metadata,
     prepare,
 )
@@ -323,6 +326,77 @@ def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:
     assert not (prepared / "prepare.duckdb").exists()
 
 
+def test_derive_lite_from_deep_remaps_ids_and_filters_sessions(tmp_path: Path) -> None:
+    deep = tmp_path / "deep"
+    lite = tmp_path / "lite"
+    deep.mkdir()
+    raw_tracks = pl.DataFrame(
+        {
+            "recording_mbid": ["rec-1", "rec-2", "rec-3", "rec-4"],
+            "artist_name": ["Artist A", "Artist A", "Artist B", "Artist C"],
+            "title": ["One", "Two", "Three", "Four"],
+            "artist_mbid": [None, None, None, None],
+            "release_mbid": [None, None, None, None],
+            "release_name": [None, None, None, None],
+            "isrc": [None, None, None, None],
+            "tags": [["pop"], ["pop"], ["rock"], ["jazz"]],
+            "release_year": [2020, 2020, 2021, 2022],
+            "is_anchor": [False, False, False, False],
+            "source": ["listenbrainz"] * 4,
+            "genre": [None] * 4,
+            "listener_count": [100, 90, 80, 70],
+            "play_count": [10, 9, 8, 7],
+        }
+    )
+    selected = _select_tracks(raw_tracks, 0, 1)
+    tracks, artists = _add_ids(selected)
+    tracks = tracks.with_columns(pl.lit("2020s").alias("era_bucket"))
+    tracks.write_parquet(deep / "tracks.parquet")
+    artists.write_parquet(deep / "artists.parquet")
+    pl.DataFrame(
+        {
+            "user_id": [1, 1, 1, 2, 2],
+            "track_id": [0, 1, 2, 2, 3],
+            "plays": [5, 4, 3, 2, 1],
+        }
+    ).write_parquet(deep / "interactions.parquet")
+    pl.DataFrame(
+        {
+            "session_id": ["s1", "s1", "s1", "s2", "s2"],
+            "user_id": [1, 1, 1, 2, 2],
+            "track_id": [0, 1, 2, 2, 3],
+            "position": [1, 2, 3, 1, 2],
+            "listened_at": pl.Series(
+                [
+                    "2026-01-01T00:00:00",
+                    "2026-01-01T00:10:00",
+                    "2026-01-01T00:20:00",
+                    "2026-01-02T00:00:00",
+                    "2026-01-02T00:10:00",
+                ],
+                dtype=pl.Datetime("us"),
+            ),
+        }
+    ).write_parquet(deep / "sessions.parquet")
+
+    report = derive_lite_from_deep(deep, lite, target_tracks=2, memory_limit="1GB", threads=2)
+
+    lite_tracks = pl.read_parquet(lite / "tracks.parquet").sort("track_id")
+    assert lite_tracks["recording_mbid"].to_list() == ["rec-1", "rec-2"]
+    assert lite_tracks["track_id"].to_list() == [0, 1]
+    assert lite_tracks["artist_id"].to_list() == [0, 0]
+    assert pl.read_parquet(lite / "artists.parquet").height == 1
+    interactions = pl.read_parquet(lite / "interactions.parquet").sort("track_id")
+    assert interactions["track_id"].to_list() == [0, 1]
+    assert interactions["plays"].to_list() == [5, 4]
+    sessions = pl.read_parquet(lite / "sessions.parquet").sort("position")
+    assert sessions["session_id"].unique().to_list() == ["s1"]
+    assert sessions["track_id"].to_list() == [0, 1]
+    assert (lite / "sessions.txt").read_text(encoding="utf-8").strip() == "0 1"
+    assert report["derived_from"] == "deep"
+    assert report["tracks"] == 2
+
+
 def test_export_channel_changes_manifest_url(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path, channel="beta")
     manifest = json.loads((out / "manifest.json").read_text())
@@ -359,6 +433,18 @@ def test_publish_dry_run_uses_beta_prefix_and_requires_evaluation(tmp_path: Path
     assert result["artifact_path"] == "beta/melodybrain-lite.tar.zst"
     assert result["manifest_path"] == "beta/manifest.json"
     assert "/beta/" in result["url"]
+
+    smoke = publish_mod.publish(
+        out,
+        tier="lite",
+        repo_id="example/repo",
+        token=None,
+        confirm=False,
+        channel="beta",
+        prefix="smoke",
+    )
+    assert smoke["artifact_path"] == "beta/smoke/melodybrain-lite.tar.zst"
+    assert smoke["manifest_path"] == "beta/smoke/manifest.json"
 
 
 def test_hf_dataset_card_names_sources_and_license() -> None:

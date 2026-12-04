@@ -351,7 +351,10 @@ def train(
 
     weighted = _bm25_weight(user_items)
     als = _fit_als(weighted, factors, iterations, regularization, use_gpu)
-    signal_a = _l2(np.asarray(als.item_factors, dtype=np.float32))
+    item_factors = als.item_factors
+    if hasattr(item_factors, "to_numpy"):
+        item_factors = item_factors.to_numpy()
+    signal_a = _l2(np.asarray(item_factors, dtype=np.float32))
     if signal_a.shape[0] != n_tracks:
         log.warning("ALS returned %s items, expected %s", signal_a.shape[0], n_tracks)
 

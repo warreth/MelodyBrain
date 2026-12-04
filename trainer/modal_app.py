@@ -1,4 +1,4 @@
-"""Modal app for the MelodyFlow training pipeline.
+"""Modal app for the MelodyBrain training pipeline.
 
 Cron: monthly on the 2nd at 03:00 UTC, train Lite and Deep, run the mandatory
 evaluate.py gate and publish only when the gate passes.
@@ -15,14 +15,14 @@ from pathlib import Path
 
 import modal
 
-APP_NAME = "melodyflow-trainer"
+APP_NAME = "melodybrain-trainer"
 app = modal.App(APP_NAME)
 
 TRAINER_ROOT = "/root/trainer"
 CACHE_ROOT = "/cache"
 LOCAL_ROOT = Path(__file__).resolve().parent
 HF_SECRET = modal.Secret.from_name("hf-secret")
-CACHE = modal.Volume.from_name("melodyflow-cache", create_if_missing=True)
+CACHE = modal.Volume.from_name("melodybrain-cache", create_if_missing=True)
 
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
@@ -54,11 +54,11 @@ _BASE_IMAGE = _build_image()
 GPU_IMAGE = _build_image(with_gpu=True)
 
 DEFAULT_SHARDS = {
-    "lite": int(os.getenv("MELODYFLOW_LITE_SHARDS", "500")),
-    "deep": int(os.getenv("MELODYFLOW_DEEP_SHARDS", "500")),
+    "lite": int(os.getenv("MELODYBRAIN_LITE_SHARDS", "500")),
+    "deep": int(os.getenv("MELODYBRAIN_DEEP_SHARDS", "500")),
 }
 EPHEMERAL_DISK_MIB = 524_288  # Modal maximum, 512 GiB
-DEFAULT_CHANNEL = os.getenv("MELODYFLOW_CHANNEL", "stable")
+DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
 
 
 @app.function(
@@ -100,8 +100,8 @@ def train_tier(
     dry_run_publish: bool = False,
 ) -> dict:
     """Train one production tier on its own 512 GiB ephemeral disk."""
-    os.environ.setdefault("MELODYFLOW_APPROX_LISTENERS", "1")
-    os.environ.setdefault("MELODYFLOW_DUCKDB_TEMP", "/tmp/melodyflow-duckdb")
+    os.environ.setdefault("MELODYBRAIN_APPROX_LISTENERS", "1")
+    os.environ.setdefault("MELODYBRAIN_DUCKDB_TEMP", "/tmp/melodybrain-duckdb")
     from src.pipeline import run_pipeline
 
     out_dir = Path(CACHE_ROOT) / "build" / tier

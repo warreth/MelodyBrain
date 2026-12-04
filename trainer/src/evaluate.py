@@ -17,7 +17,7 @@ from .anchors import ANCHORS
 from .query import Bundle
 from .utils import setup_logging, write_json
 
-log = logging.getLogger("melodyflow.evaluate")
+log = logging.getLogger("melodybrain.evaluate")
 
 TIER_TARGETS = {"lite": 1_000_000, "deep": 5_000_000}
 

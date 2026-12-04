@@ -41,7 +41,7 @@ from .utils import (
     write_json,
 )
 
-log = logging.getLogger("melodyflow.prepare")
+log = logging.getLogger("melodybrain.prepare")
 
 TIER_TARGETS = {"lite": 1_000_000, "deep": 5_000_000}
 UUID_NS = uuid.UUID("f7f5f0e2-6c9b-4d5a-b5a8-6f3c1d2e4a90")
@@ -370,7 +370,7 @@ def _real_recordings(
     )
     total = _fetch_scalar(con, "SELECT count(*) FROM listens_clean")
     log.info("real listens: %s rows", f"{total:,}")
-    approx = os.getenv("MELODYFLOW_APPROX_LISTENERS") == "1"
+    approx = os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1"
     listener_expr = (
         "CAST(approx_count_distinct(user_id) AS BIGINT)"
         if approx
@@ -842,7 +842,7 @@ def prepare(
     db_path = out_dir / "prepare.duckdb"
     if db_path.exists():
         db_path.unlink()
-    duckdb_temp = Path(os.getenv("MELODYFLOW_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
+    duckdb_temp = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
     con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
         real = _real_recordings(
@@ -1021,7 +1021,7 @@ def prepare(
             "synthetic_disabled": not dev,
             "duckdb_temp_dir": str(duckdb_temp),
             "duckdb_memory_limit": memory_limit,
-            "listener_counts": "approximate" if os.getenv("MELODYFLOW_APPROX_LISTENERS") == "1" else "exact",
+            "listener_counts": "approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
             "min_listeners": min_listeners,
             **stats,

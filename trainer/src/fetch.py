@@ -45,7 +45,7 @@ from .utils import (
     write_json,
 )
 
-log = logging.getLogger("melodyflow.fetch")
+log = logging.getLogger("melodybrain.fetch")
 
 DATA_ROOT = "https://data.metabrainz.org/pub/musicbrainz"
 LISTENBRAINZ_FULL = f"{DATA_ROOT}/listenbrainz/fullexport/"
@@ -55,7 +55,7 @@ JSON_DUMPS_ROOT = f"{DATA_ROOT}/data/json-dumps/"
 
 HREF_RE = re.compile(r'href="([^"]+)"')
 DATE_DIR_RE = re.compile(r"(\d{8}-\d{6})")
-USER_AGENT = "MelodyFlowTrainer/0.1 (+https://github.com/melodyflow)"
+USER_AGENT = "MelodyBrainTrainer/0.1 (+https://github.com/warreth/MelodyBrain)"
 
 
 class FetchError(RuntimeError):

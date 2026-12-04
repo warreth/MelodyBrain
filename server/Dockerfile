@@ -1,11 +1,11 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim AS build
 WORKDIR /src
 
-COPY src/MelodyFlow.Api/MelodyFlow.Api.csproj src/MelodyFlow.Api/
-RUN dotnet restore src/MelodyFlow.Api/MelodyFlow.Api.csproj --runtime linux-x64
+COPY src/MelodyBrain.Api/MelodyBrain.Api.csproj src/MelodyBrain.Api/
+RUN dotnet restore src/MelodyBrain.Api/MelodyBrain.Api.csproj --runtime linux-x64
 
-COPY src/MelodyFlow.Api/ src/MelodyFlow.Api/
-RUN dotnet publish src/MelodyFlow.Api/MelodyFlow.Api.csproj \
+COPY src/MelodyBrain.Api/ src/MelodyBrain.Api/
+RUN dotnet publish src/MelodyBrain.Api/MelodyBrain.Api.csproj \
     --configuration Release \
     --runtime linux-x64 \
     --self-contained false \
@@ -43,4 +43,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl --fail --silent --show-error http://127.0.0.1:8080/health || exit 1
 
-ENTRYPOINT ["dotnet", "MelodyFlow.Api.dll"]
+ENTRYPOINT ["dotnet", "MelodyBrain.Api.dll"]

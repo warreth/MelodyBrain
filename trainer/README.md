@@ -1,4 +1,4 @@
-# MelodyFlow trainer
+# MelodyBrain trainer
 
 Python 3.11+ pipeline that turns public ListenBrainz and MusicBrainz dumps into
 the read-only `brain.sqlite` and USearch bundle used by the C# server.
@@ -22,7 +22,7 @@ build/dev/export/
 ├── vectors.usearch
 ├── artists.usearch
 ├── bundle_meta.json
-├── melodyflow-lite.tar.zst
+├── melodybrain-lite.tar.zst
 ├── manifest.json
 └── export_report.json
 ```
@@ -46,7 +46,7 @@ uv run python test_query.py \
   --artist "Daft Punk" --title "One More Time" --top 10
 ```
 
-`--bundle` accepts the export directory or `melodyflow-lite.tar.zst`. The tool
+`--bundle` accepts the export directory or `melodybrain-lite.tar.zst`. The tool
 resolves a seed in the same priority order as the C# engine (MBID, ISRC,
 normalized/FTS match, artist fallback) and prints the top neighbours with cosine
 similarity and genre tags. `--json` emits the same data as JSON.
@@ -71,7 +71,7 @@ Memory and disk are bounded at every stage:
   are removed at the end of prepare.
 
 Stable publishes write to the repository root. Beta publishes write
-`beta/melodyflow-lite.tar.zst`, `beta/melodyflow-deep.tar.zst` and
+`beta/melodybrain-lite.tar.zst`, `beta/melodybrain-deep.tar.zst` and
 `beta/manifest.json`, so a beta run cannot replace a stable release. Both
 channels upload the dataset card and squash the Git LFS history after a
 confirmed upload.

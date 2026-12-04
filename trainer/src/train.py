@@ -1,4 +1,4 @@
-"""Train the hybrid three-signal MelodyFlow embedding.
+"""Train the hybrid three-signal MelodyBrain embedding.
 
 Signal A: BM25-weighted implicit ALS over user/track play counts (50%).
 Signal B: session skip-gram (Item2Vec) over 30-minute listening sessions (35%).
@@ -29,7 +29,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from .utils import cpu_count, iso_z, setup_logging, utc_now, write_json
 
-log = logging.getLogger("melodyflow.train")
+log = logging.getLogger("melodybrain.train")
 
 TIER_DIMS = {"lite": 64, "deep": 128}
 TIER_FACTORS = {"lite": 64, "deep": 128}
@@ -119,7 +119,7 @@ def _build_session_corpus(
     if not sessions_path.exists():
         raise FileNotFoundError(sessions_path)
     started = time.time()
-    temp_dir = Path(os.getenv("MELODYFLOW_DUCKDB_TEMP", corpus_path.parent / "duckdb_tmp"))
+    temp_dir = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", corpus_path.parent / "duckdb_tmp"))
     temp_dir.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
     try:
@@ -444,7 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tag-dims", type=int, default=24)
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--regularization", type=float, default=0.05)
-    parser.add_argument("--gpu", action="store_true", default=os.getenv("MELODYFLOW_GPU") == "1")
+    parser.add_argument("--gpu", action="store_true", default=os.getenv("MELODYBRAIN_GPU") == "1")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--skip-sessions", action="store_true")
     parser.add_argument("--log-level", default="INFO")

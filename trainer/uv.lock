@@ -533,7 +533,7 @@ wheels = [
 ]
 
 [[package]]
-name = "melodyflow-trainer"
+name = "melodybrain-trainer"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

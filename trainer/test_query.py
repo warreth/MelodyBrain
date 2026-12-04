@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Look up a track in an exported MelodyFlow bundle and print its neighbours.
+"""Look up a track in an exported MelodyBrain bundle and print its neighbours.
 
 Examples:
     uv run python test_query.py --bundle build/dev/export "One More Time" \\
         --artist "Daft Punk"
-    uv run python test_query.py --bundle build/dev/export/melodyflow-lite.tar.zst \\
+    uv run python test_query.py --bundle build/dev/export/melodybrain-lite.tar.zst \\
         --artist "Radiohead" --title "Creep" --top 10
     uv run python test_query.py --bundle build/dev/export --mbid <recording-mbid>
 """

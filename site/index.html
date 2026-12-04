@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>MelodyFlow | Local music discovery for Jellyfin and Navidrome</title>
+  <title>MelodyBrain | Local music discovery for Jellyfin and Navidrome</title>
   <meta name="description" content="Self-hosted music discovery for Jellyfin and Navidrome. Build a local vector model from your library, run song radio and playlist extensions on CPU, and keep listening data on your server.">
   <meta name="theme-color" content="#0b0d0b">
   <link rel="canonical" href="https://warreth.github.io/MelodyBrain/">
@@ -14,21 +14,21 @@
   <link rel="stylesheet" href="styles.css">
 
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="MelodyFlow">
-  <meta property="og:title" content="MelodyFlow | Local music discovery">
+  <meta property="og:site_name" content="MelodyBrain">
+  <meta property="og:title" content="MelodyBrain | Local music discovery">
   <meta property="og:description" content="Song radio, playlist extensions and weekly mixes from a model that runs on your own server. For Jellyfin and Navidrome.">
   <meta property="og:url" content="https://warreth.github.io/MelodyBrain/">
   <meta property="og:image" content="https://warreth.github.io/MelodyBrain/og.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="MelodyFlow, local music discovery for Jellyfin and Navidrome">
+  <meta property="og:image:alt" content="MelodyBrain, local music discovery for Jellyfin and Navidrome">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="MelodyFlow | Local music discovery">
+  <meta name="twitter:title" content="MelodyBrain | Local music discovery">
   <meta name="twitter:description" content="Song radio, playlist extensions and weekly mixes from a model that runs on your own server.">
   <meta name="twitter:image" content="https://warreth.github.io/MelodyBrain/og.png">
-  <meta name="twitter:image:alt" content="MelodyFlow, local music discovery for Jellyfin and Navidrome">
+  <meta name="twitter:image:alt" content="MelodyBrain, local music discovery for Jellyfin and Navidrome">
 
   <script src="app.js" defer></script>
 </head>
@@ -37,10 +37,10 @@
 
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="#top" aria-label="MelodyFlow home">
+      <a class="brand" href="#top" aria-label="MelodyBrain home">
         <span class="brand-mark" aria-hidden="true"><span></span></span>
         <span class="brand-text">
-          <strong>MelodyFlow</strong>
+          <strong>MelodyBrain</strong>
           <small>local discovery</small>
         </span>
       </a>
@@ -69,7 +69,7 @@
       <div class="hero-copy">
         <p class="hero-note">Self-hosted discovery for Jellyfin and Navidrome</p>
         <h1 id="hero-title">Find the next track in your library.</h1>
-        <p class="hero-lede">MelodyFlow reads the library you already have, builds a local vector model, and uses it to suggest music you have not played yet. Song radio, playlist extensions and weekly mixes run on your server.</p>
+        <p class="hero-lede">MelodyBrain reads the library you already have, builds a local vector model, and uses it to suggest music you have not played yet. Song radio, playlist extensions and weekly mixes run on your server.</p>
         <div class="hero-actions">
           <a class="button button--primary" href="https://github.com/warreth/MelodyBrain">View the source</a>
           <a class="button button--secondary" href="https://huggingface.co/datasets/wa-th/melodybrain-models">Download the models</a>
@@ -138,7 +138,7 @@
         <div class="section-intro">
           <p class="section-note">The local loop</p>
           <h2 id="how-title">From the library you have to the next track.</h2>
-          <p>MelodyFlow does not host your files or replace your music server. It connects to the server you run and keeps its own index beside it.</p>
+          <p>MelodyBrain does not host your files or replace your music server. It connects to the server you run and keeps its own index beside it.</p>
         </div>
 
         <ol class="steps">
@@ -146,7 +146,7 @@
             <span class="step-number" aria-hidden="true">01</span>
             <div>
               <h3>Connect Jellyfin or Navidrome</h3>
-              <p>Add the server URL and credentials in Settings. MelodyFlow reads the library over the API and stores a local match cache, so the server stays the source of truth.</p>
+              <p>Add the server URL and credentials in Settings. MelodyBrain reads the library over the API and stores a local match cache, so the server stays the source of truth.</p>
             </div>
           </li>
           <li>
@@ -242,7 +242,7 @@
             <button class="copy-button" type="button" data-copy-target="compose-snippet" hidden>Copy compose file</button>
           </div>
           <pre><code id="compose-snippet">services:
-  melodyflow:
+  melodybrain:
     image: ghcr.io/warreth/melodybrain:latest
     # For a local build, uncomment the build block and remove the image line.
     # build:
@@ -257,12 +257,12 @@
       Updater__Tier: lite
     volumes:
       - ./model:/app/model:ro
-      - melodyflow_data:/app/data
-      - melodyflow_models:/app/models
+      - melodybrain_data:/app/data
+      - melodybrain_models:/app/models
 
 volumes:
-  melodyflow_data:
-  melodyflow_models:</code></pre>
+  melodybrain_data:
+  melodybrain_models:</code></pre>
           <p class="code-note">The image is published for linux/amd64. The full compose file includes an optional MelodyBridge profile on port 3333. Use your own downloader if you already have one.</p>
           <noscript><p class="code-note">JavaScript is off. Select the snippet to copy it.</p></noscript>
           <span class="sr-only" id="copy-status" aria-live="polite"></span>
@@ -277,7 +277,7 @@ volumes:
           <h2 id="privacy-title">Your library stays where it is.</h2>
         </div>
         <div class="privacy-copy">
-          <p>MelodyFlow reads your library over the Jellyfin or Navidrome API. Settings, library matches and download jobs live in a local SQLite file. Song radio, playlist extension and mixes run against the local model.</p>
+          <p>MelodyBrain reads your library over the Jellyfin or Navidrome API. Settings, library matches and download jobs live in a local SQLite file. Song radio, playlist extension and mixes run against the local model.</p>
           <p>There is no account to create and no analytics or telemetry in the web UI. The only outbound calls are the ones you start: a model download from Hugging Face, an update check, or a request to your downloader.</p>
           <div class="license-panel">
             <p><a href="https://github.com/warreth/MelodyBrain/blob/main/LICENSE">Code: AGPL-3.0</a></p>
@@ -292,10 +292,10 @@ volumes:
   <footer class="site-footer">
     <div class="footer-inner">
       <div class="footer-brand">
-        <a class="brand" href="#top" aria-label="MelodyFlow home">
+        <a class="brand" href="#top" aria-label="MelodyBrain home">
           <span class="brand-mark" aria-hidden="true"><span></span></span>
           <span class="brand-text">
-            <strong>MelodyFlow</strong>
+            <strong>MelodyBrain</strong>
             <small>local discovery</small>
           </span>
         </a>

@@ -21,10 +21,10 @@ from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
 
 from .utils import iso_z, read_json, setup_logging, sha256_file, utc_now, write_json
 
-log = logging.getLogger("melodyflow.publish")
+log = logging.getLogger("melodybrain.publish")
 
 DATASET_CARD = """---
-pretty_name: MelodyFlow
+pretty_name: MelodyBrain
 license: cc-by-nc-sa-4.0
 tags:
   - music
@@ -34,17 +34,17 @@ tags:
   - usearch
 ---
 
-# MelodyFlow model bundles
+# MelodyBrain model bundles
 
-MelodyFlow is an offline-first music discovery engine. This dataset repository
+MelodyBrain is an offline-first music discovery engine. This dataset repository
 contains the model bundles used by the self-hosted server: SQLite metadata,
 USearch vector indexes and a manifest for update checks.
 
 ## Bundles
 
-- `melodyflow-lite.tar.zst`: Lite model, approximately 1 million tracks, 64
+- `melodybrain-lite.tar.zst`: Lite model, approximately 1 million tracks, 64
   dimensions.
-- `melodyflow-deep.tar.zst`: Deep model, approximately 5 million tracks, 128
+- `melodybrain-deep.tar.zst`: Deep model, approximately 5 million tracks, 128
   dimensions.
 - `manifest.json`: current stable bundle versions, sizes and SHA256 checksums.
 

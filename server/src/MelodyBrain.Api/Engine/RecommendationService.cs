@@ -1,0 +1,598 @@
+using System.Diagnostics;
+using MelodyBrain.Api.Models;
+
+namespace MelodyBrain.Api.Engine;
+
+public sealed class RecommendationException : Exception
+{
+    public int StatusCode { get; }
+
+    public RecommendationException(string message, int statusCode = 400) : base(message)
+    {
+        StatusCode = statusCode;
+    }
+}
+
+public sealed class RecommendationService
+{
+    private static readonly TimeSpan RecentWindow = TimeSpan.FromDays(30);
+    private readonly BrainStore _store;
+    private readonly TrackResolver _resolver;
+
+    public RecommendationService(BrainStore store, TrackResolver resolver)
+    {
+        _store = store;
+        _resolver = resolver;
+    }
+
+    public RecommendationResponse Radio(RadioRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var seeds = ResolveSeeds(snapshot, request.Seeds, request.SeedTrackIds, warnings);
+        if (seeds.Count == 0)
+        {
+            throw new RecommendationException("No seed could be resolved. Provide a track id, MBID, ISRC, artist/title or query.");
+        }
+
+        var history = ResolveHistory(snapshot, request.RecentHistory, warnings);
+        var options = BuildOptions(request, history, request.LibraryTrackIds, request.RecentTrackIds, seeds);
+        var candidates = GatherCandidates(
+            snapshot,
+            seeds.Select(seed => seed.Vector).ToArray(),
+            options,
+            useMaximumScore: false);
+        var items = SelectDiverse(candidates, options.Limit);
+        if (items.Count < options.Limit)
+        {
+            warnings.Add($"Only {items.Count} tracks passed the diversity and filtering rules.");
+        }
+        return BuildResponse("radio", snapshot, seeds, items, stopwatch, warnings, null);
+    }
+
+    public RecommendationResponse PlaylistExtend(PlaylistExtendRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var seeds = ResolveSeeds(snapshot, request.Seeds, request.SeedTrackIds, warnings);
+        if (seeds.Count == 0)
+        {
+            throw new RecommendationException("No playlist seed could be resolved.");
+        }
+
+        var history = ResolveHistory(snapshot, request.RecentHistory, warnings);
+        var options = BuildOptions(request, history, request.LibraryTrackIds, request.RecentTrackIds, seeds);
+        var clusterCount = Math.Clamp(request.Clusters ?? Math.Min(3, seeds.Count), 1, 3);
+        clusterCount = Math.Min(clusterCount, seeds.Count);
+        var kmeans = KMeans.Fit(seeds.Select(seed => seed.Vector).ToArray(), clusterCount);
+        var candidates = new List<Candidate>();
+        for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
+        {
+            var clusterSeeds = new[] { kmeans.Centroids[cluster] };
+            var clusterCandidates = GatherCandidates(
+                snapshot, clusterSeeds, options, useMaximumScore: true);
+            foreach (var candidate in clusterCandidates)
+            {
+                candidate.Reason = $"cluster {cluster + 1}";
+            }
+            candidates.AddRange(clusterCandidates);
+        }
+
+        var merged = candidates
+            .GroupBy(candidate => candidate.Track.TrackId)
+            .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
+            .ToList();
+        var items = SelectDiverse(merged, options.Limit);
+        return BuildResponse(
+            "playlist-extend", snapshot, seeds, items, stopwatch, warnings, kmeans.Clusters);
+    }
+
+    public RecommendationResponse DiscoverWeekly(DiscoverWeeklyRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var history = ResolveHistory(snapshot, request.History, warnings);
+        if (history.Count == 0)
+        {
+            throw new RecommendationException("Discover Weekly needs at least one resolvable history track.");
+        }
+
+        var options = new RequestOptions(
+            Math.Clamp(request.Limit, 1, 100),
+            Math.Clamp(request.Adventure, 0.0, 1.0),
+            request.GenreFilter,
+            request.ExcludeLibrary,
+            new HashSet<long>(request.LibraryTrackIds.Where(id => id >= 0)),
+            BuildRecentIds(history, request.RecentTrackIds, warnings),
+            new HashSet<long>());
+        var historyIds = history.Select(item => item.Track.TrackId).ToHashSet();
+        var centroid = KMeans.Centroid(history.Select(item => item.Vector).ToArray());
+        var candidates = GatherCandidates(
+            snapshot,
+            new[] { centroid },
+            options,
+            useMaximumScore: true,
+            extraExcluded: historyIds);
+        var items = SelectDiverse(candidates, options.Limit);
+        if (items.Count < options.Limit)
+        {
+            warnings.Add($"Only {items.Count} unknown tracks were available outside the current library/history.");
+        }
+        return BuildResponse(
+            "discover-weekly", snapshot, Array.Empty<ResolvedSeed>(), items, stopwatch, warnings, null);
+    }
+
+    public RecommendationResponse DailyMixes(DailyMixesRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var history = ResolveHistory(snapshot, request.History, warnings);
+        if (history.Count == 0)
+        {
+            throw new RecommendationException("Daily Mixes needs at least one resolvable history track.");
+        }
+
+        var tracksPerMix = Math.Clamp(request.TracksPerMix, 5, 50);
+        var requestedMixes = Math.Clamp(request.MixCount, 3, 5);
+        var mixCount = Math.Min(requestedMixes, Math.Max(1, history.Count));
+        var kmeans = KMeans.Fit(history.Select(item => item.Vector).ToArray(), mixCount);
+        var library = new HashSet<long>(request.LibraryTrackIds.Where(id => id >= 0));
+        var recent = BuildRecentIds(history, request.RecentTrackIds, warnings);
+        var historyIds = history.Select(item => item.Track.TrackId).ToHashSet();
+
+        var knownTracks = library.Count > 0
+            ? LoadTracks(snapshot, library).Values.ToList()
+            : history
+                .GroupBy(item => item.Track.TrackId)
+                .Select(group => group.First().Track)
+                .ToList();
+
+        var mixes = new List<DailyMixResult>();
+        var allItems = new List<RecommendationItem>();
+        for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
+        {
+            var centroid = kmeans.Centroids[cluster];
+            var knownTarget = (int)Math.Round(tracksPerMix * 0.6, MidpointRounding.AwayFromZero);
+
+            var knownCandidates = knownTracks
+                .Select(track =>
+                {
+                    var vector = snapshot.GetTrackVector(track.TrackId);
+                    return vector is null
+                        ? null
+                        : MakeCandidate(
+                            track,
+                            KMeans.Cosine(centroid, vector),
+                            "known",
+                            true,
+                            request.Adventure,
+                            request.GenreFilter);
+                })
+                .Where(candidate => candidate is not null)
+                .Select(candidate => candidate!)
+                .Where(candidate => !recent.Contains(candidate.Track.TrackId))
+                .ToList();
+            var knownItems = SelectDiverse(knownCandidates, knownTarget);
+            var newTarget = Math.Max(0, tracksPerMix - knownItems.Count);
+
+            var options = new RequestOptions(
+                tracksPerMix,
+                Math.Clamp(request.Adventure, 0.0, 1.0),
+                request.GenreFilter,
+                true,
+                library,
+                recent,
+                new HashSet<long>());
+            var newCandidates = GatherCandidates(
+                snapshot,
+                new[] { centroid },
+                options,
+                useMaximumScore: true,
+                extraExcluded: historyIds);
+            foreach (var candidate in newCandidates)
+            {
+                candidate.Reason = "new";
+            }
+            var newItems = SelectDiverse(newCandidates, newTarget).ToList();
+
+            var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
+            var mix = new DailyMixResult
+            {
+                Name = $"Daily Mix {cluster + 1}",
+                Cluster = cluster,
+                Items = merged,
+            };
+            mixes.Add(mix);
+            allItems.AddRange(merged);
+        }
+
+        return new RecommendationResponse
+        {
+            Mode = "daily-mixes",
+            Model = ModelInfo.FromSnapshot(snapshot),
+            Count = allItems.Count,
+            Clusters = kmeans.Clusters,
+            Items = allItems,
+            Mixes = mixes,
+            Warnings = warnings,
+            ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    private List<ResolvedSeed> ResolveSeeds(
+        BrainSnapshot snapshot,
+        IEnumerable<SeedInput> seeds,
+        IEnumerable<long> seedTrackIds,
+        List<string> warnings)
+    {
+        var inputs = seeds.ToList();
+        inputs.AddRange(seedTrackIds
+            .Where(id => id >= 0)
+            .Select(id => new SeedInput { TrackId = id }));
+        var resolved = new List<ResolvedSeed>();
+        foreach (var seed in inputs)
+        {
+            var match = _resolver.Resolve(snapshot, seed);
+            if (match is null)
+            {
+                warnings.Add($"Could not resolve seed: {DescribeSeed(seed)}");
+            }
+            else
+            {
+                resolved.Add(match);
+            }
+        }
+        return resolved;
+    }
+
+    private List<HistoryTrack> ResolveHistory(
+        BrainSnapshot snapshot,
+        IEnumerable<HistoryInput> history,
+        List<string> warnings)
+    {
+        var result = new List<HistoryTrack>();
+        var seen = new HashSet<long>();
+        foreach (var item in history)
+        {
+            var seed = new SeedInput
+            {
+                TrackId = item.TrackId,
+                Mbid = item.Mbid,
+                Isrc = item.Isrc,
+                Artist = item.Artist,
+                Title = item.Title,
+            };
+            var match = _resolver.Resolve(snapshot, seed);
+            if (match?.Track is null || match.Vector.Length == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(item.TrackId?.ToString())
+                    || !string.IsNullOrWhiteSpace(item.Mbid)
+                    || !string.IsNullOrWhiteSpace(item.Artist))
+                {
+                    warnings.Add($"Could not resolve history item: {DescribeHistory(item)}");
+                }
+                continue;
+            }
+            if (seen.Add(match.Track.TrackId))
+            {
+                result.Add(new HistoryTrack(match.Track, match.Vector, item.PlayedAt));
+            }
+        }
+        return result;
+    }
+
+    private static HashSet<long> BuildRecentIds(
+        IReadOnlyList<HistoryTrack> history,
+        IEnumerable<long> explicitIds,
+        List<string> warnings)
+    {
+        var cutoff = DateTimeOffset.UtcNow - RecentWindow;
+        var ids = new HashSet<long>(explicitIds.Where(id => id >= 0));
+        foreach (var item in history)
+        {
+            if (item.PlayedAt is not null && item.PlayedAt >= cutoff)
+            {
+                ids.Add(item.Track.TrackId);
+            }
+        }
+        return ids;
+    }
+
+    private static RequestOptions BuildOptions(
+        RecommendationRequestBase request,
+        IReadOnlyList<HistoryTrack> history,
+        IEnumerable<long> libraryTrackIds,
+        IEnumerable<long> recentTrackIds,
+        IReadOnlyList<ResolvedSeed> seeds)
+    {
+        var warnings = new List<string>();
+        return new RequestOptions(
+            Math.Clamp(request.Limit, 1, 100),
+            Math.Clamp(request.Adventure, 0.0, 1.0),
+            request.GenreFilter,
+            request.ExcludeLibrary,
+            new HashSet<long>(libraryTrackIds.Where(id => id >= 0)),
+            BuildRecentIds(history, recentTrackIds, warnings),
+            seeds.Where(seed => seed.Track is not null).Select(seed => seed.Track!.TrackId).ToHashSet());
+    }
+
+    private List<Candidate> GatherCandidates(
+        BrainSnapshot snapshot,
+        IReadOnlyList<sbyte[]> vectors,
+        RequestOptions options,
+        bool useMaximumScore,
+        IReadOnlySet<long>? extraExcluded = null)
+    {
+        var perVector = Math.Clamp(options.Limit * 5, 50, 500);
+        var accumulator = new Dictionary<long, Accumulator>();
+        foreach (var vector in vectors)
+        {
+            foreach (var hit in snapshot.SearchTracks(vector, perVector))
+            {
+                var trackId = (long)hit.Key;
+                if (options.SeedTracks.Contains(trackId)
+                    || options.Recent.Contains(trackId)
+                    || (extraExcluded?.Contains(trackId) ?? false))
+                {
+                    continue;
+                }
+                var similarity = Math.Clamp(1.0 - hit.Distance, -1.0, 1.0);
+                if (!accumulator.TryGetValue(trackId, out var value))
+                {
+                    value = new Accumulator();
+                    accumulator[trackId] = value;
+                }
+                if (useMaximumScore)
+                {
+                    value.Score = Math.Max(value.Score, similarity);
+                }
+                else
+                {
+                    value.Score += similarity;
+                    value.Count++;
+                }
+            }
+        }
+
+        var metadata = snapshot.GetTracksByIds(accumulator.Keys);
+        var candidates = new List<Candidate>(metadata.Count);
+        foreach (var (trackId, value) in accumulator)
+        {
+            if (!metadata.TryGetValue(trackId, out var track))
+            {
+                continue;
+            }
+            if (options.ExcludeLibrary && options.Library.Contains(track.TrackId))
+            {
+                continue;
+            }
+            if (!TextNormalizer.MatchesGenre(track.Tags, options.GenreFilter))
+            {
+                continue;
+            }
+            var score = useMaximumScore ? value.Score : value.Score / Math.Max(1, value.Count);
+            candidates.Add(MakeCandidate(
+                track,
+                score,
+                "radio",
+                options.Library.Contains(track.TrackId),
+                options.Adventure,
+                options.GenreFilter));
+        }
+        return candidates;
+    }
+
+    private static Candidate MakeCandidate(
+        TrackRecord track,
+        double score,
+        string reason,
+        bool inLibrary,
+        double adventure,
+        string? genreFilter)
+    {
+        var adjusted = score + (0.5 - adventure) * (track.Popularity - 0.5) * 0.35;
+        return new Candidate
+        {
+            Track = track,
+            Score = Math.Clamp(adjusted, -1.0, 1.0),
+            Reason = reason,
+            InLibrary = inLibrary,
+        };
+    }
+
+    private static List<RecommendationItem> SelectDiverse(IEnumerable<Candidate> candidates, int limit)
+    {
+        var selected = new List<RecommendationItem>();
+        if (limit <= 0)
+        {
+            return selected;
+        }
+
+        var perArtist = new Dictionary<long, int>();
+        var selectedIds = new HashSet<long>();
+        long previousArtist = -1;
+        var remaining = candidates
+            .OrderByDescending(candidate => candidate.Score)
+            .ThenByDescending(candidate => candidate.Track.Popularity)
+            .ToList();
+
+        // A second pass is needed: candidates for a strong artist can be
+        // adjacent in score order, while the no-consecutive-artist rule still
+        // allows a second track from that artist once another artist is picked.
+        while (selected.Count < limit && remaining.Count > 0)
+        {
+            var added = false;
+            for (var index = 0; index < remaining.Count && selected.Count < limit;)
+            {
+                var candidate = remaining[index];
+                if (selectedIds.Contains(candidate.Track.TrackId)
+                    || perArtist.GetValueOrDefault(candidate.Track.ArtistId) >= 2
+                    || candidate.Track.ArtistId == previousArtist)
+                {
+                    index++;
+                    continue;
+                }
+                selected.Add(ToItem(candidate));
+                selectedIds.Add(candidate.Track.TrackId);
+                perArtist[candidate.Track.ArtistId] =
+                    perArtist.GetValueOrDefault(candidate.Track.ArtistId) + 1;
+                previousArtist = candidate.Track.ArtistId;
+                remaining.RemoveAt(index);
+                added = true;
+            }
+            if (!added)
+            {
+                break;
+            }
+        }
+        return selected;
+    }
+
+    private static List<RecommendationItem> MergeDiverse(
+        IEnumerable<RecommendationItem> known,
+        IEnumerable<RecommendationItem> newItems,
+        int limit)
+    {
+        var result = new List<RecommendationItem>();
+        var perArtist = new Dictionary<long, int>();
+        var seen = new HashSet<long>();
+        long previousArtist = -1;
+        foreach (var item in known.Concat(newItems))
+        {
+            if (result.Count >= limit)
+            {
+                break;
+            }
+            if (!seen.Add(item.TrackId)
+                || perArtist.GetValueOrDefault(item.ArtistId) >= 2
+                || item.ArtistId == previousArtist)
+            {
+                continue;
+            }
+            result.Add(item);
+            perArtist[item.ArtistId] = perArtist.GetValueOrDefault(item.ArtistId) + 1;
+            previousArtist = item.ArtistId;
+        }
+        return result;
+    }
+
+    private static RecommendationItem ToItem(Candidate candidate) => new()
+    {
+        TrackId = candidate.Track.TrackId,
+        RecordingMbid = candidate.Track.RecordingMbid,
+        Isrc = candidate.Track.Isrc,
+        ArtistId = candidate.Track.ArtistId,
+        ArtistName = candidate.Track.ArtistName,
+        Title = candidate.Track.Title,
+        ReleaseYear = candidate.Track.ReleaseYear,
+        Popularity = candidate.Track.Popularity,
+        Tags = candidate.Track.Tags,
+        Score = Math.Round(candidate.Score, 6),
+        InLibrary = candidate.InLibrary,
+        Reason = candidate.Reason,
+    };
+
+    private static IReadOnlyDictionary<long, TrackRecord> LoadTracks(
+        BrainSnapshot snapshot,
+        IEnumerable<long> ids)
+    {
+        var result = new Dictionary<long, TrackRecord>();
+        foreach (var chunk in ids.Distinct().Chunk(500))
+        {
+            foreach (var (id, track) in snapshot.GetTracksByIds(chunk))
+            {
+                result[id] = track;
+            }
+        }
+        return result;
+    }
+
+    private static RecommendationResponse BuildResponse(
+        string mode,
+        BrainSnapshot snapshot,
+        IReadOnlyList<ResolvedSeed> seeds,
+        IReadOnlyList<RecommendationItem> items,
+        Stopwatch stopwatch,
+        List<string> warnings,
+        int? clusters)
+    {
+        var first = seeds.FirstOrDefault();
+        return new RecommendationResponse
+        {
+            Mode = mode,
+            Model = ModelInfo.FromSnapshot(snapshot),
+            SeedMethod = first?.Method,
+            SeedTrackId = first?.Track?.TrackId,
+            Count = items.Count,
+            Clusters = clusters,
+            Items = items.ToList(),
+            Warnings = warnings,
+            ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    private static string DescribeSeed(SeedInput seed) =>
+        seed.TrackId?.ToString()
+        ?? seed.Mbid
+        ?? seed.Isrc
+        ?? seed.Query
+        ?? $"{seed.Artist} - {seed.Title}";
+
+    private static string DescribeHistory(HistoryInput history) =>
+        history.TrackId?.ToString()
+        ?? history.Mbid
+        ?? $"{history.Artist} - {history.Title}";
+
+    private sealed class RequestOptions
+    {
+        public int Limit { get; }
+        public double Adventure { get; }
+        public string? GenreFilter { get; }
+        public bool ExcludeLibrary { get; }
+        public HashSet<long> Library { get; }
+        public HashSet<long> Recent { get; }
+        public HashSet<long> SeedTracks { get; }
+
+        public RequestOptions(
+            int limit,
+            double adventure,
+            string? genreFilter,
+            bool excludeLibrary,
+            HashSet<long> library,
+            HashSet<long> recent,
+            HashSet<long> seedTracks)
+        {
+            Limit = limit;
+            Adventure = adventure;
+            GenreFilter = genreFilter;
+            ExcludeLibrary = excludeLibrary;
+            Library = library;
+            Recent = recent;
+            SeedTracks = seedTracks;
+        }
+    }
+
+    private sealed class Accumulator
+    {
+        public double Score { get; set; }
+        public int Count { get; set; }
+    }
+
+    private sealed class Candidate
+    {
+        public required TrackRecord Track { get; init; }
+        public double Score { get; set; }
+        public string Reason { get; set; } = "radio";
+        public bool InLibrary { get; init; }
+    }
+
+    private sealed record HistoryTrack(TrackRecord Track, sbyte[] Vector, DateTimeOffset? PlayedAt);
+}

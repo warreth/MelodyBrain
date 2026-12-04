@@ -1,4 +1,4 @@
-"""Shared helpers for the MelodyFlow trainer."""
+"""Shared helpers for the MelodyBrain trainer."""
 
 from __future__ import annotations
 

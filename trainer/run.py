@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local MelodyFlow training CLI.
+"""Local MelodyBrain training CLI.
 
 Dev run (a few minutes, small real ListenBrainz sample + synthetic anchors):
 

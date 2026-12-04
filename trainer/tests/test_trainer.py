@@ -230,8 +230,8 @@ def _write_mini_bundle(tmp_path: Path, channel: str = "stable") -> Path:
 
 def test_export_roundtrip_and_query(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path)
-    assert (out / "melodyflow-lite.tar.zst").exists()
-    with (out / "melodyflow-lite.tar.zst").open("rb") as raw:
+    assert (out / "melodybrain-lite.tar.zst").exists()
+    with (out / "melodybrain-lite.tar.zst").open("rb") as raw:
         with zstd.ZstdDecompressor().stream_reader(raw) as reader:
             with tarfile.open(fileobj=reader, mode="r|") as archive:
                 assert archive.getnames() == [
@@ -326,7 +326,7 @@ def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:
 def test_export_channel_changes_manifest_url(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path, channel="beta")
     manifest = json.loads((out / "manifest.json").read_text())
-    assert "/beta/melodyflow-lite.tar.zst" in manifest["models"]["lite"]["url"]
+    assert "/beta/melodybrain-lite.tar.zst" in manifest["models"]["lite"]["url"]
     assert json.loads((out / "bundle" / "bundle_meta.json").read_text())["channel"] == "beta"
 
 
@@ -356,7 +356,7 @@ def test_publish_dry_run_uses_beta_prefix_and_requires_evaluation(tmp_path: Path
     )
     assert result["uploaded"] is False
     assert result["channel"] == "beta"
-    assert result["artifact_path"] == "beta/melodyflow-lite.tar.zst"
+    assert result["artifact_path"] == "beta/melodybrain-lite.tar.zst"
     assert result["manifest_path"] == "beta/manifest.json"
     assert "/beta/" in result["url"]
 

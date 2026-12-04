@@ -12,7 +12,7 @@ from typing import Any
 from . import evaluate, export, fetch, prepare, publish, train
 from .utils import iso_z, model_version, read_json, setup_logging, utc_now, write_json
 
-log = logging.getLogger("melodyflow.pipeline")
+log = logging.getLogger("melodybrain.pipeline")
 
 
 class PipelineFailed(RuntimeError):

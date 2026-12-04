@@ -1,0 +1,587 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace MelodyBrain.Api.Configuration;
+
+public sealed class AppSettings
+{
+    public string MusicServerProvider { get; set; } = "none";
+    public string? MusicServerUrl { get; set; }
+    public string? MusicServerApiKey { get; set; }
+    public string? MusicServerUsername { get; set; }
+    public string? MusicServerPassword { get; set; }
+    public string? MusicServerUserId { get; set; }
+    public string DownloaderProvider { get; set; } = "none";
+    public string? DownloaderUrl { get; set; }
+    public string? DownloaderApiKey { get; set; }
+    public string? DownloaderPublicUrl { get; set; } = "http://localhost:3333";
+    public string DownloadFormat { get; set; } = "default";
+    public string DownloadTarget { get; set; } = "discovery";
+    public string DownloadTargetPlaylist { get; set; } = "downloads";
+    public string ModelTier { get; set; } = "lite";
+    public string UpdateChannel { get; set; } = "stable";
+}
+
+public sealed class SettingsResponse
+{
+    public string MusicServerProvider { get; init; } = "none";
+    public string? MusicServerUrl { get; init; }
+    public bool MusicServerApiKeyConfigured { get; init; }
+    public bool MusicServerPasswordConfigured { get; init; }
+    public string? MusicServerUsername { get; init; }
+    public string? MusicServerUserId { get; init; }
+    public string DownloaderProvider { get; init; } = "none";
+    public string? DownloaderUrl { get; init; }
+    public bool DownloaderApiKeyConfigured { get; init; }
+    public string? DownloaderPublicUrl { get; init; }
+    public string DownloadFormat { get; init; } = "default";
+    public string DownloadTarget { get; init; } = "discovery";
+    public string DownloadTargetPlaylist { get; init; } = "downloads";
+    public string ModelTier { get; init; } = "lite";
+    public string UpdateChannel { get; init; } = "stable";
+
+    public static SettingsResponse From(AppSettings settings) => new()
+    {
+        MusicServerProvider = settings.MusicServerProvider,
+        MusicServerUrl = settings.MusicServerUrl,
+        MusicServerApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerApiKey),
+        MusicServerPasswordConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerPassword),
+        MusicServerUsername = settings.MusicServerUsername,
+        MusicServerUserId = settings.MusicServerUserId,
+        DownloaderProvider = settings.DownloaderProvider,
+        DownloaderUrl = settings.DownloaderUrl,
+        DownloaderApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.DownloaderApiKey),
+        DownloaderPublicUrl = settings.DownloaderPublicUrl,
+        DownloadFormat = settings.DownloadFormat,
+        DownloadTarget = settings.DownloadTarget,
+        DownloadTargetPlaylist = settings.DownloadTargetPlaylist,
+        ModelTier = settings.ModelTier,
+        UpdateChannel = settings.UpdateChannel,
+    };
+}
+
+public sealed record LibraryMatch(
+    string Provider,
+    string ServerTrackId,
+    long? TrackId,
+    string? RecordingMbid,
+    string? Isrc,
+    string Artist,
+    string Title,
+    string? Album,
+    string? Path,
+    DateTimeOffset UpdatedAt);
+
+public sealed record LibraryStatus(
+    string Provider,
+    int Matched,
+    int Total,
+    DateTimeOffset? UpdatedAt);
+
+public sealed class DownloadJobRecord
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public long? TrackId { get; set; }
+    public string? RecordingMbid { get; set; }
+    public string? Isrc { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public int? DurationSeconds { get; set; }
+    public string Format { get; set; } = "default";
+    public string Target { get; set; } = "discovery";
+    public string TargetPlaylist { get; set; } = "downloads";
+    public string Status { get; set; } = "queued";
+    public string? Path { get; set; }
+    public string? Error { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class AppConfigStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly string _connectionString;
+    private readonly object _writeGate = new();
+
+    public AppConfigStore(string path)
+    {
+        var fullPath = System.IO.Path.GetFullPath(path);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(fullPath) ?? ".");
+        _connectionString =
+            $"Data Source={fullPath};Cache=Shared;Pooling=True;Default Timeout=30";
+        Initialize();
+    }
+
+    public string DatabasePath => new SqliteConnectionStringBuilder(_connectionString).DataSource;
+
+    private void Initialize()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS library_tracks (
+                provider TEXT NOT NULL,
+                server_track_id TEXT NOT NULL,
+                track_id INTEGER,
+                recording_mbid TEXT,
+                isrc TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                album TEXT,
+                path TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, server_track_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_library_track_id ON library_tracks(track_id);
+            CREATE TABLE IF NOT EXISTS download_jobs (
+                id TEXT PRIMARY KEY,
+                track_id INTEGER,
+                recording_mbid TEXT,
+                isrc TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                duration_seconds INTEGER,
+                format TEXT NOT NULL,
+                target TEXT NOT NULL,
+                target_playlist TEXT,
+                status TEXT NOT NULL,
+                path TEXT,
+                error TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """;
+        command.ExecuteNonQuery();
+
+        foreach (var column in new[]
+                 {
+                     "duration_seconds INTEGER",
+                     "target_playlist TEXT",
+                 })
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE download_jobs ADD COLUMN {column}";
+            try
+            {
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+                // The column already exists on a current database.
+            }
+        }
+    }
+
+    private SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        // WAL lets readers proceed during writes. The timeout handles the
+        // remaining writer collisions from the queue and library sync.
+        command.CommandText = "PRAGMA busy_timeout = 15000; PRAGMA synchronous = NORMAL;";
+        command.ExecuteNonQuery();
+        return connection;
+    }
+
+    public AppSettings GetSettings()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = 'app'";
+        var json = command.ExecuteScalar() as string;
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+        }
+
+        var defaults = new AppSettings();
+        var downloaderUrl = Environment.GetEnvironmentVariable("DOWNLOADER_URL");
+        if (!string.IsNullOrWhiteSpace(downloaderUrl))
+        {
+            defaults.DownloaderProvider = "melodybridge";
+            defaults.DownloaderUrl = downloaderUrl;
+            defaults.DownloaderApiKey = Environment.GetEnvironmentVariable("MELODYBRIDGE_API_KEY");
+        }
+        defaults.ModelTier = Environment.GetEnvironmentVariable("MODEL_TIER") is "deep" ? "deep" : "lite";
+        defaults.UpdateChannel = Environment.GetEnvironmentVariable("MODEL_CHANNEL") is "beta" ? "beta" : "stable";
+        return defaults;
+    }
+
+    public void SaveSettings(AppSettings settings)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('app', $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings, JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public AutomationConfig GetAutomationConfig()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = 'automation.config'";
+        var json = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new AutomationConfig();
+        }
+        try
+        {
+            return (JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions) ?? new AutomationConfig())
+                .Normalized();
+        }
+        catch (JsonException)
+        {
+            return new AutomationConfig();
+        }
+    }
+
+    public void SaveAutomationConfig(AutomationConfig config)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('automation.config', $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(config.Normalized(), JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public AutomationRunState GetAutomationRun(string task)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = $key";
+        command.Parameters.AddWithValue("$key", $"automation.run.{AutomationTaskNames.Normalize(task)}");
+        var json = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new AutomationRunState();
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<AutomationRunState>(json, JsonOptions)
+                   ?? new AutomationRunState();
+        }
+        catch (JsonException)
+        {
+            return new AutomationRunState();
+        }
+    }
+
+    public void SaveAutomationRun(string task, AutomationRunState state)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ($key, $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$key", $"automation.run.{AutomationTaskNames.Normalize(task)}");
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(state, JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void ReplaceLibrary(string provider, IReadOnlyList<LibraryMatch> matches)
+    {
+        lock (_writeGate)
+        {
+            ReplaceLibraryCore(provider, matches);
+        }
+    }
+
+    private void ReplaceLibraryCore(string provider, IReadOnlyList<LibraryMatch> matches)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using (var delete = connection.CreateCommand())
+        {
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM library_tracks WHERE provider = $provider";
+            delete.Parameters.AddWithValue("$provider", provider);
+            delete.ExecuteNonQuery();
+        }
+
+        using (var insert = connection.CreateCommand())
+        {
+            insert.Transaction = transaction;
+            insert.CommandText = """
+                INSERT INTO library_tracks(
+                    provider, server_track_id, track_id, recording_mbid, isrc,
+                    artist, title, album, path, updated_at)
+                VALUES ($provider, $serverTrackId, $trackId, $recordingMbid, $isrc,
+                    $artist, $title, $album, $path, $updatedAt)
+                """;
+            foreach (var match in matches)
+            {
+                insert.Parameters.Clear();
+                insert.Parameters.AddWithValue("$provider", match.Provider);
+                insert.Parameters.AddWithValue("$serverTrackId", match.ServerTrackId);
+                insert.Parameters.AddWithValue("$trackId", (object?)match.TrackId ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$recordingMbid", (object?)match.RecordingMbid ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$isrc", (object?)match.Isrc ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$artist", match.Artist);
+                insert.Parameters.AddWithValue("$title", match.Title);
+                insert.Parameters.AddWithValue("$album", (object?)match.Album ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$path", (object?)match.Path ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$updatedAt", match.UpdatedAt.ToString("O"));
+                insert.ExecuteNonQuery();
+            }
+        }
+        transaction.Commit();
+    }
+
+    public HashSet<long> GetLibraryTrackIds()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT DISTINCT track_id FROM library_tracks WHERE track_id IS NOT NULL";
+        using var reader = command.ExecuteReader();
+        var ids = new HashSet<long>();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
+    }
+
+    public IReadOnlyDictionary<string, LibraryMatch> GetLibraryMap(string provider)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT provider, server_track_id, track_id, recording_mbid, isrc,
+                   artist, title, album, path, updated_at
+            FROM library_tracks WHERE provider = $provider
+            """;
+        command.Parameters.AddWithValue("$provider", provider);
+        using var reader = command.ExecuteReader();
+        var result = new Dictionary<string, LibraryMatch>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            var match = new LibraryMatch(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.IsDBNull(7) ? null : reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8),
+                DateTimeOffset.TryParse(reader.GetString(9), out var updated) ? updated : DateTimeOffset.MinValue);
+            result[match.ServerTrackId] = match;
+        }
+        return result;
+    }
+
+    public LibraryStatus GetLibraryStatus(string provider)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT count(*), count(track_id), max(updated_at)
+            FROM library_tracks WHERE provider = $provider
+            """;
+        command.Parameters.AddWithValue("$provider", provider);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return new LibraryStatus(provider, 0, 0, null);
+        }
+        return new LibraryStatus(
+            provider,
+            Convert.ToInt32(reader.GetInt64(1)),
+            Convert.ToInt32(reader.GetInt64(0)),
+            reader.IsDBNull(2) || !DateTimeOffset.TryParse(reader.GetString(2), out var updated)
+                ? null
+                : updated);
+    }
+
+    public LibraryMatch? FindLibraryMatch(string provider, long trackId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT provider, server_track_id, track_id, recording_mbid, isrc,
+                   artist, title, album, path, updated_at
+            FROM library_tracks
+            WHERE provider = $provider AND track_id = $trackId
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$provider", provider);
+        command.Parameters.AddWithValue("$trackId", trackId);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+        return new LibraryMatch(
+            reader.GetString(0),
+            reader.GetString(1),
+            reader.IsDBNull(2) ? null : reader.GetInt64(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.GetString(5),
+            reader.GetString(6),
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            DateTimeOffset.TryParse(reader.GetString(9), out var updated) ? updated : DateTimeOffset.MinValue);
+    }
+
+    public void SaveDownloadJob(DownloadJobRecord job)
+    {
+        lock (_writeGate)
+        {
+            SaveDownloadJobCore(job);
+        }
+    }
+
+    private void SaveDownloadJobCore(DownloadJobRecord job)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO download_jobs(
+                id, track_id, recording_mbid, isrc, artist, title, duration_seconds,
+                format, target, target_playlist, status, path, error, attempts,
+                created_at, updated_at)
+            VALUES ($id, $trackId, $recordingMbid, $isrc, $artist, $title, $durationSeconds,
+                $format, $target, $targetPlaylist, $status, $path, $error, $attempts,
+                $createdAt, $updatedAt)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                path = excluded.path,
+                error = excluded.error,
+                attempts = excluded.attempts,
+                updated_at = excluded.updated_at
+            """;
+        command.Parameters.AddWithValue("$id", job.Id);
+        command.Parameters.AddWithValue("$trackId", (object?)job.TrackId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$recordingMbid", (object?)job.RecordingMbid ?? DBNull.Value);
+        command.Parameters.AddWithValue("$isrc", (object?)job.Isrc ?? DBNull.Value);
+        command.Parameters.AddWithValue("$artist", job.Artist);
+        command.Parameters.AddWithValue("$title", job.Title);
+        command.Parameters.AddWithValue("$durationSeconds", (object?)job.DurationSeconds ?? DBNull.Value);
+        command.Parameters.AddWithValue("$format", job.Format);
+        command.Parameters.AddWithValue("$target", job.Target);
+        command.Parameters.AddWithValue("$targetPlaylist", job.TargetPlaylist);
+        command.Parameters.AddWithValue("$status", job.Status);
+        command.Parameters.AddWithValue("$path", (object?)job.Path ?? DBNull.Value);
+        command.Parameters.AddWithValue("$error", (object?)job.Error ?? DBNull.Value);
+        command.Parameters.AddWithValue("$attempts", job.Attempts);
+        command.Parameters.AddWithValue("$createdAt", job.CreatedAt.ToString("O"));
+        command.Parameters.AddWithValue("$updatedAt", job.UpdatedAt.ToString("O"));
+        command.ExecuteNonQuery();
+    }
+
+    public DownloadJobRecord? GetDownloadJob(string id)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM download_jobs WHERE id = $id LIMIT 1";
+        command.Parameters.AddWithValue("$id", id);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadDownloadJob(reader) : null;
+    }
+
+    public IReadOnlyList<DownloadJobRecord> ListDownloadJobs(int limit = 50)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM download_jobs ORDER BY created_at DESC LIMIT $limit";
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 200));
+        using var reader = command.ExecuteReader();
+        var result = new List<DownloadJobRecord>();
+        while (reader.Read())
+        {
+            result.Add(ReadDownloadJob(reader));
+        }
+        return result;
+    }
+
+    public IReadOnlyList<DownloadJobRecord> GetPendingDownloadJobs(int limit = 200)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT * FROM download_jobs
+            WHERE status IN ('queued', 'downloading')
+            ORDER BY created_at ASC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        using var reader = command.ExecuteReader();
+        var result = new List<DownloadJobRecord>();
+        while (reader.Read())
+        {
+            result.Add(ReadDownloadJob(reader));
+        }
+        return result;
+    }
+
+    private static DownloadJobRecord ReadDownloadJob(SqliteDataReader reader)
+    {
+        var job = new DownloadJobRecord
+        {
+            Id = reader.GetString(reader.GetOrdinal("id")),
+            TrackId = reader.IsDBNull(reader.GetOrdinal("track_id"))
+                ? null
+                : reader.GetInt64(reader.GetOrdinal("track_id")),
+            RecordingMbid = reader.IsDBNull(reader.GetOrdinal("recording_mbid"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("recording_mbid")),
+            Isrc = reader.IsDBNull(reader.GetOrdinal("isrc"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("isrc")),
+            Artist = reader.GetString(reader.GetOrdinal("artist")),
+            Title = reader.GetString(reader.GetOrdinal("title")),
+            DurationSeconds = reader.IsDBNull(reader.GetOrdinal("duration_seconds"))
+                ? null
+                : reader.GetInt32(reader.GetOrdinal("duration_seconds")),
+            Format = reader.GetString(reader.GetOrdinal("format")),
+            Target = reader.GetString(reader.GetOrdinal("target")),
+            TargetPlaylist = reader.IsDBNull(reader.GetOrdinal("target_playlist"))
+                ? "downloads"
+                : reader.GetString(reader.GetOrdinal("target_playlist")),
+            Status = reader.GetString(reader.GetOrdinal("status")),
+            Path = reader.IsDBNull(reader.GetOrdinal("path"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("path")),
+            Error = reader.IsDBNull(reader.GetOrdinal("error"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("error")),
+            Attempts = reader.GetInt32(reader.GetOrdinal("attempts")),
+            CreatedAt = DateTimeOffset.TryParse(reader.GetString(reader.GetOrdinal("created_at")), out var created)
+                ? created
+                : DateTimeOffset.MinValue,
+            UpdatedAt = DateTimeOffset.TryParse(reader.GetString(reader.GetOrdinal("updated_at")), out var updated)
+                ? updated
+                : DateTimeOffset.MinValue,
+        };
+        return job;
+    }
+}

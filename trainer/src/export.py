@@ -1,4 +1,4 @@
-"""Export a trained model to the shared MelodyFlow bundle contract.
+"""Export a trained model to the shared MelodyBrain bundle contract.
 
 The bundle contains exactly the files the C# runtime expects:
 
@@ -7,7 +7,7 @@ The bundle contains exactly the files the C# runtime expects:
 * artists.usearch   -- int8 cosine index keyed by artist_id
 * bundle_meta.json  -- format and training metadata
 
-A compressed melodyflow-{tier}.tar.zst and a root manifest.json are written
+A compressed melodybrain-{tier}.tar.zst and a root manifest.json are written
 next to the bundle directory.
 """
 
@@ -39,7 +39,7 @@ from .utils import (
     write_json,
 )
 
-log = logging.getLogger("melodyflow.export")
+log = logging.getLogger("melodybrain.export")
 
 BUNDLE_FILES = ("brain.sqlite", "vectors.usearch", "artists.usearch", "bundle_meta.json")
 USSEARCH_SETTINGS = {
@@ -314,7 +314,7 @@ def export(
     }
     write_json(bundle_dir / "bundle_meta.json", bundle_meta)
 
-    tar_path = out_dir / f"melodyflow-{tier}.tar.zst"
+    tar_path = out_dir / f"melodybrain-{tier}.tar.zst"
     log.info("package: %s", tar_path.name)
     _package(bundle_dir, tar_path)
     tar_size = tar_path.stat().st_size

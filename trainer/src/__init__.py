@@ -1,4 +1,4 @@
-"""MelodyFlow training pipeline."""
+"""MelodyBrain training pipeline."""
 
 __all__ = ["__version__"]
 

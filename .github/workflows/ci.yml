@@ -41,18 +41,18 @@ jobs:
 
       - name: Restore
         working-directory: server
-        run: dotnet restore MelodyFlow.sln
+        run: dotnet restore MelodyBrain.sln
 
       - name: Build
         working-directory: server
-        run: dotnet build MelodyFlow.sln --configuration Release --no-restore
+        run: dotnet build MelodyBrain.sln --configuration Release --no-restore
 
       - name: Cache dev model bundle
         id: dev-cache
         uses: actions/cache@v4
         with:
           path: trainer/build/dev/export
-          key: melodyflow-dev-${{ runner.os }}-${{ hashFiles('trainer/pyproject.toml', 'trainer/uv.lock', 'trainer/src/**', 'trainer/run.py', '.github/workflows/ci.yml') }}
+          key: melodybrain-dev-${{ runner.os }}-${{ hashFiles('trainer/pyproject.toml', 'trainer/uv.lock', 'trainer/src/**', 'trainer/run.py', '.github/workflows/ci.yml') }}
 
       - name: Set up uv
         if: steps.dev-cache.outputs.cache-hit != 'true'
@@ -78,7 +78,7 @@ jobs:
         working-directory: server
         env:
           VSTEST_ARTIFACTS_DIRECTORY: ${{ runner.temp }}
-        run: dotnet test MelodyFlow.sln --configuration Release --no-build
+        run: dotnet test MelodyBrain.sln --configuration Release --no-build
 
   trainer:
     name: Trainer

@@ -42,7 +42,7 @@ class Bundle:
                 return nested
             return path
         if path.is_file() and path.suffix in {".zst", ".zstd"}:
-            self._tmpdir = tempfile.TemporaryDirectory(prefix="melodyflow-bundle-")
+            self._tmpdir = tempfile.TemporaryDirectory(prefix="melodybrain-bundle-")
             with path.open("rb") as raw:
                 with zstd.ZstdDecompressor().stream_reader(raw) as reader:
                     with tarfile.open(fileobj=reader, mode="r|") as archive:

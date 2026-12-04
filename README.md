@@ -1,8 +1,8 @@
-# MelodyFlow
+# MelodyBrain
 
 [![CI](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml/badge.svg)](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml)
 
-MelodyFlow is a self-hosted music discovery engine. It uses a local vector model
+MelodyBrain is a self-hosted music discovery engine. It uses a local vector model
 to find tracks related to the music you already listen to, including tracks that
 are not in your library yet. Inference runs on the CPU and your library data stays
 on your machine.
@@ -19,7 +19,7 @@ on your machine.
 
 ## Music servers
 
-MelodyFlow connects to:
+MelodyBrain connects to:
 
 - Jellyfin
 - Navidrome and other OpenSubsonic compatible servers
@@ -51,8 +51,8 @@ docker compose up -d
 ```
 
 Open <http://localhost:8080>. The API binds to `127.0.0.1` by default. Settings
-and automation state are stored in the `melodyflow_data` volume. Downloaded
-model updates are stored in the `melodyflow_models` volume.
+and automation state are stored in the `melodybrain_data` volume. Downloaded
+model updates are stored in the `melodybrain_models` volume.
 
 MelodyBridge is optional and runs on port `3333`:
 
@@ -60,7 +60,7 @@ MelodyBridge is optional and runs on port `3333`:
 docker compose --profile bridge up -d
 ```
 
-Set `MELODYBRIDGE_API_KEY` in `.env` before starting both services. MelodyFlow
+Set `MELODYBRIDGE_API_KEY` in `.env` before starting both services. MelodyBrain
 uses `http://melodybridge:3333` and the shared key. The bridge profile keeps
 downloads, playlists and state under `./melodybridge-data` by default. Point
 `MELODYBRIDGE_MUSIC_PATH` at the folder that Jellyfin or Navidrome reads, then
@@ -68,7 +68,7 @@ open <http://localhost:3333> to configure sources and accounts.
 
 ## Downloader contract
 
-MelodyFlow can send missing tracks to MelodyBridge or to any webhook that
+MelodyBrain can send missing tracks to MelodyBridge or to any webhook that
 implements the open contract.
 
 Request:
@@ -103,7 +103,7 @@ The response contains a job id:
 ```
 
 A track that is already present returns `200 OK` with `already_exists: true`,
-`status: completed` and the file path. MelodyFlow completes that job without
+`status: completed` and the file path. MelodyBrain completes that job without
 polling. New work returns a job id and is polled with:
 
 ```http
@@ -120,16 +120,16 @@ GET {base}/api/v1/tracks/status/job-123
 Statuses are `queued`, `downloading`, `completed` and `failed`. A completed job
 returns the saved file path.
 
-When MelodyBridge is selected, MelodyFlow uses its v1 API with the `X-Api-Key`
+When MelodyBridge is selected, MelodyBrain uses its v1 API with the `X-Api-Key`
 header, requests into the `Downloads` playlist by default and can import or sync
 the media server connection. Settings also shows the Downloads cleanup policy
 and a direct link to MelodyBridge. MelodyBridge owns Downloads cleanup,
-hardlinks, two-way playlist sync and quality upgrades. MelodyFlow never deletes
+hardlinks, two-way playlist sync and quality upgrades. MelodyBrain never deletes
 audio files or manages library links.
 
 ## Security
 
-MelodyFlow has no user accounts or built-in authentication. Keep the default
+MelodyBrain has no user accounts or built-in authentication. Keep the default
 `127.0.0.1` bind. If you expose the API to a network, put it behind a reverse
 proxy that enforces authentication and TLS.
 
@@ -139,4 +139,4 @@ The model is trained from public ListenBrainz listening data and MusicBrainz
 metadata. The source dumps are published by the MetaBrainz Foundation under
 CC BY-NC-SA 4.0. Review the upstream terms before redistributing derived data.
 
-MelodyFlow is intended for personal, non-commercial use.
+MelodyBrain is intended for personal, non-commercial use.

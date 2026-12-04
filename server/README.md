@@ -1,4 +1,4 @@
-# MelodyFlow API (.NET 8)
+# MelodyBrain API (.NET 8)
 
 Read-only local music discovery engine. It loads the Python trainer bundle
 (`brain.sqlite`, `vectors.usearch`, `artists.usearch`, `bundle_meta.json`) and
@@ -9,7 +9,7 @@ updater.
 
 ```bash
 cd server
-dotnet run --project src/MelodyFlow.Api --urls http://127.0.0.1:5080
+dotnet run --project src/MelodyBrain.Api --urls http://127.0.0.1:5080
 ```
 
 Swagger: <http://127.0.0.1:5080/swagger>
@@ -18,11 +18,11 @@ Default configuration points at `trainer/build/dev/export/bundle` and the
 local dev manifest. Override with:
 
 ```bash
-MELODYFLOW_MODEL_PATH=/absolute/path/to/bundle dotnet run --project src/MelodyFlow.Api
+MELODYBRAIN_MODEL_PATH=/absolute/path/to/bundle dotnet run --project src/MelodyBrain.Api
 ```
 
 Tier and updater settings live under `Model` and `Updater` in
-`src/MelodyFlow.Api/appsettings.json`.
+`src/MelodyBrain.Api/appsettings.json`.
 
 ## Endpoints
 
@@ -55,7 +55,7 @@ curl -X POST http://127.0.0.1:5080/api/recommend/radio \
 ## Verification
 
 ```bash
-dotnet build MelodyFlow.sln
+dotnet build MelodyBrain.sln
 dotnet test
 ```
 
@@ -114,7 +114,7 @@ docker compose up -d
 ```
 
 The default compose file pulls `ghcr.io/warreth/melodybrain:latest`. The app
-listens on `MELODYFLOW_BIND:MELODYFLOW_PORT`, which defaults to
+listens on `MELODYBRAIN_BIND:MELODYBRAIN_PORT`, which defaults to
 `127.0.0.1:8080`. MelodyBridge is optional and uses the `bridge` profile:
 `docker compose --profile bridge up -d`. Set `DOWNLOADER_URL` to
 `http://melodybridge:3333` or configure it in Settings.

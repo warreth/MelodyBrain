@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>MelodyBrain | Local discovery</title>
+  <meta name="description" content="MelodyBrain finds the next track from your library and the music you have not heard yet.">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="#discover" data-view-link="discover" aria-label="MelodyBrain home">
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span>
+          <strong>MelodyBrain</strong>
+          <small>private listening room</small>
+        </span>
+      </a>
+
+      <nav class="side-nav" aria-label="Sections">
+        <a class="nav-link is-active" href="#discover" data-view-link="discover">
+          <span class="nav-glyph" aria-hidden="true">01</span>
+          <span>Discover</span>
+        </a>
+        <a class="nav-link" href="#extender" data-view-link="extender">
+          <span class="nav-glyph" aria-hidden="true">02</span>
+          <span>Playlist extender</span>
+        </a>
+        <a class="nav-link" href="#settings" data-view-link="settings">
+          <span class="nav-glyph" aria-hidden="true">03</span>
+          <span>Settings</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="model-chip" id="sidebar-model" aria-live="polite">Loading model</div>
+        <p>Your library and listening history stay on this machine.</p>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Listening room</p>
+          <h1 id="view-title">A better next track.</h1>
+        </div>
+        <div class="topbar-status" id="connection-status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Local engine</span>
+        </div>
+      </header>
+
+      <main id="main" tabindex="-1">
+        <section class="view is-visible" id="view-discover" data-view="discover" aria-labelledby="view-title">
+          <section class="search-hero" aria-labelledby="search-heading">
+            <div>
+              <p class="section-kicker">Start with a track</p>
+              <h2 id="search-heading">What should come next?</h2>
+              <p class="section-intro">Search the model, pick a seed, and let the room answer.</p>
+            </div>
+            <form id="search-form" class="search-form" role="search">
+              <label class="sr-only" for="search-input">Search for a track</label>
+              <div class="search-row">
+                <span class="search-icon" aria-hidden="true">/</span>
+                <input id="search-input" name="q" type="search" autocomplete="off"
+                       aria-autocomplete="list" aria-controls="search-results"
+                       placeholder="Artist, title, or a half-remembered name" spellcheck="false">
+                <button class="button button--primary" type="submit" id="radio-button" disabled>Start radio</button>
+              </div>
+              <p class="field-hint" id="search-hint">Type to search. Use up and down arrows, then Enter to choose.</p>
+              <div class="search-fallback" id="search-fallback" hidden aria-live="polite"></div>
+              <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+            </form>
+            <div class="search-selection" id="search-selection" hidden></div>
+          </section>
+
+          <div class="dashboard-grid">
+            <section class="feature-card feature-card--week" aria-labelledby="discover-weekly-title">
+              <div class="section-kicker">Weekly discovery</div>
+              <h2 id="discover-weekly-title">Discover Weekly</h2>
+              <p>Unknown tracks outside your library, drawn from the last month of listening.</p>
+              <div class="action-row">
+                <button class="button button--primary" type="button" id="discover-weekly-button">Build my week</button>
+              </div>
+              <div class="result-state" id="discover-weekly-state" aria-live="polite"></div>
+              <div class="track-list" id="discover-weekly-results"></div>
+            </section>
+
+            <section class="feature-card feature-card--radio" aria-labelledby="radio-title">
+              <div class="section-kicker">From one seed</div>
+              <h2 id="radio-title">Song radio</h2>
+              <p id="radio-description">Pick a track above. The model returns close neighbours with a few deliberate detours.</p>
+              <div class="result-state" id="radio-state" aria-live="polite"></div>
+              <div class="track-list" id="radio-results"></div>
+            </section>
+          </div>
+
+          <section class="daily-section" aria-labelledby="daily-title">
+            <div class="section-heading">
+              <div>
+                <div class="section-kicker">Your listening, sorted</div>
+                <h2 id="daily-title">Daily Mixes</h2>
+              </div>
+              <button class="button button--quiet" type="button" id="daily-button">Refresh mixes</button>
+            </div>
+            <div class="result-state" id="daily-state" aria-live="polite"></div>
+            <div class="mix-grid" id="daily-results"></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-extender" data-view="extender" aria-labelledby="extender-title" hidden>
+          <div class="section-heading section-heading--wide">
+            <div>
+              <p class="section-kicker">Make a playlist longer</p>
+              <h2 id="extender-title">Playlist extender</h2>
+              <p>Choose a playlist from your server. Add matched tracks directly and request missing ones through your downloader.</p>
+            </div>
+            <button class="button button--quiet" type="button" id="refresh-playlists-button">Refresh playlists</button>
+          </div>
+
+          <div class="extender-layout">
+            <section class="panel" aria-labelledby="playlist-picker-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Step 1</div>
+                  <h3 id="playlist-picker-title">Choose a playlist</h3>
+                </div>
+                <span class="badge badge--quiet" id="playlist-count-badge">none loaded</span>
+              </div>
+              <label class="field-label" for="playlist-select">Music server playlist</label>
+              <select id="playlist-select" class="input" disabled>
+                <option value="">Connect a server in Settings first</option>
+              </select>
+              <div class="action-row">
+                <button class="button button--primary" type="button" id="load-playlist-button" disabled>Load playlist</button>
+                <button class="button button--quiet" type="button" id="suggest-button" disabled>Find additions</button>
+              </div>
+              <div class="result-state" id="playlist-state" aria-live="polite"></div>
+              <div class="playlist-track-list" id="playlist-tracks"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="suggestions-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Step 2</div>
+                  <h3 id="suggestions-title">Choose the additions</h3>
+                </div>
+                <button class="text-button" type="button" id="select-missing-button">Select all missing</button>
+              </div>
+              <div class="controls-row">
+                <div>
+                  <label class="field-label" for="adventure">Adventure <output id="adventure-value">0.50</output></label>
+                  <div class="range-row">
+                    <span class="range-label">Familiar</span>
+                    <input id="adventure" type="range" min="0" max="1" step="0.05" value="0.5"
+                           aria-describedby="adventure-hint">
+                    <span class="range-label">Deep</span>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="genre-filter">Genre filter</label>
+                  <input id="genre-filter" class="input" type="text" placeholder="techno, house, indie" autocomplete="off">
+                </div>
+              </div>
+              <p class="field-hint" id="adventure-hint">Lower values favour familiar tracks. Higher values go deeper into the long tail.</p>
+              <div class="suggestion-preview" id="suggestion-preview" aria-live="polite">
+                <span><strong id="preview-count">0</strong> suggestions</span>
+                <span><strong id="preview-missing">0</strong> missing</span>
+                <span><strong id="preview-artists">0</strong> artists</span>
+              </div>
+              <div class="result-state" id="suggestions-state" aria-live="polite"></div>
+              <div class="track-list" id="suggestion-list"></div>
+              <div class="action-row action-row--end">
+                <button class="button button--primary" type="button" id="add-download-button" disabled>
+                  Add selected and request missing
+                </button>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" id="view-settings" data-view="settings" aria-labelledby="settings-title" hidden>
+          <div class="section-heading section-heading--wide">
+            <div>
+              <p class="section-kicker">Make it yours</p>
+              <h2 id="settings-title">Settings and model manager</h2>
+              <p>Connection details and library matching stay in a local SQLite file.</p>
+            </div>
+          </div>
+
+          <form id="settings-form" class="settings-grid">
+            <section class="panel" aria-labelledby="music-server-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Library source</div>
+                  <h3 id="music-server-title">Music server</h3>
+                </div>
+                <span class="badge badge--quiet" id="music-provider-badge">not configured</span>
+              </div>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">Provider</span>
+                  <select class="input" id="music-provider" name="musicServerProvider">
+                    <option value="none">None</option>
+                    <option value="jellyfin">Jellyfin</option>
+                    <option value="navidrome">Navidrome / OpenSubsonic</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Server URL</span>
+                  <input class="input" id="music-url" name="musicServerUrl" type="url" placeholder="http://jellyfin:8096">
+                </label>
+                <label class="field">
+                  <span class="field-label">Username</span>
+                  <input class="input" id="music-username" name="musicServerUsername" autocomplete="username">
+                </label>
+                <label class="field">
+                  <span class="field-label">Password</span>
+                  <input class="input" id="music-password" name="musicServerPassword" type="password" autocomplete="current-password">
+                </label>
+                <label class="field field--full">
+                  <span class="field-label">Jellyfin API key</span>
+                  <input class="input" id="music-api-key" name="musicServerApiKey" type="password" autocomplete="off">
+                </label>
+                <label class="field field--full">
+                  <span class="field-label">Jellyfin user id (optional)</span>
+                  <input class="input" id="music-user-id" name="musicServerUserId" placeholder="Used for playlists">
+                </label>
+              </div>
+              <div class="action-row">
+                <button class="button button--quiet" type="button" id="test-music-button">Test connection</button>
+                <button class="button button--quiet" type="button" id="sync-library-button">Sync library</button>
+                <button class="button button--quiet" type="button" id="scan-button">Trigger scan</button>
+              </div>
+              <div class="result-state" id="music-status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="downloader-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Missing tracks</div>
+                  <h3 id="downloader-title">Downloader</h3>
+                </div>
+                <span class="badge badge--quiet" id="downloader-provider-badge">not configured</span>
+              </div>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">Provider</span>
+                  <select class="input" id="downloader-provider" name="downloaderProvider">
+                    <option value="none">None</option>
+                    <option value="melodybridge">MelodyBridge</option>
+                    <option value="webhook">Custom webhook</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Endpoint URL</span>
+                  <input class="input" id="downloader-url" name="downloaderUrl" type="url" placeholder="http://melodybridge:3333">
+                </label>
+                <label class="field field--full">
+                  <span class="field-label">API key</span>
+                  <input class="input" id="downloader-api-key" name="downloaderApiKey" type="password" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span class="field-label">Format</span>
+                  <select class="input" id="download-format" name="downloadFormat">
+                    <option value="default">Default (playlist quality)</option>
+                    <option value="opus">Opus</option>
+                    <option value="flac">FLAC</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Generic target</span>
+                  <select class="input" id="download-target" name="downloadTarget">
+                    <option value="discovery">Discovery</option>
+                    <option value="library">Library</option>
+                  </select>
+                </label>
+              </div>
+              <div class="action-row">
+                <button class="button button--quiet" type="button" id="test-downloader-button">Test connection</button>
+              </div>
+              <div class="result-state" id="downloader-status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel panel--melodybridge" id="melodybridge-panel" aria-labelledby="melodybridge-title" hidden>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">MelodyBridge v1</div>
+                  <h3 id="melodybridge-title">MelodyBridge integration</h3>
+                </div>
+                <a class="button button--quiet" id="melodybridge-open" href="#" target="_blank" rel="noopener noreferrer">Open MelodyBridge</a>
+              </div>
+              <p class="field-hint">Use MelodyBridge for the shared media connection, Downloads cleanup and the managed Jellyfin library.</p>
+
+              <div class="melodybridge-grid">
+                <section class="melodybridge-block" aria-labelledby="melodybridge-connection-title">
+                  <h4 id="melodybridge-connection-title">Shared media connection</h4>
+                  <p>Import the default Jellyfin or Navidrome connection from MelodyBridge, or send this MelodyBrain connection to MelodyBridge.</p>
+                  <div class="action-row">
+                    <button class="button button--quiet" type="button" id="melodybridge-import-button">Import from MelodyBridge</button>
+                    <button class="button button--quiet" type="button" id="melodybridge-sync-button">Sync to MelodyBridge</button>
+                  </div>
+                  <div class="result-state" id="melodybridge-connection-status" aria-live="polite"></div>
+                </section>
+
+                <section class="melodybridge-block" aria-labelledby="melodybridge-downloads-title">
+                  <h4 id="melodybridge-downloads-title">Downloads cleanup</h4>
+                  <p>Recommended tracks land in Downloads. They are removed after the retention period or size cap. Liked tracks and playlist additions stay permanently and are upgraded once.</p>
+                  <div class="form-grid melodybridge-settings">
+                    <label class="field">
+                      <span class="field-label">Retention days</span>
+                      <input class="input" id="melodybridge-retention-days" type="number" min="0" max="3650" step="1" value="30">
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Max GB</span>
+                      <input class="input" id="melodybridge-max-gb" type="number" min="0" max="100000" step="0.1" value="25">
+                    </label>
+                  </div>
+                  <div class="action-row">
+                    <button class="button button--quiet" type="button" id="melodybridge-save-downloads-button">Save cleanup</button>
+                    <div class="result-state" id="melodybridge-downloads-status" aria-live="polite"></div>
+                  </div>
+                </section>
+              </div>
+
+              <div class="melodybridge-target">
+                <label class="field">
+                  <span class="field-label">Target playlist</span>
+                  <select class="input" id="download-target-playlist">
+                    <option value="downloads">Downloads</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">MelodyBridge web URL</span>
+                  <input class="input" id="downloader-public-url" type="url" placeholder="http://localhost:3333">
+                </label>
+                <p class="field-hint">Missing tracks are requested into this playlist. The web URL is used by the Open MelodyBridge button.</p>
+              </div>
+            </section>
+
+            <section class="panel panel--model" aria-labelledby="model-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Brain manager</div>
+                  <h3 id="model-title">Active model</h3>
+                </div>
+                <span class="badge badge--library" id="model-state-badge">ready</span>
+              </div>
+              <div class="model-summary">
+                <div>
+                  <span class="model-version" id="model-version">Loading</span>
+                  <span class="model-tier-label" id="model-tier-label">lite</span>
+                </div>
+                <dl class="model-facts" id="model-facts"></dl>
+              </div>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">Model tier</span>
+                  <select class="input" id="model-tier" name="modelTier">
+                    <option value="lite">Lite (1M tracks)</option>
+                    <option value="deep">Deep (5M tracks)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Update channel</span>
+                  <select class="input" id="update-channel" name="updateChannel">
+                    <option value="stable">Stable</option>
+                    <option value="beta">Beta</option>
+                  </select>
+                </label>
+              </div>
+              <div class="action-row">
+                <button class="button button--quiet" type="button" id="check-update-button">Check for update</button>
+                <button class="button button--primary" type="button" id="apply-update-button" disabled>Install update</button>
+              </div>
+              <div class="result-state" id="update-status" aria-live="polite"></div>
+              <div class="progress-track" id="update-progress" hidden>
+                <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+                <span class="progress-label">Idle</span>
+              </div>
+            </section>
+
+            <div class="settings-actions">
+              <button class="button button--primary" type="submit">Save settings</button>
+              <div class="result-state" id="save-status" aria-live="polite"></div>
+            </div>
+          </form>
+
+          <section class="panel panel--automation" aria-labelledby="automation-title">
+            <form id="automation-form">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Scheduled playlists</div>
+                  <h3 id="automation-title">Automation &amp; Schedules</h3>
+                </div>
+                <span class="badge badge--quiet" id="automation-timezone">server time</span>
+              </div>
+              <p class="field-hint">Runs use the server timezone and the values above. Existing MelodyBrain playlists are updated in place.</p>
+
+              <div class="automation-list">
+                <div class="automation-row">
+                  <div class="automation-task">
+                    <label class="switch-row">
+                      <input type="checkbox" id="discover-enabled">
+                      <span>Discover Weekly</span>
+                    </label>
+                    <p>Weekly playlist of tracks outside your library. Enable missing-track downloads to fill it.</p>
+                  </div>
+                  <div class="automation-schedule">
+                    <label class="field">
+                      <span class="field-label">Day</span>
+                      <select class="input" id="discover-day">
+                        <option value="Monday">Monday</option>
+                        <option value="Tuesday">Tuesday</option>
+                        <option value="Wednesday">Wednesday</option>
+                        <option value="Thursday">Thursday</option>
+                        <option value="Friday">Friday</option>
+                        <option value="Saturday">Saturday</option>
+                        <option value="Sunday">Sunday</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Time</span>
+                      <input class="input" id="discover-time" type="time" value="06:00">
+                    </label>
+                  </div>
+                  <div class="automation-run">
+                    <span class="automation-last" id="discover-last" data-tone="neutral">Never run</span>
+                    <button class="button button--quiet button--small" type="button" data-automation-run="discover-weekly">Run now</button>
+                  </div>
+                </div>
+
+                <div class="automation-row">
+                  <div class="automation-task">
+                    <label class="switch-row">
+                      <input type="checkbox" id="daily-enabled">
+                      <span>Daily Mixes</span>
+                    </label>
+                    <p>Daily taste clusters with known and new tracks.</p>
+                  </div>
+                  <div class="automation-schedule">
+                    <label class="field">
+                      <span class="field-label">Time</span>
+                      <input class="input" id="daily-time" type="time" value="05:00">
+                    </label>
+                  </div>
+                  <div class="automation-run">
+                    <span class="automation-last" id="daily-last" data-tone="neutral">Never run</span>
+                    <button class="button button--quiet button--small" type="button" data-automation-run="daily-mixes">Run now</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="automation-downloads">
+                <label class="switch-row">
+                  <input type="checkbox" id="auto-download">
+                  <span>Queue missing tracks</span>
+                </label>
+                <label class="field automation-limit">
+                  <span class="field-label">Max downloads per run</span>
+                  <input class="input" id="max-downloads" type="number" min="1" max="100" step="1" value="15">
+                </label>
+                <p class="field-hint">The scheduler never queues more than this number in one run. Requires a configured downloader.</p>
+              </div>
+
+              <div class="action-row">
+                <button class="button button--primary" type="submit">Save automation</button>
+                <div class="result-state" id="automation-status" aria-live="polite"></div>
+              </div>
+            </form>
+          </section>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <section class="download-bar" id="download-bar" hidden aria-live="polite" aria-label="Download queue">
+    <div class="download-bar-main">
+      <span class="download-bar-title">Download queue</span>
+      <span id="download-summary">No active downloads</span>
+      <div class="download-bar-progress"><span id="download-progress"></span></div>
+    </div>
+    <button class="text-button" type="button" id="dismiss-download-bar">Hide</button>
+  </section>
+
+  <nav class="mobile-nav" aria-label="Mobile navigation">
+    <a class="mobile-link is-active" href="#discover" data-view-link="discover"><span aria-hidden="true">01</span>Discover</a>
+    <a class="mobile-link" href="#extender" data-view-link="extender"><span aria-hidden="true">02</span>Extender</a>
+    <a class="mobile-link" href="#settings" data-view-link="settings"><span aria-hidden="true">03</span>Settings</a>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -14,6 +14,30 @@ public static class TextNormalizer
         @"\b(feat|featuring|ft)\b\.?\s+.*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex ArtistParenFeaturingRegex = new(
+        @"[\(\[\{][^\)\]\}]*\b(feat|ft|featuring|with|remix|prod)\b[^\)\]\}]*[\)\]\}]",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ArtistFeaturingRegex = new(
+        @"\b(feat|featuring|ft|with)\b\.?\s+.*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> MultiArtistNames = new(StringComparer.Ordinal)
+    {
+        "above and beyond",
+        "crosby stills and nash",
+        "earth wind and fire",
+        "echo and the bunnymen",
+        "florence and the machine",
+        "hall and oates",
+        "mumford and sons",
+        "simon and garfunkel",
+        "sly and the family stone",
+        "tears for fears",
+        "the mamas and the papas",
+        "tyler the creator",
+    };
+
     private static readonly Regex RemasterRegex = new(
         @"\s*[-\u2013\u2014]\s*(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -75,6 +99,63 @@ public static class TextNormalizer
     public static string NormKey(string? artist, string? title) =>
         $"{Normalize(artist)} {Normalize(title)}".Trim();
 
+    public static string PrimaryArtistKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var text = ArtistParenFeaturingRegex.Replace(value, " ");
+        text = ArtistFeaturingRegex.Replace(text, " ");
+        var normalized = Normalize(text);
+        if (MultiArtistNames.Contains(normalized))
+        {
+            return normalized;
+        }
+        if (text.Contains(',') && (text.Contains('&') || text.Count(character => character == ',') >= 2))
+        {
+            text = text.Split(',')[0];
+        }
+        return Normalize(text);
+    }
+
+    public static int EditDistance(string? left, string? right, int maxDistance)
+    {
+        var a = left ?? string.Empty;
+        var b = right ?? string.Empty;
+        if (Math.Abs(a.Length - b.Length) > maxDistance)
+        {
+            return maxDistance + 1;
+        }
+
+        var previous = new int[b.Length + 1];
+        var current = new int[b.Length + 1];
+        for (var index = 0; index <= b.Length; index++)
+        {
+            previous[index] = index;
+        }
+        for (var row = 1; row <= a.Length; row++)
+        {
+            current[0] = row;
+            var rowMinimum = current[0];
+            for (var column = 1; column <= b.Length; column++)
+            {
+                var cost = a[row - 1] == b[column - 1] ? 0 : 1;
+                current[column] = Math.Min(
+                    Math.Min(previous[column] + 1, current[column - 1] + 1),
+                    previous[column - 1] + cost);
+                rowMinimum = Math.Min(rowMinimum, current[column]);
+            }
+            if (rowMinimum > maxDistance)
+            {
+                return maxDistance + 1;
+            }
+            (previous, current) = (current, previous);
+        }
+        return previous[b.Length];
+    }
+
     public static string? BuildFtsMatch(string? value)
     {
         var normalized = Normalize(value);
@@ -89,6 +170,35 @@ public static class TextNormalizer
             .Where(token => token.Length > 2);
         var match = string.Join(' ', tokens);
         return match.Length == 0 ? null : match;
+    }
+
+    public static string? BuildFtsPrefixMatch(string? value, int minLastTokenLength = 3)
+    {
+        var normalized = Normalize(value);
+        if (normalized.Length == 0)
+        {
+            return null;
+        }
+
+        var tokens = normalized
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(token => FtsTokenRegex.Replace(token, " ").Trim())
+            .Where(token => token.Length > 2)
+            .ToList();
+        if (tokens.Count == 0)
+        {
+            return null;
+        }
+
+        var last = tokens[^1];
+        if (last.Length < minLastTokenLength)
+        {
+            return null;
+        }
+        var head = tokens
+            .Take(tokens.Count - 1)
+            .Select(token => "\"" + token + "\"");
+        return string.Join(' ', head.Append(last + "*"));
     }
 
     public static bool MatchesGenre(string? tags, string? genreFilter)

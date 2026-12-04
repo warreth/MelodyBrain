@@ -43,7 +43,8 @@ public sealed class RecommendationService
             snapshot,
             seeds.Select(seed => seed.Vector).ToArray(),
             options,
-            useMaximumScore: false);
+            useMaximumScore: false,
+            minPerVector: seeds.Any(seed => seed.Track is null) ? 100 : 0);
         var items = SelectDiverse(candidates, options.Limit);
         if (items.Count < options.Limit)
         {
@@ -70,11 +71,16 @@ public sealed class RecommendationService
         clusterCount = Math.Min(clusterCount, seeds.Count);
         var kmeans = KMeans.Fit(seeds.Select(seed => seed.Vector).ToArray(), clusterCount);
         var candidates = new List<Candidate>();
+        var minPerVector = seeds.Any(seed => seed.Track is null) ? 100 : 0;
         for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
         {
             var clusterSeeds = new[] { kmeans.Centroids[cluster] };
             var clusterCandidates = GatherCandidates(
-                snapshot, clusterSeeds, options, useMaximumScore: true);
+                snapshot,
+                clusterSeeds,
+                options,
+                useMaximumScore: true,
+                minPerVector: minPerVector);
             foreach (var candidate in clusterCandidates)
             {
                 candidate.Reason = $"cluster {cluster + 1}";
@@ -329,9 +335,10 @@ public sealed class RecommendationService
         IReadOnlyList<sbyte[]> vectors,
         RequestOptions options,
         bool useMaximumScore,
-        IReadOnlySet<long>? extraExcluded = null)
+        IReadOnlySet<long>? extraExcluded = null,
+        int minPerVector = 0)
     {
-        var perVector = Math.Clamp(options.Limit * 5, 50, 500);
+        var perVector = Math.Clamp(Math.Max(options.Limit * 5, minPerVector), 50, 500);
         var accumulator = new Dictionary<long, Accumulator>();
         foreach (var vector in vectors)
         {
@@ -416,9 +423,9 @@ public sealed class RecommendationService
             return selected;
         }
 
-        var perArtist = new Dictionary<long, int>();
+        var perArtist = new Dictionary<string, int>(StringComparer.Ordinal);
         var selectedIds = new HashSet<long>();
-        long previousArtist = -1;
+        string previousArtist = string.Empty;
         var remaining = candidates
             .OrderByDescending(candidate => candidate.Score)
             .ThenByDescending(candidate => candidate.Track.Popularity)
@@ -433,18 +440,18 @@ public sealed class RecommendationService
             for (var index = 0; index < remaining.Count && selected.Count < limit;)
             {
                 var candidate = remaining[index];
+                var artistKey = DiversityKey(candidate.Track);
                 if (selectedIds.Contains(candidate.Track.TrackId)
-                    || perArtist.GetValueOrDefault(candidate.Track.ArtistId) >= 2
-                    || candidate.Track.ArtistId == previousArtist)
+                    || perArtist.GetValueOrDefault(artistKey) >= 2
+                    || artistKey == previousArtist)
                 {
                     index++;
                     continue;
                 }
                 selected.Add(ToItem(candidate));
                 selectedIds.Add(candidate.Track.TrackId);
-                perArtist[candidate.Track.ArtistId] =
-                    perArtist.GetValueOrDefault(candidate.Track.ArtistId) + 1;
-                previousArtist = candidate.Track.ArtistId;
+                perArtist[artistKey] = perArtist.GetValueOrDefault(artistKey) + 1;
+                previousArtist = artistKey;
                 remaining.RemoveAt(index);
                 added = true;
             }
@@ -462,26 +469,36 @@ public sealed class RecommendationService
         int limit)
     {
         var result = new List<RecommendationItem>();
-        var perArtist = new Dictionary<long, int>();
+        var perArtist = new Dictionary<string, int>(StringComparer.Ordinal);
         var seen = new HashSet<long>();
-        long previousArtist = -1;
+        string previousArtist = string.Empty;
         foreach (var item in known.Concat(newItems))
         {
             if (result.Count >= limit)
             {
                 break;
             }
+            var artistKey = DiversityKey(item.ArtistName, item.ArtistId);
             if (!seen.Add(item.TrackId)
-                || perArtist.GetValueOrDefault(item.ArtistId) >= 2
-                || item.ArtistId == previousArtist)
+                || perArtist.GetValueOrDefault(artistKey) >= 2
+                || artistKey == previousArtist)
             {
                 continue;
             }
             result.Add(item);
-            perArtist[item.ArtistId] = perArtist.GetValueOrDefault(item.ArtistId) + 1;
-            previousArtist = item.ArtistId;
+            perArtist[artistKey] = perArtist.GetValueOrDefault(artistKey) + 1;
+            previousArtist = artistKey;
         }
         return result;
+    }
+
+    private static string DiversityKey(TrackRecord track) =>
+        DiversityKey(track.ArtistName, track.ArtistId);
+
+    private static string DiversityKey(string artistName, long artistId)
+    {
+        var key = TextNormalizer.PrimaryArtistKey(artistName);
+        return key.Length > 0 ? key : $"id:{artistId}";
     }
 
     private static RecommendationItem ToItem(Candidate candidate) => new()

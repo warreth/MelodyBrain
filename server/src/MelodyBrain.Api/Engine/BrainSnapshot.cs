@@ -251,6 +251,32 @@ public sealed class BrainSnapshot : IDisposable
         return reader.Read() ? ReadArtist(reader) : null;
     }
 
+    public IReadOnlyList<TrackRecord> FindTracksByArtist(string artistName, int limit = 400)
+    {
+        var normalized = TextNormalizer.Normalize(artistName);
+        if (normalized.Length == 0 || limit <= 0)
+        {
+            return Array.Empty<TrackRecord>();
+        }
+
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = TrackSelect + """
+             WHERE a.norm_name = $norm
+             ORDER BY t.popularity DESC
+             LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$norm", normalized);
+        command.Parameters.AddWithValue("$limit", limit);
+        using var reader = command.ExecuteReader();
+        var rows = new List<TrackRecord>();
+        while (reader.Read())
+        {
+            rows.Add(ReadTrack(reader));
+        }
+        return rows;
+    }
+
     public IReadOnlyDictionary<long, TrackRecord> GetTracksByIds(IEnumerable<long> trackIds)
     {
         var ids = trackIds.Distinct().ToArray();

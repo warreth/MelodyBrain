@@ -83,6 +83,23 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Resolver_HandlesOneCharacterTitleTypo()
+    {
+        var response = await _client.GetAsync(
+            "/api/tracks/resolve?artist=Daft%20Punk&title=One%20More%20Tim");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("found").GetBoolean());
+        Assert.Contains(
+            root.GetProperty("method").GetString(),
+            new[] { "fts_prefix", "fuzzy" });
+        Assert.Equal("One More Time", root.GetProperty("track").GetProperty("title").GetString());
+        Assert.Equal("Daft Punk", root.GetProperty("track").GetProperty("artistName").GetString());
+    }
+
+    [Fact]
     public async Task Radio_RespectsArtistDiversityAndGenre()
     {
         var response = await _client.PostAsJsonAsync("/api/recommend/radio", new RadioRequest

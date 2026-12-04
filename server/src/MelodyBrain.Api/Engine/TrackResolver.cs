@@ -43,17 +43,31 @@ public sealed class TrackResolver
                 method = "norm_key";
             }
         }
+        var matchText = string.Join(
+            ' ',
+            new[] { artist, title, query }.Where(value => !string.IsNullOrWhiteSpace(value)));
         if (track is null)
         {
-            var matchText = string.Join(
-                ' ',
-                new[] { artist, title, query }.Where(value => !string.IsNullOrWhiteSpace(value)));
             var match = TextNormalizer.BuildFtsMatch(matchText);
             if (match is not null)
             {
                 track = snapshot.SearchTracksFts(match, 1).FirstOrDefault();
                 method = "fts";
             }
+        }
+        if (track is null)
+        {
+            var prefix = TextNormalizer.BuildFtsPrefixMatch(matchText);
+            if (prefix is not null)
+            {
+                track = snapshot.SearchTracksFts(prefix, 3).FirstOrDefault();
+                method = "fts_prefix";
+            }
+        }
+        if (track is null && !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
+        {
+            track = FindFuzzyTrack(snapshot, artist, title);
+            method = "fuzzy";
         }
 
         if (track is not null)
@@ -88,5 +102,35 @@ public sealed class TrackResolver
         return fallbackVector is null
             ? null
             : new ResolvedSeed(null, fallbackArtist, fallbackVector, "artist_fallback");
+    }
+
+    private static TrackRecord? FindFuzzyTrack(BrainSnapshot snapshot, string artist, string title)
+    {
+        var normalizedTitle = TextNormalizer.Normalize(title);
+        if (normalizedTitle.Length < 4)
+        {
+            return null;
+        }
+
+        TrackRecord? best = null;
+        var bestDistance = 3;
+        foreach (var candidate in snapshot.FindTracksByArtist(artist, 400))
+        {
+            var distance = TextNormalizer.EditDistance(
+                normalizedTitle,
+                TextNormalizer.Normalize(candidate.Title),
+                2);
+            if (distance > 2)
+            {
+                continue;
+            }
+            if (distance < bestDistance
+                || (distance == bestDistance && (best is null || candidate.Popularity > best.Popularity)))
+            {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        return best;
     }
 }

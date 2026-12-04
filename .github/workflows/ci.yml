@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  server:
+    name: Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('server/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore
+        working-directory: server
+        run: dotnet restore MelodyFlow.sln
+
+      - name: Build
+        working-directory: server
+        run: dotnet build MelodyFlow.sln --configuration Release --no-restore
+
+      - name: Cache dev model bundle
+        id: dev-cache
+        uses: actions/cache@v4
+        with:
+          path: trainer/build/dev/export
+          key: melodyflow-dev-${{ runner.os }}-${{ hashFiles('trainer/pyproject.toml', 'trainer/uv.lock', 'trainer/src/**', 'trainer/run.py', '.github/workflows/ci.yml') }}
+
+      - name: Set up uv
+        if: steps.dev-cache.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install trainer dependencies
+        if: steps.dev-cache.outputs.cache-hit != 'true'
+        working-directory: trainer
+        run: uv sync --frozen
+
+      - name: Generate dev model bundle
+        if: steps.dev-cache.outputs.cache-hit != 'true'
+        working-directory: trainer
+        run: uv run python run.py --dev
+
+      - name: Verify dev model bundle
+        run: test -f trainer/build/dev/export/bundle/brain.sqlite
+
+      - name: Test
+        working-directory: server
+        env:
+          VSTEST_ARTIFACTS_DIRECTORY: ${{ runner.temp }}
+        run: dotnet test MelodyFlow.sln --configuration Release --no-build
+
+  trainer:
+    name: Trainer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        working-directory: trainer
+        run: uv sync --frozen
+
+      - name: Lint
+        working-directory: trainer
+        run: uv run ruff check src test_query.py run.py modal_app.py tests
+
+      - name: Test
+        working-directory: trainer
+        run: uv run pytest

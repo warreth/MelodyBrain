@@ -33,7 +33,8 @@ HF_SECRET = modal.Secret.from_name("hf-secret")
 CACHE = modal.Volume.from_name("melodybrain-cache", create_if_missing=True)
 DEFAULT_REPO_ID = "wa-th/melodybrain-models"
 DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
-EPHEMERAL_DISK_MIB = 524_288  # 512 GiB, used by Deep prepare for DuckDB spill
+EPHEMERAL_DISK_MIB = 524_288  # 512 GiB, used by train/export for local spill
+PREPARE_DISK_MIB = 1_048_576  # 1 TiB: the full dump is 263 GB of parquet
 
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
@@ -185,8 +186,10 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
 @app.function(
     image=_BASE_IMAGE,
     cpu=16,
-    memory=65_536,
-    ephemeral_disk=EPHEMERAL_DISK_MIB,
+    # The current full ListenBrainz dump has 2.68B listens. 64 GB was not
+    # enough headroom for the external group-by and session windows.
+    memory=131_072,
+    ephemeral_disk=PREPARE_DISK_MIB,
     timeout=8 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
 )
@@ -245,7 +248,7 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
             dev=False,
             target_tracks=5_000_000,
             min_listeners=2,
-            memory_limit="32GB",
+            memory_limit="96GB",
             threads=16,
             candidate_limit=6_500_000,
             local_db=True,
@@ -262,7 +265,7 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
             deep_dir,
             lite_dir,
             target_tracks=1_000_000,
-            memory_limit="16GB",
+            memory_limit="32GB",
             threads=16,
             local_db=True,
         )

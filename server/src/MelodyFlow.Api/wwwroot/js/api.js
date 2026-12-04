@@ -45,6 +45,15 @@ export const api = {
       body: JSON.stringify(settings),
     }),
   model: () => request("/api/model"),
+  automation: () => request("/api/automation"),
+  saveAutomation: (config) =>
+    request("/api/automation", {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(config),
+    }),
+  runAutomation: (task) =>
+    request(`/api/automation/${encodeURIComponent(task)}/run`, { method: "POST" }),
   resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
   search: (query) =>
     request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),

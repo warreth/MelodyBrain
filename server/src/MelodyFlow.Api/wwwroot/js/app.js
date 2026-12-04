@@ -15,6 +15,7 @@ const state = {
   view: "discover",
   settings: null,
   model: null,
+  automation: null,
   selectedSeed: null,
   searchResults: [],
   searchIndex: -1,
@@ -383,6 +384,129 @@ function updateSecretPlaceholders() {
   $("#downloader-api-key").placeholder = sameDownloader && settings.downloaderApiKeyConfigured
     ? "Saved. Leave blank to keep."
     : "";
+}
+
+async function loadAutomation() {
+  try {
+    state.automation = await api.automation();
+    fillAutomationForm(state.automation);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function fillAutomationForm(automation) {
+  const config = automation?.config || {};
+  $("#discover-enabled").checked = Boolean(config.discoverWeeklyEnabled);
+  $("#discover-day").value = config.discoverWeeklyDay || "Monday";
+  $("#discover-time").value = config.discoverWeeklyTime || "06:00";
+  $("#daily-enabled").checked = Boolean(config.dailyMixesEnabled);
+  $("#daily-time").value = config.dailyMixesTime || "05:00";
+  $("#auto-download").checked = Boolean(config.autoDownloadMissing);
+  $("#max-downloads").value = config.maxDownloadsPerRun || 15;
+  $("#automation-timezone").textContent = "server time";
+  $("#automation-timezone").title = automation?.timeZone || "";
+  renderAutomationRun("discover", automation?.discoverWeekly);
+  renderAutomationRun("daily", automation?.dailyMixes);
+}
+
+function formatAutomationTime(value) {
+  if (!value) return "unknown time";
+  const timeZone = state.automation?.timeZone;
+  try {
+    return new Date(value).toLocaleString(undefined, timeZone ? { timeZone } : undefined);
+  } catch {
+    return new Date(value).toLocaleString();
+  }
+}
+
+function renderAutomationRun(prefix, run) {
+  const element = $(`#${prefix}-last`);
+  if (!element) return;
+  if (!run || run.status === "never") {
+    element.textContent = "Never run";
+    element.dataset.tone = "neutral";
+    return;
+  }
+
+  const when = formatAutomationTime(run.finishedAt || run.startedAt);
+  if (run.status === "running") {
+    element.textContent = `Running since ${when}`;
+    element.dataset.tone = "loading";
+    return;
+  }
+
+  const parts = [
+    `${run.status === "ok" ? "Last run" : "Last run failed"} ${when}`,
+  ];
+  if (Number(run.trackCount) > 0) {
+    parts.push(`${formatNumber(run.trackCount)} tracks`);
+  }
+  if (Number(run.downloadsQueued) > 0) {
+    parts.push(`${formatNumber(run.downloadsQueued)} downloads queued`);
+  }
+  element.textContent = parts.join(", ");
+  element.dataset.tone = run.status === "ok" ? "success" : "error";
+  if (run.status !== "ok" && run.error) {
+    element.textContent += `. ${run.error}`;
+  }
+}
+
+function collectAutomationConfig() {
+  return {
+    discoverWeeklyEnabled: $("#discover-enabled").checked,
+    discoverWeeklyDay: $("#discover-day").value,
+    discoverWeeklyTime: $("#discover-time").value || "06:00",
+    dailyMixesEnabled: $("#daily-enabled").checked,
+    dailyMixesTime: $("#daily-time").value || "05:00",
+    autoDownloadMissing: $("#auto-download").checked,
+    maxDownloadsPerRun: Number($("#max-downloads").value) || 15,
+  };
+}
+
+async function saveAutomation(event) {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button) setBusy(button, true, "Saving");
+  setStatus($("#automation-status"), "Saving automation settings.", "loading");
+  try {
+    state.automation = await api.saveAutomation(collectAutomationConfig());
+    fillAutomationForm(state.automation);
+    setStatus($("#automation-status"), "Automation saved.", "success");
+  } catch (error) {
+    setStatus($("#automation-status"), error.message, "error");
+  } finally {
+    if (button) setBusy(button, false);
+  }
+}
+
+async function runAutomation(task, button) {
+  const runButtons = $$("[data-automation-run]");
+  runButtons.forEach((runButton) => {
+    runButton.disabled = true;
+  });
+  setBusy(button, true, "Running");
+  setStatus($("#automation-status"), "Running automation. This can take a few seconds.", "loading");
+  try {
+    state.automation = await api.saveAutomation(collectAutomationConfig());
+    const result = await api.runAutomation(task);
+    await loadAutomation();
+    setStatus(
+      $("#automation-status"),
+      result.status === "ok"
+        ? "Automation completed."
+        : `Automation failed: ${result.error || "unknown error"}`,
+      result.status === "ok" ? "success" : "error"
+    );
+  } catch (error) {
+    await loadAutomation();
+    setStatus($("#automation-status"), error.message, "error");
+  } finally {
+    runButtons.forEach((runButton) => {
+      runButton.disabled = false;
+    });
+    setBusy(button, false);
+  }
 }
 
 function collectSettings() {
@@ -1007,6 +1131,10 @@ function bindEvents() {
   });
   $("#genre-filter").addEventListener("input", scheduleSuggestionPreview);
   $("#settings-form").addEventListener("submit", saveSettings);
+  $("#automation-form").addEventListener("submit", saveAutomation);
+  $$("[data-automation-run]").forEach((button) => {
+    button.addEventListener("click", () => runAutomation(button.dataset.automationRun, button));
+  });
   $("#test-music-button").addEventListener("click", testMusicConnection);
   $("#test-downloader-button").addEventListener("click", testDownloaderConnection);
   $("#sync-library-button").addEventListener("click", syncLibrary);
@@ -1076,7 +1204,7 @@ function bindEvents() {
 async function init() {
   bindEvents();
   setView(location.hash.slice(1) || "discover");
-  await Promise.all([loadModel(), loadSettings(), loadDownloads()]);
+  await Promise.all([loadModel(), loadSettings(), loadDownloads(), loadAutomation()]);
   const hasServer = Boolean(state.settings && state.settings.musicServerProvider !== "none");
   setStatus($("#discover-weekly-state"),
     hasServer ? "Ready when you are. Build a week from recent listening." : "Connect a music server in Settings to build from listening history.",

@@ -332,6 +332,90 @@
               <div class="result-state" id="save-status" aria-live="polite"></div>
             </div>
           </form>
+
+          <section class="panel panel--automation" aria-labelledby="automation-title">
+            <form id="automation-form">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Scheduled playlists</div>
+                  <h3 id="automation-title">Automation &amp; Schedules</h3>
+                </div>
+                <span class="badge badge--quiet" id="automation-timezone">server time</span>
+              </div>
+              <p class="field-hint">Runs use the server timezone and the values above. Existing MelodyFlow playlists are updated in place.</p>
+
+              <div class="automation-list">
+                <div class="automation-row">
+                  <div class="automation-task">
+                    <label class="switch-row">
+                      <input type="checkbox" id="discover-enabled">
+                      <span>Discover Weekly</span>
+                    </label>
+                    <p>Weekly playlist of tracks outside your library. Enable missing-track downloads to fill it.</p>
+                  </div>
+                  <div class="automation-schedule">
+                    <label class="field">
+                      <span class="field-label">Day</span>
+                      <select class="input" id="discover-day">
+                        <option value="Monday">Monday</option>
+                        <option value="Tuesday">Tuesday</option>
+                        <option value="Wednesday">Wednesday</option>
+                        <option value="Thursday">Thursday</option>
+                        <option value="Friday">Friday</option>
+                        <option value="Saturday">Saturday</option>
+                        <option value="Sunday">Sunday</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Time</span>
+                      <input class="input" id="discover-time" type="time" value="06:00">
+                    </label>
+                  </div>
+                  <div class="automation-run">
+                    <span class="automation-last" id="discover-last" data-tone="neutral">Never run</span>
+                    <button class="button button--quiet button--small" type="button" data-automation-run="discover-weekly">Run now</button>
+                  </div>
+                </div>
+
+                <div class="automation-row">
+                  <div class="automation-task">
+                    <label class="switch-row">
+                      <input type="checkbox" id="daily-enabled">
+                      <span>Daily Mixes</span>
+                    </label>
+                    <p>Daily taste clusters with known and new tracks.</p>
+                  </div>
+                  <div class="automation-schedule">
+                    <label class="field">
+                      <span class="field-label">Time</span>
+                      <input class="input" id="daily-time" type="time" value="05:00">
+                    </label>
+                  </div>
+                  <div class="automation-run">
+                    <span class="automation-last" id="daily-last" data-tone="neutral">Never run</span>
+                    <button class="button button--quiet button--small" type="button" data-automation-run="daily-mixes">Run now</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="automation-downloads">
+                <label class="switch-row">
+                  <input type="checkbox" id="auto-download">
+                  <span>Queue missing tracks</span>
+                </label>
+                <label class="field automation-limit">
+                  <span class="field-label">Max downloads per run</span>
+                  <input class="input" id="max-downloads" type="number" min="1" max="100" step="1" value="15">
+                </label>
+                <p class="field-hint">The scheduler never queues more than this number in one run. Requires a configured downloader.</p>
+              </div>
+
+              <div class="action-row">
+                <button class="button button--primary" type="submit">Save automation</button>
+                <div class="result-state" id="automation-status" aria-live="polite"></div>
+              </div>
+            </form>
+          </section>
         </section>
       </main>
     </div>

@@ -29,6 +29,7 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("MelodyFlow", html);
         Assert.Contains("Playlist extender", html);
         Assert.Contains("Settings and model manager", html);
+        Assert.Contains("Automation &amp; Schedules", html);
 
         foreach (var asset in new[] { "/styles.css", "/js/app.js", "/js/api.js" })
         {
@@ -167,6 +168,54 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
             DownloaderUrl = "file:///tmp/downloader",
         });
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AutomationSettingsRoundTripAndRunValidation()
+    {
+        var reset = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "none",
+            DownloaderProvider = "none",
+        });
+        reset.EnsureSuccessStatusCode();
+
+        var initial = await _client.GetFromJsonAsync<AutomationResponse>("/api/automation");
+        Assert.NotNull(initial);
+        Assert.False(initial.Config.DiscoverWeeklyEnabled);
+        Assert.Equal(15, initial.Config.MaxDownloadsPerRun);
+
+        var saved = await _client.PutAsJsonAsync("/api/automation", new AutomationConfig
+        {
+            DiscoverWeeklyEnabled = true,
+            DiscoverWeeklyDay = "Friday",
+            DiscoverWeeklyTime = "07:30",
+            DailyMixesEnabled = true,
+            DailyMixesTime = "04:15",
+            AutoDownloadMissing = true,
+            MaxDownloadsPerRun = 200,
+        });
+        saved.EnsureSuccessStatusCode();
+        var updated = await saved.Content.ReadFromJsonAsync<AutomationResponse>();
+        Assert.NotNull(updated);
+        Assert.True(updated.Config.DiscoverWeeklyEnabled);
+        Assert.Equal("Friday", updated.Config.DiscoverWeeklyDay);
+        Assert.Equal("07:30", updated.Config.DiscoverWeeklyTime);
+        Assert.Equal(100, updated.Config.MaxDownloadsPerRun);
+
+        var run = await _client.PostAsync("/api/automation/discover-weekly/run", content: null);
+        Assert.Equal(HttpStatusCode.OK, run.StatusCode);
+        var state = await run.Content.ReadFromJsonAsync<AutomationRunState>();
+        Assert.NotNull(state);
+        Assert.Equal("failed", state.Status);
+        Assert.Contains("music server", state.Error, StringComparison.OrdinalIgnoreCase);
+
+        var reloaded = await _client.GetFromJsonAsync<AutomationResponse>("/api/automation");
+        Assert.NotNull(reloaded);
+        Assert.Equal("failed", reloaded.DiscoverWeekly.Status);
+
+        var invalid = await _client.PostAsync("/api/automation/unknown/run", content: null);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
     [Fact]

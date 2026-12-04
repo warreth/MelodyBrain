@@ -143,7 +143,9 @@ def _artifact_complete(path: Path, prepared: Path, smoke: bool = False) -> bool:
 def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
     """Stage 1: resolve sources and fetch raw dumps with per-file resume."""
     from src import fetch
+    from src.utils import setup_logging
 
+    setup_logging("INFO")
     sources = fetch.resolve_sources()
     sources_json = sources.to_json()
     resolved_id = dump_id or _dump_id(sources_json)
@@ -191,7 +193,9 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
 def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
     """Stage 2: prepare Deep once, then derive Lite from the Deep artifacts."""
     from src import prepare
+    from src.utils import setup_logging
 
+    setup_logging("INFO")
     raw_dir = Path(CACHE_ROOT) / "raw" / dump_id
     prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
     prepared_root.mkdir(parents=True, exist_ok=True)
@@ -286,6 +290,9 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
 )
 def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     """Remove raw dumps only after both prepared tiers exist."""
+    from src.utils import setup_logging
+
+    setup_logging("INFO")
     prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
     deep_ok = _prepared_complete(prepared_root / "deep", mode="full")
     lite_ok = _prepared_complete(prepared_root / "lite", mode="full")
@@ -323,8 +330,9 @@ def stage_train_eval(
 ) -> dict[str, Any]:
     """Stage 3: train, export and evaluate one tier on prepared data only."""
     from src import evaluate, export, train
-    from src.utils import model_version
+    from src.utils import model_version, setup_logging
 
+    setup_logging("INFO")
     if tier not in {"lite", "deep"}:
         raise ValueError("tier must be 'lite' or 'deep'")
     prepared_dir = Path(CACHE_ROOT) / "prepared" / dump_id / tier
@@ -425,7 +433,9 @@ def stage_publish(
     from huggingface_hub import HfApi
 
     from src import publish
+    from src.utils import setup_logging
 
+    setup_logging("INFO")
     artifact_dir = Path(CACHE_ROOT) / "artifacts" / dump_id / tier
     evaluation = _json(artifact_dir / "evaluate.json")
     if evaluation.get("passed") is not True:

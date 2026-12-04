@@ -6,7 +6,7 @@ the orchestrator runs inside Modal and the local CLI only submits and polls.
 
 Stages:
     stage_fetch       resolve dumps and download raw data
-    stage_prepare     prepare Deep, then derive Lite from it
+    stage_prepare     prepare one tier with checkpoints on a preemptible host
     stage_train_eval  train, export and evaluate one tier
     stage_publish     verify evaluate.json and publish to Hugging Face
 """
@@ -188,11 +188,11 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
     memory=65_536,
     ephemeral_disk=524_288,
     timeout=6 * 60 * 60,
-    nonpreemptible=True,
+    retries=5,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str, Any]:
-    """Stage 2: prepare Deep once, then derive Lite from the Deep artifacts."""
+    """Stage 2: prepare one tier with checkpoints and a preemptible host."""
     from src import prepare
     from src.utils import setup_logging
 
@@ -265,8 +265,38 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
             "mini": report,
         }
 
+    if tier == "lite":
+        lite_dir = prepared_root / "lite"
+        if _prepared_complete(lite_dir, mode="full"):
+            report = _json(lite_dir / "prepare_report.json")
+            reused = True
+        else:
+            report = prepare.prepare(
+                raw_dir,
+                lite_dir,
+                tier="lite",
+                dev=False,
+                target_tracks=1_000_000,
+                min_listeners=2,
+                memory_limit="36GB",
+                threads=16,
+                candidate_limit=1_500_000,
+                months=months,
+                local_db=True,
+                commit=CACHE.commit,
+            )
+            reused = False
+        CACHE.commit()
+        return {
+            "stage": "prepare",
+            "tier": "lite",
+            "dump_id": dump_id,
+            "reused": reused,
+            "lite": report,
+        }
+
     if tier != "full":
-        raise ValueError("tier must be 'smoke', 'mini' or 'full'")
+        raise ValueError("tier must be 'smoke', 'mini', 'lite' or 'full'")
 
     deep_dir = prepared_root / "deep"
     if _prepared_complete(deep_dir, mode="full"):
@@ -325,15 +355,24 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
-    """Remove raw dumps only after both prepared tiers exist."""
+    """Remove raw dumps only after Mini and Lite prepared and Lite published."""
     from src.utils import setup_logging
 
     setup_logging("INFO")
     prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
-    deep_ok = _prepared_complete(prepared_root / "deep", mode="full")
+    artifact_root = Path(CACHE_ROOT) / "artifacts" / dump_id
+    mini_ok = _prepared_complete(prepared_root / "mini", mode="full")
     lite_ok = _prepared_complete(prepared_root / "lite", mode="full")
-    if not deep_ok or not lite_ok:
-        raise RuntimeError("refusing to delete raw data before Deep and Lite prepare reports exist")
+    evaluation = _json(artifact_root / "lite" / "evaluate.json")
+    published = _json(artifact_root / "lite" / "publish.json")
+    if not mini_ok or not lite_ok:
+        raise RuntimeError(
+            "refusing to delete raw data before Mini and Lite prepare reports exist"
+        )
+    if evaluation.get("passed") is not True or published.get("verified") is not True:
+        raise RuntimeError(
+            "refusing to delete raw data before Lite is evaluated and published"
+        )
     raw_dir = Path(CACHE_ROOT) / "raw" / dump_id
     removed = _du(raw_dir)
     if raw_dir.exists():
@@ -343,8 +382,9 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
         "stage": "cleanup_raw",
         "dump_id": dump_id,
         "removed_bytes": removed,
-        "deep_ready": deep_ok,
+        "mini_ready": mini_ok,
         "lite_ready": lite_ok,
+        "lite_published": published.get("verified") is True,
     }
 
 
@@ -355,6 +395,7 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
     timeout=6 * 60 * 60,
+    retries=2,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_train_eval(
@@ -396,7 +437,7 @@ def stage_train_eval(
     prepared_mtime = prepared_report.stat().st_mtime if prepared_report.exists() else 0
     model_path = model_dir / "embeddings.npz"
     model_stale = force or not model_path.exists() or model_path.stat().st_mtime < prepared_mtime
-    max_sessions = {"mini": 300_000, "lite": 2_000_000, "deep": 10_000_000}[tier]
+    max_sessions = {"mini": 300_000, "lite": 1_000_000, "deep": 10_000_000}[tier]
     if model_stale:
         train_report = train.train(
             prepared_dir,
@@ -463,6 +504,7 @@ def stage_train_eval(
     cpu=2,
     memory=4_096,
     timeout=2 * 60 * 60,
+    retries=2,
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],
 )
@@ -501,6 +543,20 @@ def stage_publish(
     )
     if not exists:
         raise RuntimeError(f"uploaded artifact is not visible in the dataset: {result['artifact_path']}")
+    _write_json(
+        artifact_dir / "publish.json",
+        {
+            "tier": tier,
+            "channel": channel,
+            "verified": bool(exists),
+            "repo_id": result["repo_id"],
+            "artifact_path": result["artifact_path"],
+            "sha256": result["sha256"],
+            "bytes": result["bytes"],
+            "url": result["url"],
+            "published_at": result["published_at"],
+        },
+    )
     CACHE.commit()
     return {
         "stage": "publish",
@@ -553,7 +609,6 @@ def run_pipeline_remote(
         raise ValueError("tier must be 'smoke' or 'full'")
     prepared = stage_prepare.remote(resolved_id, tier="full")
     results["stages"]["prepare"] = prepared
-    results["stages"]["cleanup"] = stage_cleanup_raw.remote(resolved_id)
 
     trained: dict[str, Any] = {}
     for model_tier in ("lite", "deep"):
@@ -574,6 +629,8 @@ def run_pipeline_remote(
             results["stages"][f"publish_{model_tier}"] = {
                 "skipped": "evaluate did not pass"
             }
+    if results["stages"].get("publish_lite", {}).get("verified"):
+        results["stages"]["cleanup"] = stage_cleanup_raw.remote(resolved_id)
     results["seconds"] = round(time.time() - started, 2)
     return results
 

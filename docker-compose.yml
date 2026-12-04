@@ -6,8 +6,10 @@ services:
     image: melodyflow:local
     container_name: melodyflow
     restart: unless-stopped
-    depends_on:
-      - melodybridge
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Production
@@ -15,14 +17,17 @@ services:
       Updater__ManifestUrl: ${MODEL_MANIFEST_URL:-/app/updater/manifest.json}
       Updater__ModelsRoot: /app/models
       Updater__Tier: ${MODEL_TIER:-lite}
+      Updater__Channel: ${MODEL_CHANNEL:-stable}
+      MODEL_TIER: ${MODEL_TIER:-lite}
+      MODEL_CHANNEL: ${MODEL_CHANNEL:-stable}
       Config__Path: /app/data/app_config.sqlite
-      DOWNLOADER_URL: ${DOWNLOADER_URL:-http://melodybridge:8080}
+      DOWNLOADER_URL: ${DOWNLOADER_URL:-}
       MELODYBRIDGE_API_KEY: ${MELODYBRIDGE_API_KEY:-}
     ports:
-      - "${MELODYFLOW_PORT:-8080}:8080"
+      - "${MELODYFLOW_BIND:-127.0.0.1}:${MELODYFLOW_PORT:-8080}:8080"
     volumes:
-      - ${MODEL_PATH:-./trainer/build/dev/export/bundle}:/app/model:ro
-      - ${MODEL_MANIFEST_PATH:-./trainer/build/dev/export}:/app/updater:ro
+      - ${MODEL_PATH:-./model}:/app/model:ro
+      - ${MODEL_MANIFEST_PATH:-./model}:/app/updater:ro
       - melodyflow_data:/app/data
       - melodyflow_models:/app/models
     networks:
@@ -32,6 +37,10 @@ services:
     image: ${MELODYBRIDGE_IMAGE:-ghcr.io/melodybridge/melodybridge:latest}
     container_name: melodybridge
     restart: unless-stopped
+    profiles:
+      - bridge
+    security_opt:
+      - no-new-privileges:true
     environment:
       MELODYBRIDGE_API_KEY: ${MELODYBRIDGE_API_KEY:-}
     expose:

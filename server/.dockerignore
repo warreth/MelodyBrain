@@ -1,7 +1,11 @@
-bin/
-obj/
-tests/
+**/bin/
+**/obj/
+**/tests/
+**/.vs/
+**/.vscode/
+**/TestResults/
+**/*.user
+**/*.suo
 data/
 models/
-*.user
-*.suo
+.env

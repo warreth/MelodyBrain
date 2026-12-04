@@ -109,7 +109,7 @@ public sealed record ModelInfo(
     long BundleBytes,
     DateTimeOffset? BuiltAt,
     string? Sha256,
-    string Path)
+    [property: JsonIgnore] string Path)
 {
     public static ModelInfo FromSnapshot(BrainSnapshot snapshot)
     {

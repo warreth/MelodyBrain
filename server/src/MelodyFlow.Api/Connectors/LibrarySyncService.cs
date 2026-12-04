@@ -60,6 +60,7 @@ public sealed class LibrarySyncService
     private readonly TrackResolver _resolver;
     private readonly DownloadQueue _downloads;
     private readonly ILogger<LibrarySyncService> _logger;
+    private readonly SemaphoreSlim _syncLock = new(1, 1);
 
     public LibrarySyncService(
         AppConfigStore config,
@@ -78,6 +79,19 @@ public sealed class LibrarySyncService
     }
 
     public async Task<LibrarySyncResult> SyncAsync(CancellationToken cancellationToken = default)
+    {
+        await _syncLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await SyncCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
+    }
+
+    private async Task<LibrarySyncResult> SyncCoreAsync(CancellationToken cancellationToken)
     {
         var server = _servers.Create()
                      ?? throw new InvalidOperationException("Configure a music server first.");
@@ -196,6 +210,7 @@ public sealed class LibrarySyncService
         var settings = _config.GetSettings();
         var detail = await server.GetPlaylistAsync(playlistId, cancellationToken);
         var map = _config.GetLibraryMap(server.Provider);
+        var matchByTrackId = BuildTrackIdMap(map);
         var serverTrackIds = detail.Tracks.Select(track => track.ServerId).ToList();
         var knownServerIds = serverTrackIds.ToHashSet(StringComparer.Ordinal);
         var jobs = new List<string>();
@@ -209,7 +224,7 @@ public sealed class LibrarySyncService
             {
                 continue;
             }
-            var match = map.Values.FirstOrDefault(item => item.TrackId == trackId);
+            matchByTrackId.TryGetValue(trackId, out var match);
             if (match is not null)
             {
                 if (knownServerIds.Add(match.ServerTrackId))
@@ -249,6 +264,7 @@ public sealed class LibrarySyncService
                      ?? throw new InvalidOperationException("Configure a music server first.");
         var settings = _config.GetSettings();
         var map = _config.GetLibraryMap(server.Provider);
+        var matchByTrackId = BuildTrackIdMap(map);
         using var lease = _store.Acquire();
         var tracks = lease.Snapshot.GetTracksByIds(request.TrackIds.Where(id => id >= 0));
         var serverTrackIds = new List<string>();
@@ -259,7 +275,7 @@ public sealed class LibrarySyncService
             {
                 continue;
             }
-            var match = map.Values.FirstOrDefault(item => item.TrackId == trackId);
+            matchByTrackId.TryGetValue(trackId, out var match);
             if (match is not null)
             {
                 serverTrackIds.Add(match.ServerTrackId);
@@ -288,6 +304,13 @@ public sealed class LibrarySyncService
         var server = _servers.Create();
         return server is not null && await server.TriggerLibraryScanAsync(cancellationToken);
     }
+
+    private static Dictionary<long, LibraryMatch> BuildTrackIdMap(
+        IReadOnlyDictionary<string, LibraryMatch> map) =>
+        map.Values
+            .Where(match => match.TrackId is not null)
+            .GroupBy(match => match.TrackId!.Value)
+            .ToDictionary(group => group.Key, group => group.First());
 
     private static string NormalizeProvider(string? provider) =>
         (provider ?? "none").Trim().ToLowerInvariant() switch

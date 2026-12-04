@@ -55,9 +55,10 @@ public sealed class BrainSnapshot : IDisposable
 
         var meta = ReadMeta(root);
         var tracks = new USearchIndex(tracksPath, true);
-        var artists = new USearchIndex(artistsPath, true);
+        USearchIndex? artists = null;
         try
         {
+            artists = new USearchIndex(artistsPath, true);
             if (meta.Dims > 0 && tracks.Dimensions() != (ulong)meta.Dims)
             {
                 throw new InvalidDataException(
@@ -78,7 +79,7 @@ public sealed class BrainSnapshot : IDisposable
         catch
         {
             tracks.Dispose();
-            artists.Dispose();
+            artists?.Dispose();
             throw;
         }
     }

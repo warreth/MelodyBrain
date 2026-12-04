@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using MelodyFlow.Api.Configuration;
 using MelodyFlow.Api.Connectors;
 using MelodyFlow.Api.Connectors.Downloaders;
@@ -102,23 +104,79 @@ using (var warmLease = app.Services.GetRequiredService<BrainStore>().Acquire())
     warmLease.Snapshot.Prewarm();
 }
 
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/swagger"))
+    {
+        context.Response.Headers["Content-Security-Policy"] =
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; " +
+            "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; " +
+            "form-action 'self'; frame-ancestors 'none'";
+    }
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    context.Response.Headers.XFrameOptions = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
+    if (context.Request.Path.StartsWithSegments("/api")
+        || context.Request.Path.StartsWithSegments("/health"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+    }
+    await next();
+});
+
 app.UseExceptionHandler(errorApp =>
 {
     errorApp.Run(async context =>
     {
         var feature = context.Features.Get<IExceptionHandlerFeature>();
         var exception = feature?.Error;
-        var status = exception is RecommendationException recommendationException
-            ? recommendationException.StatusCode
-            : StatusCodes.Status500InternalServerError;
-        context.Response.StatusCode = status;
+        var problem = exception switch
+        {
+            RecommendationException recommendation => (
+                recommendation.StatusCode,
+                "Invalid request",
+                recommendation.Message),
+            BadHttpRequestException badRequest => (
+                badRequest.StatusCode,
+                "Invalid request",
+                "The request could not be processed."),
+            HttpRequestException => (
+                StatusCodes.Status502BadGateway,
+                "External service error",
+                "The configured external service could not be reached."),
+            TaskCanceledException => (
+                StatusCodes.Status504GatewayTimeout,
+                "External service timeout",
+                "The configured external service did not respond in time."),
+            JsonException => (
+                StatusCodes.Status502BadGateway,
+                "External service error",
+                "An external service returned an invalid response."),
+            _ => (
+                StatusCodes.Status500InternalServerError,
+                "Server error",
+                "An unexpected server error occurred."),
+        };
+        var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
+        if (problem.Item1 >= StatusCodes.Status500InternalServerError)
+        {
+            app.Logger.LogError(
+                exception,
+                "Unhandled request failure {Method} {Path} ({TraceId})",
+                context.Request.Method,
+                context.Request.Path,
+                traceId);
+        }
+        context.Response.StatusCode = problem.Item1;
         context.Response.ContentType = "application/problem+json";
         await context.Response.WriteAsJsonAsync(new
         {
             type = "about:blank",
-            title = status == StatusCodes.Status400BadRequest ? "Invalid recommendation request" : "Server error",
-            status,
-            detail = exception?.Message ?? "Unexpected error",
+            title = problem.Item2,
+            status = problem.Item1,
+            detail = problem.Item3,
+            traceId,
         });
     });
 });

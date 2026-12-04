@@ -45,6 +45,19 @@ public sealed class DownloadQueue : BackgroundService
     {
         try
         {
+            foreach (var pending in _config.GetPendingDownloadJobs())
+            {
+                if (string.Equals(pending.Status, "downloading", StringComparison.OrdinalIgnoreCase))
+                {
+                    pending.Status = "failed";
+                    pending.Error = "Interrupted by an application restart.";
+                    pending.UpdatedAt = DateTimeOffset.UtcNow;
+                    _config.SaveDownloadJob(pending);
+                    continue;
+                }
+                _jobs.Writer.TryWrite(pending);
+            }
+
             await foreach (var job in _jobs.Reader.ReadAllAsync(stoppingToken))
             {
                 try

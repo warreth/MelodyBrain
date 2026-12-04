@@ -40,6 +40,11 @@ public sealed class BrainStore : IDisposable
         {
             var holder = Volatile.Read(ref _current);
             holder.AddRef();
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                holder.Release();
+                throw new ObjectDisposedException(nameof(BrainStore));
+            }
             if (ReferenceEquals(holder, Volatile.Read(ref _current)))
             {
                 return new BrainLease(holder);
@@ -68,6 +73,11 @@ public sealed class BrainStore : IDisposable
 
             var snapshot = await Task.Run(
                 () => BrainSnapshot.Load(newModelPath), cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                snapshot.Dispose();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             if (!string.IsNullOrWhiteSpace(sha256))
             {
                 snapshot.Meta.Sha256 = sha256;
@@ -90,7 +100,7 @@ public sealed class BrainStore : IDisposable
             return;
         }
         _current.Retire();
-        _swapLock.Dispose();
+        // Keep the swap semaphore alive: an in-flight updater may still release it.
     }
 }
 

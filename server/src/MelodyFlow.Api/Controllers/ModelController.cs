@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MelodyFlow.Api.Engine;
 using MelodyFlow.Api.Models;
 using MelodyFlow.Api.Updater;
@@ -61,8 +62,19 @@ public sealed class ModelController : ControllerBase
         {
             return Ok(await _updater.CheckAsync(manifestUrl, tier, channel, cancellationToken));
         }
-        catch (Exception exception) when (
-            exception is InvalidOperationException or IOException or HttpRequestException)
+        catch (HttpRequestException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new { message = "The manifest could not be downloaded." });
+        }
+        catch (JsonException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new { message = "The manifest is not valid JSON." });
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException)
         {
             return BadRequest(new { message = exception.Message });
         }
@@ -83,9 +95,20 @@ public sealed class ModelController : ControllerBase
         {
             return Ok(await _updater.ApplyAsync(request, cancellationToken));
         }
+        catch (HttpRequestException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new { message = "The model bundle could not be downloaded." });
+        }
+        catch (JsonException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new { message = "The manifest or bundle metadata is not valid JSON." });
+        }
         catch (Exception exception) when (
-            exception is InvalidOperationException or IOException or HttpRequestException
-                or InvalidDataException)
+            exception is InvalidOperationException or IOException or InvalidDataException)
         {
             return BadRequest(new { message = exception.Message });
         }

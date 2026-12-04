@@ -2,15 +2,18 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using MelodyFlow.Api.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MelodyFlow.Api.Tests;
 
 public sealed class WebUiTests : IClassFixture<ApiFactory>
 {
+    private readonly ApiFactory _factory;
     private readonly HttpClient _client;
 
     public WebUiTests(ApiFactory factory)
     {
+        _factory = factory;
         _client = factory.CreateClient();
     }
 
@@ -19,6 +22,9 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
     {
         var index = await _client.GetAsync("/");
         Assert.Equal(HttpStatusCode.OK, index.StatusCode);
+        Assert.True(index.Headers.TryGetValues("Content-Security-Policy", out var csp));
+        Assert.Contains("default-src 'self'", csp!.Single(), StringComparison.Ordinal);
+        Assert.Equal("nosniff", index.Headers.GetValues("X-Content-Type-Options").Single());
         var html = await index.Content.ReadAsStringAsync();
         Assert.Contains("MelodyFlow", html);
         Assert.Contains("Playlist extender", html);
@@ -35,7 +41,9 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
     [Fact]
     public async Task SettingsRoundTripAndLibraryEmptyState()
     {
-        var initial = await _client.GetFromJsonAsync<AppSettings>("/api/settings");
+        var settingsResponse = await _client.GetAsync("/api/settings");
+        Assert.Equal("no-store", settingsResponse.Headers.CacheControl?.ToString());
+        var initial = await settingsResponse.Content.ReadFromJsonAsync<SettingsResponse>();
         Assert.NotNull(initial);
 
         var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
@@ -45,7 +53,7 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
             ModelTier = "deep",
         });
         saved.EnsureSuccessStatusCode();
-        var roundTrip = await _client.GetFromJsonAsync<AppSettings>("/api/settings");
+        var roundTrip = await _client.GetFromJsonAsync<SettingsResponse>("/api/settings");
         Assert.NotNull(roundTrip);
         Assert.Equal("deep", roundTrip.ModelTier);
 
@@ -63,6 +71,102 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
 
         var playlists = await _client.GetAsync("/api/playlists");
         Assert.Equal(HttpStatusCode.OK, playlists.StatusCode);
+    }
+
+    [Fact]
+    public async Task SettingsResponseMasksSecretsAndPreservesThemWhenBlank()
+    {
+        var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "jellyfin",
+            MusicServerUrl = "http://jellyfin.local",
+            MusicServerApiKey = "api-secret",
+            MusicServerPassword = "password-secret",
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+            DownloaderApiKey = "bridge-secret",
+        });
+        saved.EnsureSuccessStatusCode();
+
+        var raw = await _client.GetStringAsync("/api/settings");
+        Assert.DoesNotContain("api-secret", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("password-secret", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("bridge-secret", raw, StringComparison.Ordinal);
+        using (var document = JsonDocument.Parse(raw))
+        {
+            Assert.True(document.RootElement.GetProperty("musicServerApiKeyConfigured").GetBoolean());
+            Assert.True(document.RootElement.GetProperty("musicServerPasswordConfigured").GetBoolean());
+            Assert.True(document.RootElement.GetProperty("downloaderApiKeyConfigured").GetBoolean());
+        }
+
+        var updated = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "jellyfin",
+            MusicServerUrl = "http://jellyfin.local",
+            MusicServerApiKey = "",
+            MusicServerPassword = "",
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+            DownloaderApiKey = "",
+        });
+        updated.EnsureSuccessStatusCode();
+
+        var stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
+        Assert.Equal("api-secret", stored.MusicServerApiKey);
+        Assert.Equal("password-secret", stored.MusicServerPassword);
+        Assert.Equal("bridge-secret", stored.DownloaderApiKey);
+
+        var changedServer = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "jellyfin",
+            MusicServerUrl = "http://other-jellyfin.local",
+            MusicServerApiKey = "",
+            MusicServerPassword = "",
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+            DownloaderApiKey = "",
+        });
+        changedServer.EnsureSuccessStatusCode();
+        stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
+        Assert.Null(stored.MusicServerApiKey);
+        Assert.Null(stored.MusicServerPassword);
+        Assert.Equal("bridge-secret", stored.DownloaderApiKey);
+
+        var cleared = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "none",
+            DownloaderProvider = "none",
+        });
+        cleared.EnsureSuccessStatusCode();
+        stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
+        Assert.Null(stored.MusicServerApiKey);
+        Assert.Null(stored.MusicServerPassword);
+        Assert.Null(stored.DownloaderApiKey);
+    }
+
+    [Theory]
+    [InlineData("ftp://example.com")]
+    [InlineData("http://user:password@example.com")]
+    [InlineData("not-a-url")]
+    public async Task SettingsRejectsInvalidServiceUrls(string url)
+    {
+        var response = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            MusicServerProvider = "jellyfin",
+            MusicServerUrl = url,
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SettingsRejectsInvalidDownloaderUrl()
+    {
+        var response = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            DownloaderProvider = "webhook",
+            DownloaderUrl = "file:///tmp/downloader",
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

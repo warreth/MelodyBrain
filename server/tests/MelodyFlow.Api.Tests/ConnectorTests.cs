@@ -7,6 +7,7 @@ using MelodyFlow.Api.Configuration;
 using MelodyFlow.Api.Connectors;
 using MelodyFlow.Api.Connectors.Downloaders;
 using MelodyFlow.Api.Downloads;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyFlow.Api.Tests;
@@ -294,6 +295,153 @@ public sealed class ConnectorTests
         finally
         {
             await queue.StopAsync(CancellationToken.None);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionTests_DoNotEchoRemoteErrorBodies()
+    {
+        var jellyfin = new JellyfinConnector(
+            new HttpClient(new MockHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("secret-token"),
+            })),
+            JellyfinConnection);
+        var jellyfinResult = await jellyfin.TestConnectionAsync();
+        Assert.False(jellyfinResult.Ok);
+        Assert.DoesNotContain("secret-token", jellyfinResult.Message, StringComparison.Ordinal);
+
+        var subsonic = new OpenSubsonicConnector(
+            new HttpClient(new MockHandler(_ => MockHandler.Json("""
+                {"subsonic-response":{"status":"failed","error":{"code":40,"message":"secret-token"}}}
+                """))),
+            new ServerConnection("navidrome", "http://navidrome.local", Username: "user", Password: "secret"));
+        var subsonicResult = await subsonic.TestConnectionAsync();
+        Assert.False(subsonicResult.Ok);
+        Assert.Contains("credentials", subsonicResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("secret-token", subsonicResult.Message, StringComparison.Ordinal);
+
+        var downloader = new MelodyBridgeDownloader(
+            new HttpClient(new MockHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                Content = new StringContent("secret-token"),
+            })),
+            "http://melodybridge.local",
+            "key-1");
+        var downloaderResult = await downloader.TestConnectionAsync();
+        Assert.False(downloaderResult.Ok);
+        Assert.DoesNotContain("secret-token", downloaderResult.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DownloaderFactory_RejectsInvalidConfiguredUrls()
+    {
+        var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(new MockHandler(_ =>
+            MockHandler.Empty()))));
+        var exception = Assert.Throws<InvalidOperationException>(() => factory.Create(new AppSettings
+        {
+            DownloaderProvider = "webhook",
+            DownloaderUrl = "ftp://webhook.local",
+        }));
+        Assert.Contains("http or https", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AppConfigStore_SerializesConcurrentWritesAndUsesWal()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            Parallel.For(0, 24, index =>
+            {
+                config.SaveDownloadJob(new DownloadJobRecord
+                {
+                    Artist = $"Artist {index}",
+                    Title = $"Track {index}",
+                    Status = "queued",
+                });
+            });
+
+            Assert.Equal(24, config.ListDownloadJobs(50).Count);
+
+            await using var connection = new SqliteConnection($"Data Source={config.DatabasePath}");
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode;";
+            Assert.Equal("wal", (await command.ExecuteScalarAsync())?.ToString());
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadQueue_RequeuesQueuedJobsOnStartup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodyflow-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "melodybridge",
+                DownloaderUrl = "http://melodybridge.local",
+            });
+            var pending = new DownloadJobRecord
+            {
+                Artist = "Daft Punk",
+                Title = "One More Time",
+                Status = "queued",
+            };
+            config.SaveDownloadJob(pending);
+
+            var handler = new MockHandler(request => request.Method == HttpMethod.Post
+                ? MockHandler.Json("{\"job_id\":\"job-resumed\"}")
+                : MockHandler.Json("{\"status\":\"completed\",\"path\":\"/music/resumed.opus\"}"));
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+            var queue = new DownloadQueue(config, factory, NullLogger<DownloadQueue>.Instance);
+            await queue.StartAsync(CancellationToken.None);
+            try
+            {
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+                DownloadJobRecord? resumed = null;
+                while (DateTimeOffset.UtcNow < deadline)
+                {
+                    resumed = config.GetDownloadJob(pending.Id);
+                    if (resumed?.Status == "completed")
+                    {
+                        break;
+                    }
+                    await Task.Delay(50);
+                }
+                Assert.NotNull(resumed);
+                Assert.Equal("completed", resumed.Status);
+                Assert.Equal("/music/resumed.opus", resumed.Path);
+            }
+            finally
+            {
+                await queue.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
             try
             {
                 Directory.Delete(root, recursive: true);

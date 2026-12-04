@@ -257,12 +257,13 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
             Assert.NotNull(applied);
             Assert.True(applied.Updated);
             Assert.NotNull(applied.Current);
-            Assert.StartsWith(_factory.ModelsRoot, applied.Current.Path);
             Assert.NotNull(applied.Sha256);
             Assert.Equal(oldPath, oldLease.Snapshot.RootPath);
             Assert.NotNull(oldLease.Snapshot.GetTrack(94));
-            Assert.NotEqual(oldPath, store.CurrentInfo.Path);
-            Assert.NotNull(store.CurrentInfo.Sha256);
+            var currentInfo = store.CurrentInfo;
+            Assert.StartsWith(_factory.ModelsRoot, currentInfo.Path);
+            Assert.NotEqual(oldPath, currentInfo.Path);
+            Assert.NotNull(currentInfo.Sha256);
 
             var after = await _client.GetFromJsonAsync<UpdateCheckResponse>(
                 $"/api/updater/check?manifestUrl={Uri.EscapeDataString(manifestUrl)}");
@@ -286,6 +287,7 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
         var healthJson = JsonDocument.Parse(await health.Content.ReadAsStringAsync());
         Assert.Equal("ok", healthJson.RootElement.GetProperty("status").GetString());
         Assert.Equal(3701, healthJson.RootElement.GetProperty("model").GetProperty("tracks").GetInt32());
+        Assert.False(healthJson.RootElement.GetProperty("model").TryGetProperty("path", out _));
 
         var swagger = await _client.GetAsync("/swagger/v1/swagger.json");
         swagger.EnsureSuccessStatusCode();

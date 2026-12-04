@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Cloud.Unum.USearch;
+using MelodyFlow.Api.Engine;
 using Microsoft.Data.Sqlite;
 using SharpCompress.Readers;
 using SharpCompress.Readers.Tar;
@@ -119,6 +120,14 @@ public sealed class SmokeBundleTests
         {
             File.Delete(tempTar);
         }
+    }
+
+    [Fact]
+    public void StoreRejectsAcquireAfterDispose()
+    {
+        var store = new BrainStore(TestPaths.DevBundle);
+        store.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => store.Acquire());
     }
 
     [Fact]

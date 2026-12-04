@@ -31,9 +31,9 @@ from .utils import cpu_count, iso_z, setup_logging, utc_now, write_json
 
 log = logging.getLogger("melodybrain.train")
 
-TIER_DIMS = {"lite": 64, "deep": 128}
-TIER_FACTORS = {"lite": 64, "deep": 128}
-TIER_SESSION_DIMS = {"lite": 48, "deep": 64}
+TIER_DIMS = {"mini": 64, "lite": 64, "deep": 128}
+TIER_FACTORS = {"mini": 64, "lite": 64, "deep": 128}
+TIER_SESSION_DIMS = {"mini": 48, "lite": 48, "deep": 64}
 
 
 def _bm25_weight(matrix: sparse.csr_matrix, k1: float = 100.0, b: float = 0.8) -> sparse.csr_matrix:
@@ -148,9 +148,11 @@ def _build_session_corpus(
     }
 
 
-def _corpus_sentences(path: Path) -> Iterator[list[str]]:
+def _corpus_sentences(path: Path, max_sessions: int = 0) -> Iterator[list[str]]:
     with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
+        for count, line in enumerate(handle, start=1):
+            if max_sessions and count > max_sessions:
+                break
             tokens = line.split()
             if tokens:
                 yield tokens
@@ -159,11 +161,12 @@ def _corpus_sentences(path: Path) -> Iterator[list[str]]:
 class _SessionCorpus:
     """Re-iterable view of the disk-backed session corpus for gensim."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, max_sessions: int = 0):
         self.path = path
+        self.max_sessions = max_sessions
 
     def __iter__(self) -> Iterator[list[str]]:
-        return _corpus_sentences(self.path)
+        return _corpus_sentences(self.path, self.max_sessions)
 
 
 def _session_vectors(
@@ -172,6 +175,7 @@ def _session_vectors(
     vector_size: int,
     min_count: int,
     workers: int,
+    max_sessions: int = 0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     vectors = np.zeros((n_tracks, vector_size), dtype=np.float32)
     if not corpus_path.exists() or corpus_path.stat().st_size == 0:
@@ -180,7 +184,7 @@ def _session_vectors(
     from gensim.models import Word2Vec
 
     model = Word2Vec(
-        sentences=_SessionCorpus(corpus_path),
+        sentences=_SessionCorpus(corpus_path, max_sessions),
         vector_size=vector_size,
         window=5,
         min_count=min_count,
@@ -308,6 +312,7 @@ def train(
     use_gpu: bool = False,
     workers: int | None = None,
     skip_sessions: bool = False,
+    max_sessions: int = 0,
 ) -> dict[str, Any]:
     started = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -366,7 +371,12 @@ def train(
         if corpus_path.exists():
             log.info("Item2Vec: streaming %s", corpus_path)
             signal_b, session_report = _session_vectors(
-                corpus_path, n_tracks, session_dims, min_count=3, workers=workers
+                corpus_path,
+                n_tracks,
+                session_dims,
+                min_count=3,
+                workers=workers,
+                max_sessions=max_sessions,
             )
         else:
             corpus_path = out_dir / "sessions.txt"
@@ -374,7 +384,12 @@ def train(
             _build_session_corpus(prepared_dir / "sessions.parquet", corpus_path)
             try:
                 signal_b, session_report = _session_vectors(
-                    corpus_path, n_tracks, session_dims, min_count=3, workers=workers
+                    corpus_path,
+                    n_tracks,
+                    session_dims,
+                    min_count=3,
+                    workers=workers,
+                    max_sessions=max_sessions,
                 )
             finally:
                 corpus_path.unlink(missing_ok=True)
@@ -418,6 +433,7 @@ def train(
             "interactions": int(user_items.nnz),
         },
         "sessions": session_report,
+        "session_limit": max_sessions,
         "tags": tag_report,
         "projection": projection_report,
         "zero_track_vectors": int((np.linalg.norm(track_vectors, axis=1) == 0).sum()),
@@ -450,6 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gpu", action="store_true", default=os.getenv("MELODYBRAIN_GPU") == "1")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--skip-sessions", action="store_true")
+    parser.add_argument("--max-sessions", type=int, default=0)
     parser.add_argument("--log-level", default="INFO")
     return parser
 
@@ -471,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         use_gpu=args.gpu,
         workers=args.workers or None,
         skip_sessions=args.skip_sessions,
+        max_sessions=args.max_sessions,
     )
     print(json.dumps(report, indent=2))
     return 0

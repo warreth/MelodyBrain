@@ -34,7 +34,6 @@ CACHE = modal.Volume.from_name("melodybrain-cache", create_if_missing=True)
 DEFAULT_REPO_ID = "wa-th/melodybrain-models"
 DEFAULT_CHANNEL = os.getenv("MELODYBRAIN_CHANNEL", "stable")
 EPHEMERAL_DISK_MIB = 524_288  # 512 GiB, used by train/export for local spill
-PREPARE_DISK_MIB = 2_097_152  # 2 TiB: 263 GB parquet plus heavy external group-by spill
 
 
 def _build_image(with_gpu: bool = False) -> modal.Image:
@@ -186,15 +185,13 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
 @app.function(
     image=_BASE_IMAGE,
     cpu=16,
-    # The current full ListenBrainz dump has 2.68B listens. 64 GB was not
-    # enough headroom for the external group-by and session windows.
-    memory=131_072,
-    ephemeral_disk=PREPARE_DISK_MIB,
-    timeout=12 * 60 * 60,
+    memory=65_536,
+    ephemeral_disk=524_288,
+    timeout=6 * 60 * 60,
     nonpreemptible=True,
     volumes={CACHE_ROOT: CACHE},
 )
-def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
+def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str, Any]:
     """Stage 2: prepare Deep once, then derive Lite from the Deep artifacts."""
     from src import prepare
     from src.utils import setup_logging
@@ -206,9 +203,10 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
     meta = _json(Path(CACHE_ROOT) / "meta" / f"{dump_id}.json")
     sources = meta.get("sources", {})
     _write_json(prepared_root / "sources.json", sources)
-    os.environ["MELODYBRAIN_DUCKDB_TEMP"] = "/tmp/melodybrain-duckdb"
+    os.environ["MELODYBRAIN_DUCKDB_TEMP"] = "/tmp/duckdb_tmp"
     os.environ["MELODYBRAIN_APPROX_LISTENERS"] = "1"
-    shutil.rmtree("/tmp/melodybrain-duckdb", ignore_errors=True)
+    shutil.rmtree("/tmp/duckdb_tmp", ignore_errors=True)
+    months = months or (6 if tier == "mini" else 24)
 
     if tier == "smoke":
         lite_dir = prepared_root / "lite"
@@ -237,6 +235,39 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
             "lite": report,
         }
 
+    if tier == "mini":
+        mini_dir = prepared_root / "mini"
+        if _prepared_complete(mini_dir, mode="full"):
+            report = _json(mini_dir / "prepare_report.json")
+            reused = True
+        else:
+            report = prepare.prepare(
+                raw_dir,
+                mini_dir,
+                tier="mini",
+                dev=False,
+                target_tracks=100_000,
+                min_listeners=2,
+                memory_limit="36GB",
+                threads=16,
+                candidate_limit=250_000,
+                months=months,
+                local_db=True,
+                commit=CACHE.commit,
+            )
+            reused = False
+        CACHE.commit()
+        return {
+            "stage": "prepare",
+            "tier": "mini",
+            "dump_id": dump_id,
+            "reused": reused,
+            "mini": report,
+        }
+
+    if tier != "full":
+        raise ValueError("tier must be 'smoke', 'mini' or 'full'")
+
     deep_dir = prepared_root / "deep"
     if _prepared_complete(deep_dir, mode="full"):
         deep_report = _json(deep_dir / "prepare_report.json")
@@ -249,10 +280,12 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
             dev=False,
             target_tracks=5_000_000,
             min_listeners=2,
-            memory_limit="96GB",
+            memory_limit="36GB",
             threads=16,
             candidate_limit=6_500_000,
+            months=months,
             local_db=True,
+            commit=CACHE.commit,
         )
         deep_reused = False
         CACHE.commit()
@@ -283,7 +316,6 @@ def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
         "deep": deep_report,
         "lite": lite_report,
     }
-
 
 @app.function(
     image=_BASE_IMAGE,
@@ -337,8 +369,8 @@ def stage_train_eval(
     from src.utils import model_version, setup_logging
 
     setup_logging("INFO")
-    if tier not in {"lite", "deep"}:
-        raise ValueError("tier must be 'lite' or 'deep'")
+    if tier not in {"mini", "lite", "deep"}:
+        raise ValueError("tier must be 'mini', 'lite' or 'deep'")
     prepared_dir = Path(CACHE_ROOT) / "prepared" / dump_id / tier
     if not _prepared_complete(prepared_dir, mode="dev" if smoke else "full"):
         raise FileNotFoundError(f"prepared tier is incomplete: {prepared_dir}")
@@ -364,6 +396,7 @@ def stage_train_eval(
     prepared_mtime = prepared_report.stat().st_mtime if prepared_report.exists() else 0
     model_path = model_dir / "embeddings.npz"
     model_stale = force or not model_path.exists() or model_path.stat().st_mtime < prepared_mtime
+    max_sessions = {"mini": 300_000, "lite": 2_000_000, "deep": 10_000_000}[tier]
     if model_stale:
         train_report = train.train(
             prepared_dir,
@@ -372,6 +405,7 @@ def stage_train_eval(
             dev=smoke,
             use_gpu=True,
             workers=16,
+            max_sessions=max_sessions,
         )
         CACHE.commit()
     else:
@@ -383,7 +417,7 @@ def stage_train_eval(
         model_dir,
         artifact_dir,
         tier=tier,
-        dims=64 if tier == "lite" else 128,
+        dims=64 if tier in {"mini", "lite"} else 128,
         version=model_version(),
         repo_id=os.getenv("HF_REPO_ID", DEFAULT_REPO_ID),
         dev=smoke,
@@ -391,7 +425,12 @@ def stage_train_eval(
         sources=sources,
     )
     CACHE.commit()
-    evaluation = evaluate.evaluate_bundle(artifact_dir, tier=tier, dev=smoke)
+    evaluation = evaluate.evaluate_bundle(
+        artifact_dir,
+        tier=tier,
+        dev=smoke,
+        min_anchor_matches=3 if tier == "mini" else 10,
+    )
     _write_json(artifact_dir / "evaluation_report.json", evaluation)
     _write_json(artifact_dir / "evaluate.json", evaluation)
     _write_json(

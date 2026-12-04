@@ -30,6 +30,7 @@ def run_pipeline(
     canonical_rows: int = 30_000,
     max_spark_shards: int = 150_000,
     target_tracks: int = 0,
+    months: int = 0,
     skip_fetch: bool = False,
     skip_prepare: bool = False,
     skip_train: bool = False,
@@ -106,6 +107,7 @@ def run_pipeline(
             tier=tier,
             dev=dev,
             target_tracks=target_tracks,
+            months=months,
             memory_limit=memory_limit,
             threads=threads,
         )

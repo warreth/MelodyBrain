@@ -42,6 +42,8 @@ USearch vector indexes and a manifest for update checks.
 
 ## Bundles
 
+- `melodybrain-mini.tar.zst`: 100,000 track beta model, 64 dimensions, built from
+  a recent 6 month listen window.
 - `melodybrain-lite.tar.zst`: Lite model, approximately 1 million tracks, 64
   dimensions.
 - `melodybrain-deep.tar.zst`: Deep model, approximately 5 million tracks, 128
@@ -207,7 +209,7 @@ def publish(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", type=Path, default=Path("build/dev/export"))
-    parser.add_argument("--tier", choices=("lite", "deep"), default="lite")
+    parser.add_argument("--tier", choices=("mini", "lite", "deep"), default="lite")
     parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
     parser.add_argument("--repo-id", default=os.getenv("HF_REPO_ID", "wa-th/melodybrain-models"))
     parser.add_argument("--confirm", action="store_true", help="actually upload")

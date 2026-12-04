@@ -374,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prepared", type=Path, default=Path("build/dev/prepared"))
     parser.add_argument("--model", type=Path, default=Path("build/dev/model"))
     parser.add_argument("--out", type=Path, default=Path("build/dev/export"))
-    parser.add_argument("--tier", choices=("lite", "deep"), default="lite")
+    parser.add_argument("--tier", choices=("mini", "lite", "deep"), default="lite")
     parser.add_argument("--dims", type=int, default=0)
     parser.add_argument("--version", default="")
     parser.add_argument(

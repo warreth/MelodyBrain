@@ -20,7 +20,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +44,7 @@ from .utils import (
 
 log = logging.getLogger("melodybrain.prepare")
 
-TIER_TARGETS = {"lite": 1_000_000, "deep": 5_000_000}
+TIER_TARGETS = {"mini": 100_000, "lite": 1_000_000, "deep": 5_000_000}
 UUID_NS = uuid.UUID("f7f5f0e2-6c9b-4d5a-b5a8-6f3c1d2e4a90")
 
 GENRES: dict[str, dict[str, Any]] = {
@@ -335,21 +335,21 @@ def _release_year_from_dumps(
     return result
 
 
-def _real_recordings(
+def _create_listens_view(
     con: duckdb.DuckDBPyConnection,
     spark_dir: Path,
     *,
-    limit: int = 0,
-) -> pl.DataFrame:
-    """Create the listens_clean view and return per-recording aggregates.
-
-    A production limit is applied inside DuckDB before the result is
-    materialized. That keeps the Python heap bounded by the candidate pool
-    instead of every recording in the full ListenBrainz dump.
-    """
+    months: int = 0,
+) -> str:
+    """Create the filtered listens view once and return the SQL cutoff filter."""
     parquet_glob = spark_dir / "*.parquet"
     if not any(spark_dir.glob("*.parquet")):
         raise FileNotFoundError(f"No Spark parquet shards in {spark_dir}")
+    cutoff = ""
+    if months and months > 0:
+        cutoff = (
+            f" AND listened_at >= current_date - INTERVAL '{int(months)} months'"
+        )
     con.execute(
         f"""
         CREATE OR REPLACE VIEW listens_clean AS
@@ -367,8 +367,28 @@ def _real_recordings(
           AND user_id IS NOT NULL
           AND listened_at IS NOT NULL
           AND coalesce(trim(recording_name), '') <> ''
+          {cutoff}
         """
     )
+    if months:
+        log.info("listen window: last %s months", months)
+    return cutoff
+
+
+def _real_recordings(
+    con: duckdb.DuckDBPyConnection,
+    spark_dir: Path,
+    *,
+    limit: int = 0,
+    months: int = 0,
+) -> pl.DataFrame:
+    """Return per-recording aggregates, optionally limited to a recent window.
+
+    A production limit is applied inside DuckDB before the result is
+    materialized. That keeps the Python heap bounded by the candidate pool
+    instead of every recording in the full ListenBrainz dump.
+    """
+    _create_listens_view(con, spark_dir, months=months)
     total = _fetch_scalar(con, "SELECT count(*) FROM listens_clean")
     log.info("real listens: %s rows", f"{total:,}")
     approx = os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1"
@@ -703,12 +723,18 @@ def _write_sessions_and_interactions(
     tracks: pl.DataFrame,
     synth_listens: pl.DataFrame,
     out_dir: Path,
+    *,
+    commit: Callable[[], None] | None = None,
 ) -> dict[str, int]:
+    track_index = out_dir / "track_index.parquet"
     con.register("tracks_frame", tracks.select("track_id", "recording_mbid").to_arrow())
-    con.execute(
-        f"COPY tracks_frame TO '{_sql_str(out_dir / 'track_index.parquet')}' "
-        "(FORMAT PARQUET, COMPRESSION ZSTD)"
-    )
+    if not track_index.exists():
+        con.execute(
+            f"COPY tracks_frame TO '{_sql_str(track_index)}' "
+            "(FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        if commit is not None:
+            commit()
     if synth_listens.height:
         con.register("synth_listens_frame", synth_listens.to_arrow())
         con.execute(
@@ -722,101 +748,140 @@ def _write_sessions_and_interactions(
             "(user_id BIGINT, recording_mbid VARCHAR, listened_at TIMESTAMP)"
         )
 
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE indexed AS
-        SELECT user_id, track_id, listened_at FROM (
-            SELECT r.user_id, t.track_id, r.listened_at
-            FROM listens_clean r
-            JOIN tracks_frame t ON t.recording_mbid = r.recording_mbid
-            UNION ALL
-            SELECT s.user_id, t.track_id, s.listened_at
-            FROM synth_listens s
-            JOIN tracks_frame t ON t.recording_mbid = s.recording_mbid
+    indexed_path = out_dir / "indexed.parquet"
+    indexed_marker = out_dir / "indexed.complete"
+    interactions_path = out_dir / "interactions.parquet"
+    sessions_path = out_dir / "sessions.parquet"
+    corpus_path = out_dir / "sessions.txt"
+    indexed_reused = indexed_path.exists() and indexed_marker.exists()
+    if indexed_reused:
+        log.info("indexed checkpoint: reusing %s", indexed_path)
+        con.execute(
+            f"CREATE OR REPLACE TABLE indexed AS "
+            f"SELECT * FROM read_parquet('{_sql_str(indexed_path)}')"
         )
-        """
-    )
-    indexed = _fetch_scalar(con, "SELECT count(*) FROM indexed")
-    con.execute(
-        f"""
-        COPY (
-            SELECT user_id, track_id, count(*) AS plays
-            FROM indexed
-            GROUP BY user_id, track_id
-        ) TO '{_sql_str(out_dir / 'interactions.parquet')}'
-        (FORMAT PARQUET, COMPRESSION ZSTD)
-        """
-    )
-    con.execute(
-        f"""
-        COPY (
-            WITH ordered AS (
-                SELECT user_id, track_id, listened_at,
-                       lag(listened_at) OVER (
-                           PARTITION BY user_id ORDER BY listened_at, track_id
-                       ) AS prev_listen
-                FROM indexed
-            ), marked AS (
-                SELECT *,
-                       CASE WHEN prev_listen IS NULL
-                                 OR date_diff('second', prev_listen, listened_at) > 1800
-                            THEN 1 ELSE 0 END AS new_session
-                FROM ordered
-            ), numbered AS (
-                SELECT *,
-                       sum(new_session) OVER (
-                           PARTITION BY user_id ORDER BY listened_at, track_id
-                           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                       ) AS session_num
-                FROM marked
-            ), sized AS (
-                SELECT *,
-                       count(*) OVER (PARTITION BY user_id, session_num) AS session_size
-                FROM numbered
+    else:
+        con.execute(
+            """
+            CREATE OR REPLACE TABLE indexed AS
+            SELECT user_id, track_id, listened_at FROM (
+                SELECT r.user_id, t.track_id, r.listened_at
+                FROM listens_clean r
+                JOIN tracks_frame t ON t.recording_mbid = r.recording_mbid
+                UNION ALL
+                SELECT s.user_id, t.track_id, s.listened_at
+                FROM synth_listens s
+                JOIN tracks_frame t ON t.recording_mbid = s.recording_mbid
             )
-            SELECT
-                CAST(user_id AS VARCHAR) || ':' || CAST(session_num AS VARCHAR) AS session_id,
-                CAST(user_id AS VARCHAR) AS user_id,
-                track_id,
-                row_number() OVER (
-                    PARTITION BY user_id, session_num ORDER BY listened_at, track_id
-                ) AS position,
-                listened_at
-            FROM sized
-            WHERE session_size BETWEEN 2 AND 200
-            ORDER BY user_id, session_num, position
-        ) TO '{_sql_str(out_dir / 'sessions.parquet')}'
-        (FORMAT PARQUET, COMPRESSION ZSTD)
-        """
-    )
+            """
+        )
+        con.execute(
+            f"COPY indexed TO '{_sql_str(indexed_path)}' "
+            "(FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        indexed_marker.write_text(iso_z(utc_now()), encoding="utf-8")
+        if commit is not None:
+            commit()
+    indexed = _fetch_scalar(con, "SELECT count(*) FROM indexed")
+    interactions_reused = interactions_path.exists() and interactions_path.stat().st_size > 0
+    if interactions_reused:
+        log.info("interactions checkpoint: reusing %s", interactions_path)
+    else:
+        con.execute(
+            f"""
+            COPY (
+                SELECT user_id, track_id, count(*) AS plays
+                FROM indexed
+                GROUP BY user_id, track_id
+            ) TO '{_sql_str(interactions_path)}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)
+            """
+        )
+        if commit is not None:
+            commit()
+    sessions_reused = sessions_path.exists() and sessions_path.stat().st_size > 0
+    if sessions_reused:
+        log.info("sessions checkpoint: reusing %s", sessions_path)
+    else:
+        con.execute(
+            f"""
+            COPY (
+                WITH ordered AS (
+                    SELECT user_id, track_id, listened_at,
+                           lag(listened_at) OVER (
+                               PARTITION BY user_id ORDER BY listened_at, track_id
+                           ) AS prev_listen
+                    FROM indexed
+                ), marked AS (
+                    SELECT *,
+                           CASE WHEN prev_listen IS NULL
+                                     OR date_diff('second', prev_listen, listened_at) > 1800
+                                THEN 1 ELSE 0 END AS new_session
+                    FROM ordered
+                ), numbered AS (
+                    SELECT *,
+                           sum(new_session) OVER (
+                               PARTITION BY user_id ORDER BY listened_at, track_id
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                           ) AS session_num
+                    FROM marked
+                ), sized AS (
+                    SELECT *,
+                           count(*) OVER (PARTITION BY user_id, session_num) AS session_size
+                    FROM numbered
+                )
+                SELECT
+                    CAST(user_id AS VARCHAR) || ':' || CAST(session_num AS VARCHAR) AS session_id,
+                    CAST(user_id AS VARCHAR) AS user_id,
+                    track_id,
+                    row_number() OVER (
+                        PARTITION BY user_id, session_num ORDER BY listened_at, track_id
+                    ) AS position,
+                    listened_at
+                FROM sized
+                WHERE session_size BETWEEN 2 AND 200
+                ORDER BY user_id, session_num, position
+            ) TO '{_sql_str(sessions_path)}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)
+            """
+        )
+        if commit is not None:
+            commit()
     sessions = _fetch_scalar(
         con,
-        f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')",
+        f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(sessions_path)}')",
     )
-    # A disk-backed sentence corpus lets gensim stream one line per session
-    # instead of materializing every session as a Python list.
-    corpus_path = out_dir / "sessions.txt"
-    con.execute(
-        f"""
-        COPY (
-            SELECT string_agg(CAST(track_id AS VARCHAR), ' ' ORDER BY position) AS sentence
-            FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')
-            GROUP BY session_id
-            HAVING count(*) BETWEEN 2 AND 200
-            ORDER BY session_id
-        ) TO '{_sql_str(corpus_path)}'
-        (FORMAT CSV, HEADER false, DELIMITER '\\t')
-        """
-    )
+    corpus_reused = corpus_path.exists() and corpus_path.stat().st_size > 0
+    if corpus_reused:
+        log.info("session corpus checkpoint: reusing %s", corpus_path)
+    else:
+        con.execute(
+            f"""
+            COPY (
+                SELECT string_agg(CAST(track_id AS VARCHAR), ' ' ORDER BY position) AS sentence
+                FROM read_parquet('{_sql_str(sessions_path)}')
+                GROUP BY session_id
+                HAVING count(*) BETWEEN 2 AND 200
+                ORDER BY session_id
+            ) TO '{_sql_str(corpus_path)}'
+            (FORMAT CSV, HEADER false, DELIMITER '\t')
+            """
+        )
+        if commit is not None:
+            commit()
     interactions = _fetch_scalar(
         con,
-        f"SELECT count(*) FROM read_parquet('{_sql_str(out_dir / 'interactions.parquet')}')",
+        f"SELECT count(*) FROM read_parquet('{_sql_str(interactions_path)}')",
     )
     return {
         "indexed_listens": int(indexed),
         "sessions": int(sessions),
         "interactions": int(interactions),
         "session_corpus_bytes": corpus_path.stat().st_size if corpus_path.exists() else 0,
+        "indexed_reused": indexed_reused,
+        "interactions_reused": interactions_reused,
+        "sessions_reused": sessions_reused,
+        "corpus_reused": corpus_reused,
     }
 
 
@@ -971,6 +1036,8 @@ def prepare(
     skip_synthetic: bool = False,
     candidate_limit: int = 0,
     local_db: bool = False,
+    months: int = 0,
+    commit: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     started = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -993,173 +1060,226 @@ def prepare(
     duckdb_temp = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
     con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
-        real = _real_recordings(
-            con,
-            raw_dir / "spark",
-            limit=0 if dev else candidate_limit,
+        tracks_ready = (
+            not dev
+            and (out_dir / "tracks.complete").exists()
+            and (out_dir / "tracks.parquet").exists()
+            and (out_dir / "artists.parquet").exists()
         )
-        log.info("real recordings: %s candidates", f"{real.height:,}")
-
-        wanted = set(real["recording_mbid"].to_list())
-        metadata, artist_tags = load_recording_metadata(
-            raw_dir / "mb" / "recording.jsonl",
-            wanted,
-        )
-        canonical_path = raw_dir / "mb" / "canonical.csv"
-        if not canonical_path.exists():
-            canonical_path = raw_dir / "mb" / "canonical_sample.csv"
-        canonical = load_canonical_metadata(con, canonical_path, wanted)
-
-        real = _merge_track_metadata(real, metadata, canonical, artist_tags)
-        synth_tracks = pl.DataFrame()
-        synth_listens = pl.DataFrame()
-        if dev and not skip_synthetic:
-            synth_tracks, synth_listens = _synthetic_catalog()
-        if synth_tracks.height:
-            # Synthetic rows already carry listener/play counts after aggregation.
-            counts = synth_listens.group_by("recording_mbid").agg(
-                pl.col("user_id").n_unique().alias("listener_count"),
-                pl.len().alias("play_count"),
-            )
-            synth_tracks = synth_tracks.join(counts, on="recording_mbid", how="left").with_columns(
-                pl.col("listener_count").fill_null(0),
-                pl.col("play_count").fill_null(0),
-            )
-            synth_tracks = synth_tracks.with_columns(
-                pl.col("release_year").cast(pl.Int64)
-            )
+        candidates_reused = False
+        tracks_reused = tracks_ready
+        if tracks_ready:
+            tracks = pl.read_parquet(out_dir / "tracks.parquet")
+            artists = pl.read_parquet(out_dir / "artists.parquet")
+            synth_tracks = pl.DataFrame()
+            synth_listens = pl.DataFrame()
+            log.info("tracks checkpoint: reusing %s tracks", f"{tracks.height:,}")
         else:
-            synth_tracks = pl.DataFrame(
-                schema={
-                    "recording_mbid": pl.String,
-                    "artist_name": pl.String,
-                    "artist_mbid": pl.String,
-                    "title": pl.String,
-                    "release_name": pl.String,
-                    "release_mbid": pl.String,
-                    "isrc": pl.String,
-                    "tags": pl.List(pl.String),
-                    "release_year": pl.Int64,
-                    "is_anchor": pl.Boolean,
-                    "source": pl.String,
-                    "genre": pl.String,
-                    "listener_count": pl.Int64,
-                    "play_count": pl.Int64,
-                }
-            )
-
-        tracks = (
-            real
-            if synth_tracks.height == 0
-            else pl.concat([real, synth_tracks], how="diagonal_relaxed")
-        )
-        tracks = tracks.with_columns(
-            pl.col("release_year").cast(pl.Int64, strict=False),
-            pl.col("is_anchor").fill_null(False),
-            pl.col("tags").fill_null([]),
-        )
-        synthetic_rows = tracks.filter(pl.col("source") == "synthetic").height
-        if not dev and synthetic_rows:
-            raise RuntimeError(
-                "synthetic tracks reached a production prepare run; refusing to continue"
-            )
-        tracks = _select_tracks(tracks, target_tracks, min_listeners)
-        log.info("selected tracks: %s", f"{tracks.height:,}")
-        tracks, artists = _add_ids(tracks)
-
-        # Fill missing release years from MusicBrainz core/derived dumps when available.
-        years_file = out_dir / "release_years.parquet"
-        if not years_file.exists():
-            release_mbids = set(
-                tracks.filter(pl.col("release_mbid").is_not_null())
-                .get_column("release_mbid")
-                .unique()
-                .to_list()
-            )
-            _release_year_from_dumps(
-                release_mbids,
-                raw_dir / "mb" / "mbdump.tar.bz2",
-                raw_dir / "mb" / "mbdump-derived.tar.bz2",
-                con,
-                years_file,
-            )
-        if years_file.exists():
-            con.register("year_lookup", pl.read_parquet(years_file).to_arrow())
-            con.register("tracks_with_release", tracks.select("track_id", "release_mbid").to_arrow())
-            years = {
-                row[0]: row[1]
-                for row in con.execute(
-                    """
-                    SELECT t.track_id, y.release_year
-                    FROM tracks_with_release t
-                    JOIN year_lookup y USING (release_mbid)
-                    WHERE t.release_mbid IS NOT NULL
-                    """
-                ).fetchall()
+            _create_listens_view(con, raw_dir / "spark", months=months)
+            candidates_path = out_dir / "candidates.parquet"
+            candidates_meta_path = out_dir / "candidates.meta.json"
+            expected_candidates_meta = {
+                "months": months,
+                "limit": 0 if dev else candidate_limit,
             }
-            con.unregister("year_lookup")
-            con.unregister("tracks_with_release")
-            if years:
-                tracks = tracks.with_columns(
-                    pl.coalesce(
-                        pl.col("release_year"),
-                        pl.col("track_id").replace_strict(years, default=None, return_dtype=pl.Int64),
-                    ).alias("release_year")
+            candidates_reused = False
+            if candidates_path.exists() and candidates_meta_path.exists():
+                cached_meta = json.loads(candidates_meta_path.read_text(encoding="utf-8"))
+                candidates_reused = cached_meta == expected_candidates_meta
+            if candidates_reused:
+                real = pl.read_parquet(candidates_path)
+                log.info("candidates checkpoint: reusing %s rows", f"{real.height:,}")
+            else:
+                real = _real_recordings(
+                    con,
+                    raw_dir / "spark",
+                    limit=0 if dev else candidate_limit,
+                    months=months,
                 )
-                tracks = tracks.with_columns(
-                    pl.col("release_year")
-                    .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
-                    .alias("era_bucket")
+                log.info("real recordings: %s candidates", f"{real.height:,}")
+                real.write_parquet(candidates_path, compression="zstd")
+                candidates_meta_path.write_text(
+                    json.dumps(expected_candidates_meta, indent=2) + "\n",
+                    encoding="utf-8",
                 )
+                if commit is not None:
+                    commit()
+
+            wanted = set(real["recording_mbid"].to_list())
+            metadata, artist_tags = load_recording_metadata(
+                raw_dir / "mb" / "recording.jsonl",
+                wanted,
+            )
+            canonical_path = raw_dir / "mb" / "canonical.csv"
+            if not canonical_path.exists():
+                canonical_path = raw_dir / "mb" / "canonical_sample.csv"
+            canonical = load_canonical_metadata(con, canonical_path, wanted)
+
+            real = _merge_track_metadata(real, metadata, canonical, artist_tags)
+            synth_tracks = pl.DataFrame()
+            synth_listens = pl.DataFrame()
+            if dev and not skip_synthetic:
+                synth_tracks, synth_listens = _synthetic_catalog()
+            if synth_tracks.height:
+                # Synthetic rows already carry listener/play counts after aggregation.
+                counts = synth_listens.group_by("recording_mbid").agg(
+                    pl.col("user_id").n_unique().alias("listener_count"),
+                    pl.len().alias("play_count"),
+                )
+                synth_tracks = synth_tracks.join(counts, on="recording_mbid", how="left").with_columns(
+                    pl.col("listener_count").fill_null(0),
+                    pl.col("play_count").fill_null(0),
+                )
+                synth_tracks = synth_tracks.with_columns(
+                    pl.col("release_year").cast(pl.Int64)
+                )
+            else:
+                synth_tracks = pl.DataFrame(
+                    schema={
+                        "recording_mbid": pl.String,
+                        "artist_name": pl.String,
+                        "artist_mbid": pl.String,
+                        "title": pl.String,
+                        "release_name": pl.String,
+                        "release_mbid": pl.String,
+                        "isrc": pl.String,
+                        "tags": pl.List(pl.String),
+                        "release_year": pl.Int64,
+                        "is_anchor": pl.Boolean,
+                        "source": pl.String,
+                        "genre": pl.String,
+                        "listener_count": pl.Int64,
+                        "play_count": pl.Int64,
+                    }
+                )
+
+            tracks = (
+                real
+                if synth_tracks.height == 0
+                else pl.concat([real, synth_tracks], how="diagonal_relaxed")
+            )
+            tracks = tracks.with_columns(
+                pl.col("release_year").cast(pl.Int64, strict=False),
+                pl.col("is_anchor").fill_null(False),
+                pl.col("tags").fill_null([]),
+            )
+            synthetic_rows = tracks.filter(pl.col("source") == "synthetic").height
+            if not dev and synthetic_rows:
+                raise RuntimeError(
+                    "synthetic tracks reached a production prepare run; refusing to continue"
+                )
+            tracks = _select_tracks(tracks, target_tracks, min_listeners)
+            log.info("selected tracks: %s", f"{tracks.height:,}")
+            tracks, artists = _add_ids(tracks)
+
+            # Fill missing release years from MusicBrainz core/derived dumps when available.
+            years_file = out_dir / "release_years.parquet"
+            if not years_file.exists():
+                release_mbids = set(
+                    tracks.filter(pl.col("release_mbid").is_not_null())
+                    .get_column("release_mbid")
+                    .unique()
+                    .to_list()
+                )
+                _release_year_from_dumps(
+                    release_mbids,
+                    raw_dir / "mb" / "mbdump.tar.bz2",
+                    raw_dir / "mb" / "mbdump-derived.tar.bz2",
+                    con,
+                    years_file,
+                )
+            if years_file.exists():
+                con.register("year_lookup", pl.read_parquet(years_file).to_arrow())
+                con.register("tracks_with_release", tracks.select("track_id", "release_mbid").to_arrow())
+                years = {
+                    row[0]: row[1]
+                    for row in con.execute(
+                        """
+                        SELECT t.track_id, y.release_year
+                        FROM tracks_with_release t
+                        JOIN year_lookup y USING (release_mbid)
+                        WHERE t.release_mbid IS NOT NULL
+                        """
+                    ).fetchall()
+                }
+                con.unregister("year_lookup")
+                con.unregister("tracks_with_release")
+                if years:
+                    tracks = tracks.with_columns(
+                        pl.coalesce(
+                            pl.col("release_year"),
+                            pl.col("track_id").replace_strict(years, default=None, return_dtype=pl.Int64),
+                        ).alias("release_year")
+                    )
+                    tracks = tracks.with_columns(
+                        pl.col("release_year")
+                        .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
+                        .alias("era_bucket")
+                    )
+                else:
+                    tracks = tracks.with_columns(
+                        pl.col("release_year")
+                        .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
+                        .alias("era_bucket")
+                    )
             else:
                 tracks = tracks.with_columns(
                     pl.col("release_year")
                     .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
                     .alias("era_bucket")
                 )
-        else:
+
             tracks = tracks.with_columns(
-                pl.col("release_year")
-                .map_elements(lambda year: decade_bucket(year), return_dtype=pl.String)
-                .alias("era_bucket")
+                pl.col("tags")
+                .map_elements(lambda values: tags_to_str(values), return_dtype=pl.String)
+                .alias("tags"),
+                pl.col("title").fill_null(""),
+                pl.col("artist_name").fill_null("Unknown Artist"),
+                pl.col("isrc").cast(pl.String, strict=False),
+                pl.col("recording_mbid").cast(pl.String),
             )
+            tracks = tracks.unique(subset=["track_id"], keep="first").sort("track_id")
+            artists = artists.sort("artist_id")
 
-        tracks = tracks.with_columns(
-            pl.col("tags")
-            .map_elements(lambda values: tags_to_str(values), return_dtype=pl.String)
-            .alias("tags"),
-            pl.col("title").fill_null(""),
-            pl.col("artist_name").fill_null("Unknown Artist"),
-            pl.col("isrc").cast(pl.String, strict=False),
-            pl.col("recording_mbid").cast(pl.String),
+            tracks.select(
+                "track_id",
+                "recording_mbid",
+                "isrc",
+                "artist_id",
+                "artist_key",
+                "artist_mbid",
+                "artist_name",
+                "title",
+                "norm_artist",
+                "norm_title",
+                "norm_key",
+                "release_year",
+                "era_bucket",
+                "popularity",
+                "tags",
+                "listener_count",
+                "play_count",
+                "is_anchor",
+                "source",
+            ).write_parquet(out_dir / "tracks.parquet", compression="zstd")
+            artists.write_parquet(out_dir / "artists.parquet", compression="zstd")
+            for stale in (
+                "track_index.parquet",
+                "indexed.parquet",
+                "indexed.complete",
+                "interactions.parquet",
+                "sessions.parquet",
+                "sessions.txt",
+            ):
+                (out_dir / stale).unlink(missing_ok=True)
+            (out_dir / "tracks.complete").write_text(iso_z(utc_now()), encoding="utf-8")
+            if commit is not None:
+                commit()
+
+        _create_listens_view(con, raw_dir / "spark", months=months)
+        stats = _write_sessions_and_interactions(
+            con, tracks, synth_listens, out_dir, commit=commit
         )
-        tracks = tracks.unique(subset=["track_id"], keep="first").sort("track_id")
-        artists = artists.sort("artist_id")
-
-        tracks.select(
-            "track_id",
-            "recording_mbid",
-            "isrc",
-            "artist_id",
-            "artist_key",
-            "artist_mbid",
-            "artist_name",
-            "title",
-            "norm_artist",
-            "norm_title",
-            "norm_key",
-            "release_year",
-            "era_bucket",
-            "popularity",
-            "tags",
-            "listener_count",
-            "play_count",
-            "is_anchor",
-            "source",
-        ).write_parquet(out_dir / "tracks.parquet", compression="zstd")
-        artists.write_parquet(out_dir / "artists.parquet", compression="zstd")
-
-        stats = _write_sessions_and_interactions(con, tracks, synth_listens, out_dir)
         anchor_keys = [norm_key(anchor.artist, anchor.title) for anchor in ANCHORS]
         anchor_present = tracks.filter(pl.col("norm_key").is_in(anchor_keys)).height
         report = {
@@ -1173,6 +1293,9 @@ def prepare(
             "synthetic_disabled": not dev,
             "duckdb_temp_dir": str(duckdb_temp),
             "duckdb_memory_limit": memory_limit,
+            "months": months,
+            "candidates_reused": candidates_reused,
+            "tracks_reused": tracks_reused,
             "listener_counts": "approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
             "candidate_limit": candidate_limit or None,
@@ -1205,6 +1328,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tier", choices=sorted(TIER_TARGETS), default="lite")
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--target-tracks", type=int, default=0)
+    parser.add_argument("--candidate-limit", type=int, default=0)
+    parser.add_argument("--months", type=int, default=0)
     parser.add_argument("--min-listeners", type=int, default=-1)
     parser.add_argument("--memory-limit", default="4GB")
     parser.add_argument("--threads", type=int, default=0)
@@ -1222,6 +1347,8 @@ def main(argv: list[str] | None = None) -> int:
         tier=args.tier,
         dev=args.dev,
         target_tracks=args.target_tracks,
+        candidate_limit=args.candidate_limit,
+        months=args.months,
         min_listeners=args.min_listeners,
         memory_limit=args.memory_limit,
         threads=args.threads or None,

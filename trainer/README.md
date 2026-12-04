@@ -59,9 +59,10 @@ The Modal app is split into four resumable stages on the persistent
 1. `stage_fetch` inspects the Spark tar, builds a byte-offset index and
    downloads only missing shards. Complete files are skipped, partial files
    resume with HTTP ranges, and the volume is committed during the download.
-2. `stage_prepare` prepares the Deep tier on the local ephemeral disk, then
-   derives Lite from the same prepared parquet files. Raw dumps stay on the
-   volume until both prepared tiers exist.
+2. `stage_prepare` supports `mini`, `lite` and `deep`. Mini is 100,000 tracks,
+   64 dimensions and a 6 month listen window. Lite and Deep use a 24 month
+   window. Lite is derived from the Deep prepared parquet files. Raw dumps stay
+   on the volume until the requested prepared tiers exist.
 3. `stage_train_eval` runs on an L4 GPU, writes `bundle/`, the tar,
    `evaluate.json` and reports under `artifacts/{dump_id}/{tier}/`.
 4. `stage_publish` refuses to upload unless `evaluate.json` says PASS, then
@@ -73,20 +74,27 @@ raw dumps after prepare.
 
 Memory and disk are bounded at every stage:
 
-- Deep prepare uses DuckDB `memory_limit=32GB` plus a `temp_directory` on the
-  local ephemeral disk, never on the network volume.
+- Prepare uses DuckDB `memory_limit=36GB` plus `temp_directory=/tmp/duckdb_tmp`
+  on the local 512 GiB ephemeral disk, never on the network volume.
+- Prepare checkpoints `candidates.parquet`, `tracks.parquet`, `indexed.parquet`,
+  `interactions.parquet`, `sessions.parquet` and `sessions.txt`, and commits the
+  volume after each completed substep. A preempted or restarted stage skips
+  checkpoints that already exist.
 - The listens ranking keeps a bounded candidate pool inside DuckDB before the
   result is materialized in Python.
 - Recording metadata is filtered to the candidate MBIDs before it is stored.
 - Sessions are written to a disk-backed `sessions.txt` corpus. Gensim streams
   one line per session instead of loading every session into a Python list.
+  Mini and Lite cap the number of sessions used by Item2Vec so the L4 is not
+  idle for long CPU-only periods.
 - Lite is derived from Deep by selecting the top tracks and filtering the
   interactions and sessions with DuckDB. The recommendation algorithm itself
   is unchanged.
 
 Stable publishes write to the repository root. Beta publishes write
-`beta/melodybrain-lite.tar.zst`, `beta/melodybrain-deep.tar.zst` and
-`beta/manifest.json`, so a beta run cannot replace a stable release. Both
+`beta/melodybrain-mini.tar.zst`, `beta/melodybrain-lite.tar.zst`,
+`beta/melodybrain-deep.tar.zst` and `beta/manifest.json`, so a beta run cannot
+replace a stable release. Both
 channels upload the dataset card and squash the Git LFS history after a
 confirmed upload. Smoke publishes use `beta/smoke/` and never overwrite the
 real beta artifacts.

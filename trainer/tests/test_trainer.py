@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import tarfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -281,6 +281,90 @@ def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
         ).fetchone()[0] == 2
     finally:
         con.close()
+
+
+def test_real_recordings_applies_recent_month_window(tmp_path: Path) -> None:
+    import duckdb
+
+    spark = tmp_path / "spark"
+    spark.mkdir()
+    now = datetime.now()
+    rows = []
+    for recording, days_ago in (("old", 240), ("recent", 10)):
+        rows.append(
+            {
+                "listened_at": now - timedelta(days=days_ago),
+                "user_id": 1,
+                "recording_mbid": recording,
+                "artist_name": "Artist",
+                "recording_name": recording,
+                "release_mbid": None,
+                "release_name": None,
+                "artist_credit_mbids": ["artist-1"],
+            }
+        )
+    pl.DataFrame(rows).write_parquet(spark / "0.parquet")
+    con = duckdb.connect()
+    try:
+        frame = _real_recordings(con, spark, months=6)
+    finally:
+        con.close()
+
+    assert frame.height == 1
+    assert frame["recording_mbid"].to_list() == ["recent"]
+
+
+def test_prepare_reuses_candidates_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = tmp_path / "raw"
+    prepared = tmp_path / "prepared"
+    (raw / "spark").mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "listened_at": [
+                datetime(2026, 1, 1, 0, 0),
+                datetime(2026, 1, 1, 0, 1),
+                datetime(2026, 1, 2, 0, 0),
+            ],
+            "user_id": [1, 1, 2],
+            "recording_mbid": ["rec-1", "rec-2", "rec-3"],
+            "artist_name": ["Artist One", "Artist Two", "Artist Three"],
+            "recording_name": ["Track One", "Track Two", "Track Three"],
+            "release_mbid": [None, None, None],
+            "release_name": [None, None, None],
+            "artist_credit_mbids": [["artist-1"], ["artist-2"], ["artist-3"]],
+        }
+    ).write_parquet(raw / "spark" / "0.parquet")
+
+    first = prepare(
+        raw,
+        prepared,
+        tier="lite",
+        dev=False,
+        target_tracks=3,
+        min_listeners=1,
+        memory_limit="1GB",
+        threads=2,
+    )
+    assert first["candidates_reused"] is False
+    for name in ("tracks.complete", "tracks.parquet", "artists.parquet"):
+        (prepared / name).unlink()
+
+    def fail(*args, **kwargs):
+        raise AssertionError("the candidates checkpoint should be reused")
+
+    monkeypatch.setattr("src.prepare._real_recordings", fail)
+    second = prepare(
+        raw,
+        prepared,
+        tier="lite",
+        dev=False,
+        target_tracks=3,
+        min_listeners=1,
+        memory_limit="1GB",
+        threads=2,
+    )
+    assert second["candidates_reused"] is True
+    assert second["tracks"] == 3
 
 
 def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:

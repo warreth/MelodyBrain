@@ -19,7 +19,7 @@ from .utils import setup_logging, write_json
 
 log = logging.getLogger("melodybrain.evaluate")
 
-TIER_TARGETS = {"lite": 1_000_000, "deep": 5_000_000}
+TIER_TARGETS = {"mini": 100_000, "lite": 1_000_000, "deep": 5_000_000}
 
 
 def evaluate_bundle(

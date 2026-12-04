@@ -22,7 +22,7 @@ from src.pipeline import PipelineFailed, run_pipeline
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", action="store_true", help="fast bounded sample run")
-    parser.add_argument("--tier", choices=("lite", "deep"), default="lite")
+    parser.add_argument("--tier", choices=("mini", "lite", "deep"), default="lite")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--version", default="")
     parser.add_argument("--spark-shards", type=int, default=40)
@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--canonical-rows", type=int, default=30_000)
     parser.add_argument("--max-spark-shards", type=int, default=150_000)
     parser.add_argument("--target-tracks", type=int, default=0)
+    parser.add_argument("--months", type=int, default=0)
     parser.add_argument("--repo-id", default="wa-th/melodybrain-models")
     parser.add_argument("--gpu", action="store_true")
     parser.add_argument("--publish", action="store_true")
@@ -61,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             canonical_rows=args.canonical_rows,
             max_spark_shards=args.max_spark_shards,
             target_tracks=args.target_tracks,
+            months=args.months,
             skip_fetch=args.skip_fetch,
             skip_prepare=args.skip_prepare,
             skip_train=args.skip_train,

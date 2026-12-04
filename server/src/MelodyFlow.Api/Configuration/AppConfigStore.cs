@@ -20,6 +20,40 @@ public sealed class AppSettings
     public string UpdateChannel { get; set; } = "stable";
 }
 
+public sealed class SettingsResponse
+{
+    public string MusicServerProvider { get; init; } = "none";
+    public string? MusicServerUrl { get; init; }
+    public bool MusicServerApiKeyConfigured { get; init; }
+    public bool MusicServerPasswordConfigured { get; init; }
+    public string? MusicServerUsername { get; init; }
+    public string? MusicServerUserId { get; init; }
+    public string DownloaderProvider { get; init; } = "none";
+    public string? DownloaderUrl { get; init; }
+    public bool DownloaderApiKeyConfigured { get; init; }
+    public string DownloadFormat { get; init; } = "opus";
+    public string DownloadTarget { get; init; } = "discovery";
+    public string ModelTier { get; init; } = "lite";
+    public string UpdateChannel { get; init; } = "stable";
+
+    public static SettingsResponse From(AppSettings settings) => new()
+    {
+        MusicServerProvider = settings.MusicServerProvider,
+        MusicServerUrl = settings.MusicServerUrl,
+        MusicServerApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerApiKey),
+        MusicServerPasswordConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerPassword),
+        MusicServerUsername = settings.MusicServerUsername,
+        MusicServerUserId = settings.MusicServerUserId,
+        DownloaderProvider = settings.DownloaderProvider,
+        DownloaderUrl = settings.DownloaderUrl,
+        DownloaderApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.DownloaderApiKey),
+        DownloadFormat = settings.DownloadFormat,
+        DownloadTarget = settings.DownloadTarget,
+        ModelTier = settings.ModelTier,
+        UpdateChannel = settings.UpdateChannel,
+    };
+}
+
 public sealed record LibraryMatch(
     string Provider,
     string ServerTrackId,
@@ -60,13 +94,14 @@ public sealed class AppConfigStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _connectionString;
+    private readonly object _writeGate = new();
 
     public AppConfigStore(string path)
     {
         var fullPath = System.IO.Path.GetFullPath(path);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(fullPath) ?? ".");
         _connectionString =
-            $"Data Source={fullPath};Cache=Shared;Pooling=True;Default Timeout=5";
+            $"Data Source={fullPath};Cache=Shared;Pooling=True;Default Timeout=30";
         Initialize();
     }
 
@@ -121,6 +156,11 @@ public sealed class AppConfigStore
     {
         var connection = new SqliteConnection(_connectionString);
         connection.Open();
+        using var command = connection.CreateCommand();
+        // WAL lets readers proceed during writes. The timeout handles the
+        // remaining writer collisions from the queue and library sync.
+        command.CommandText = "PRAGMA busy_timeout = 15000; PRAGMA synchronous = NORMAL;";
+        command.ExecuteNonQuery();
         return connection;
     }
 
@@ -150,17 +190,28 @@ public sealed class AppConfigStore
 
     public void SaveSettings(AppSettings settings)
     {
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO settings(key, value) VALUES ('app', $value)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            """;
-        command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings, JsonOptions));
-        command.ExecuteNonQuery();
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('app', $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings, JsonOptions));
+            command.ExecuteNonQuery();
+        }
     }
 
     public void ReplaceLibrary(string provider, IReadOnlyList<LibraryMatch> matches)
+    {
+        lock (_writeGate)
+        {
+            ReplaceLibraryCore(provider, matches);
+        }
+    }
+
+    private void ReplaceLibraryCore(string provider, IReadOnlyList<LibraryMatch> matches)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -301,6 +352,14 @@ public sealed class AppConfigStore
 
     public void SaveDownloadJob(DownloadJobRecord job)
     {
+        lock (_writeGate)
+        {
+            SaveDownloadJobCore(job);
+        }
+    }
+
+    private void SaveDownloadJobCore(DownloadJobRecord job)
+    {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
@@ -349,6 +408,26 @@ public sealed class AppConfigStore
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT * FROM download_jobs ORDER BY created_at DESC LIMIT $limit";
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 200));
+        using var reader = command.ExecuteReader();
+        var result = new List<DownloadJobRecord>();
+        while (reader.Read())
+        {
+            result.Add(ReadDownloadJob(reader));
+        }
+        return result;
+    }
+
+    public IReadOnlyList<DownloadJobRecord> GetPendingDownloadJobs(int limit = 200)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT * FROM download_jobs
+            WHERE status IN ('queued', 'downloading')
+            ORDER BY created_at ASC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
         using var reader = command.ExecuteReader();
         var result = new List<DownloadJobRecord>();
         while (reader.Read())

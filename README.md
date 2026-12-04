@@ -34,22 +34,40 @@ Both tiers use the same bundle format and API contract.
 
 ## Quick start
 
+1. Download a Lite or Deep bundle from the Hugging Face dataset and unpack it
+   into `./model`.
+2. Copy `.env.example` to `.env` and keep `MODEL_PATH=./model` and
+   `MODEL_MANIFEST_PATH=./model`.
+3. Start the stack with `docker compose up -d --build`.
+
+Open <http://localhost:8080>. The API binds to `127.0.0.1` by default. The
+Model Manager can check for and install a newer release once the service is
+running.
+
+The stack creates a shared Docker network named `melodyflow`. MelodyBridge is
+optional and uses the `bridge` profile:
+
 ```bash
-cp .env.example .env
-docker compose up -d
+docker compose --profile bridge up -d --build
 ```
 
-Open <http://localhost:8080>. Download a Lite or Deep bundle, point `MODEL_PATH`
-at the unpacked bundle directory and `MODEL_MANIFEST_PATH` at the directory that
-contains `manifest.json`, then start the stack. The Model Manager can also check
-for and install a newer release once the service is running.
-
-The stack creates a shared Docker network named `melodyflow`. The MelodyFlow
-container reaches the optional MelodyBridge service at
-`http://melodybridge:8080`. Set `MELODYBRIDGE_IMAGE` and
-`MELODYBRIDGE_API_KEY` in `.env` for the bridge image and key you use.
+Set `DOWNLOADER_URL=http://melodybridge:8080` in `.env` or configure the URL in
+Settings. Set `MELODYBRIDGE_IMAGE` and `MELODYBRIDGE_API_KEY` for the bridge
+image and key you use.
 
 Data is stored in the `melodyflow_data` and `melodyflow_models` volumes.
+
+## Security
+
+MelodyFlow has no user accounts and no built-in authentication. Keep
+`MELODYFLOW_BIND=127.0.0.1` for a single-machine install. If you expose the API
+to a LAN or the internet, put it behind a reverse proxy that enforces
+authentication and TLS, and restrict access to trusted clients.
+
+The API stores Jellyfin, Navidrome and downloader credentials in
+`app_config.sqlite`. The settings API masks secrets in responses. Protect and
+back up the `melodyflow_data` volume. The container runs as the unprivileged
+`app` user.
 
 ## Downloader contract
 

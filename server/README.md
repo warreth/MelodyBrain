@@ -89,13 +89,18 @@ The web app has three working views: Discover, Playlist extender and Settings. I
 
 ## Docker
 
+From the repository root:
+
 ```bash
 cp .env.example .env
-docker compose up --build
+docker compose up -d --build
 ```
 
-The app listens on `MELODYFLOW_PORT` (8080 by default). `melodyflow` and
-`melodybridge` share the `melodyflow` network, and the default downloader URL
-is `http://melodybridge:8080`. Set `MELODYBRIDGE_IMAGE` to the image you use.
-The runtime image is Debian-based `mcr.microsoft.com/dotnet/aspnet:8.0`; the
-native USearch libraries come from the NuGet runtime assets.
+The app listens on `MELODYFLOW_BIND:MELODYFLOW_PORT`, which defaults to
+`127.0.0.1:8080`. MelodyBridge is optional and uses the `bridge` profile:
+`docker compose --profile bridge up -d --build`. Set `DOWNLOADER_URL` to
+`http://melodybridge:8080` or configure it in Settings.
+
+The runtime image is Debian `bookworm-slim` and installs the native USearch
+runtime dependencies explicitly. It runs as the unprivileged `app` user. The
+native USearch and SQLite libraries come from the NuGet runtime assets.

@@ -544,27 +544,40 @@ def _download_index_shard(
     if target.exists() and target.stat().st_size == expected:
         return {"name": target.name, "status": "skipped", "bytes": 0}
     part = target.with_name(target.name + ".part")
-    existing = part.stat().st_size if part.exists() else 0
-    if existing > expected:
-        part.unlink()
-        existing = 0
-    start = int(entry["offset"]) + existing
-    end = int(entry["offset"]) + expected - 1
-    with httpx.stream(
-        "GET",
-        url,
-        headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT},
-        timeout=httpx.Timeout(120.0, connect=30.0),
-        follow_redirects=True,
-    ) as response:
-        if response.status_code != 206:
-            raise FetchError(
-                f"shard {entry['name']} range failed: HTTP {response.status_code}"
-            )
-        mode = "ab" if existing else "wb"
-        with part.open(mode) as handle:
-            for chunk in response.iter_bytes(8 * 1024 * 1024):
-                handle.write(chunk)
+    last_error = ""
+    for attempt in range(1, 9):
+        existing = part.stat().st_size if part.exists() else 0
+        if existing > expected:
+            part.unlink()
+            existing = 0
+        start = int(entry["offset"]) + existing
+        end = int(entry["offset"]) + expected - 1
+        try:
+            with httpx.stream(
+                "GET",
+                url,
+                headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT},
+                timeout=httpx.Timeout(120.0, connect=30.0),
+                follow_redirects=True,
+            ) as response:
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    last_error = f"HTTP {response.status_code}"
+                elif response.status_code != 206:
+                    raise FetchError(
+                        f"shard {entry['name']} range failed: HTTP {response.status_code}"
+                    )
+                else:
+                    mode = "ab" if existing else "wb"
+                    with part.open(mode) as handle:
+                        for chunk in response.iter_bytes(8 * 1024 * 1024):
+                            handle.write(chunk)
+                    break
+        except (httpx.HTTPError, OSError) as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+        if attempt < 8:
+            time.sleep(min(2 * attempt, 30))
+    else:
+        raise FetchError(f"shard {entry['name']} failed after retries: {last_error}")
     if part.stat().st_size != expected:
         raise FetchError(
             f"shard {entry['name']} incomplete: {part.stat().st_size} != {expected}"

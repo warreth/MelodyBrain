@@ -162,7 +162,7 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
         report = fetch.fetch_full(
             sources,
             raw_dir,
-            workers=8,
+            workers=4,
             commit=CACHE.commit,
             commit_every=20,
         )

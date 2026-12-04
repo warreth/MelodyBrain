@@ -187,7 +187,7 @@ def stage_fetch(tier: str = "smoke", dump_id: str = "") -> dict[str, Any]:
     cpu=16,
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
-    timeout=3 * 60 * 60,
+    timeout=8 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_prepare(dump_id: str, tier: str = "full") -> dict[str, Any]:
@@ -318,7 +318,7 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     cpu=16,
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
-    timeout=3 * 60 * 60,
+    timeout=6 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_train_eval(

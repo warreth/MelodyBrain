@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
 import tarfile
 import tempfile
@@ -35,6 +36,7 @@ from .utils import (
     norm_key,
     normalize_text,
     parse_year,
+    primary_artist_key,
     setup_logging,
     split_tags,
     tags_to_str,
@@ -181,8 +183,24 @@ def load_recording_metadata(
             if artist_name and tags:
                 key = normalize_text(artist_name)
                 artist_tags.setdefault(key, tags)
+    if wanted_mbids and total:
+        coverage = len(by_mbid) / max(len(wanted_mbids), 1)
+        if coverage < 0.01:
+            log.warning(
+                "recording JSON covers only %.3f%% of the candidate MBIDs; "
+                "the MusicBrainz core dump is the authoritative source",
+                coverage * 100,
+            )
     log.info("recording metadata: %s rows parsed, %s usable", total, len(by_mbid))
     return by_mbid, artist_tags
+
+
+def _first_artist_mbid(value: Any) -> str | None:
+    """MusicBrainz stores credit artist ids as comma separated text."""
+    if value is None:
+        return None
+    first = re.split(r"[;,]", str(value).strip(), maxsplit=1)[0].strip()
+    return first or None
 
 
 def load_canonical_metadata(
@@ -223,7 +241,7 @@ def load_canonical_metadata(
     for mbid, artist_name, title, artist_mbids, release_mbid, release_name, _score in rows:
         if not mbid:
             continue
-        artist_mbid = (artist_mbids or "").split(";")[0].strip() or None
+        artist_mbid = _first_artist_mbid(artist_mbids)
         result[str(mbid)] = {
             "artist_name": artist_name,
             "title": title,
@@ -249,6 +267,265 @@ def _iter_tar_text(handle: Any) -> Iterator[str]:
             yield line.decode("utf-8", errors="replace")
     if pending:
         yield pending.decode("utf-8", errors="replace")
+
+
+def _stream_mb_tables(
+    tar_path: Path,
+    handlers: dict[str, Callable[[Any], None]],
+    *,
+    stop_after: str,
+) -> bool:
+    """Stream selected MusicBrainz COPY tables and stop after one member."""
+    if not tar_path.exists():
+        return False
+    seen = False
+    with tarfile.open(tar_path, mode="r|bz2") as archive:
+        for member in archive:
+            handler = handlers.get(member.name)
+            if handler is not None:
+                handle = archive.extractfile(member)
+                if handle is not None:
+                    handler(handle)
+                    seen = True
+            if member.name == stop_after:
+                break
+    return seen
+
+
+def _top_tags(pairs: list[tuple[int, int]], names: dict[int, str]) -> list[str]:
+    counter: Counter[str] = Counter()
+    for tag_id, count in pairs:
+        name = names.get(tag_id)
+        if name:
+            counter[name] += max(count, 1)
+    return [name for name, _ in counter.most_common(8)]
+
+
+def load_mb_metadata(
+    core_tar: Path,
+    derived_tar: Path,
+    wanted_mbids: set[str],
+    wanted_artist_mbids: set[str],
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]], dict[str, int]]:
+    """Join ISRCs, redirects and tags from the MusicBrainz mbdump tables.
+
+    The core dump is streamed twice: one pass builds the numeric id mapping
+    (including redirect targets), the second pass filters the ISRC and artist
+    tables against that mapping. The derived dump is streamed once and keeps
+    tag rows only for candidates, so memory stays bounded by the candidate
+    pool instead of the full MusicBrainz database.
+    """
+    wanted = {str(value) for value in wanted_mbids if value}
+    wanted_artists = {str(value) for value in wanted_artist_mbids if value}
+    if not wanted or not core_tar.exists():
+        return {}, {}, {"source": "none", "recordings": 0, "isrc": 0, "tags": 0}
+
+    started = time.time()
+    gid_to_id: dict[str, int] = {}
+    redirects: dict[str, int] = {}
+    recording_names: dict[int, str] = {}
+    artist_ids: dict[int, str] = {}
+    isrc_by_id: dict[int, str] = {}
+    recording_tags: dict[int, list[tuple[int, int]]] = {}
+    artist_tags: dict[int, list[tuple[int, int]]] = {}
+    tag_names: dict[int, str] = {}
+
+    def read_recording(handle: Any) -> None:
+        for raw in _iter_tar_text(handle):
+            parts = raw.split("\t")
+            if len(parts) < 4:
+                continue
+            gid = parts[1]
+            if gid not in wanted:
+                continue
+            try:
+                recording_id = int(parts[0])
+            except ValueError:
+                continue
+            gid_to_id[gid] = recording_id
+            if len(parts) > 2 and parts[2]:
+                recording_names[recording_id] = parts[2]
+
+    def read_redirect(handle: Any) -> None:
+        for raw in _iter_tar_text(handle):
+            parts = raw.split("\t")
+            if len(parts) < 2:
+                continue
+            gid = parts[0]
+            if gid not in wanted or gid in gid_to_id:
+                continue
+            try:
+                redirects[gid] = int(parts[1])
+            except ValueError:
+                continue
+
+    _stream_mb_tables(
+        core_tar,
+        {
+            "mbdump/recording": read_recording,
+            "mbdump/recording_gid_redirect": read_redirect,
+        },
+        stop_after="mbdump/recording_gid_redirect",
+    )
+    wanted_ids = set(gid_to_id.values()) | set(redirects.values())
+    log.info(
+        "mbdump: %s recording ids, %s redirects, %s target ids",
+        f"{len(gid_to_id):,}",
+        f"{len(redirects):,}",
+        f"{len(wanted_ids):,}",
+    )
+
+    def read_artist(handle: Any) -> None:
+        for raw in _iter_tar_text(handle):
+            parts = raw.split("\t")
+            if len(parts) < 2:
+                continue
+            gid = parts[1]
+            if gid not in wanted_artists:
+                continue
+            try:
+                artist_ids[int(parts[0])] = gid
+            except ValueError:
+                continue
+
+    def read_isrc(handle: Any) -> None:
+        for raw in _iter_tar_text(handle):
+            parts = raw.split("\t")
+            if len(parts) < 3:
+                continue
+            try:
+                recording_id = int(parts[1])
+            except ValueError:
+                continue
+            if recording_id not in wanted_ids:
+                continue
+            value = parts[2].strip()
+            if value:
+                isrc_by_id.setdefault(recording_id, value)
+
+    _stream_mb_tables(
+        core_tar,
+        {"mbdump/artist": read_artist, "mbdump/isrc": read_isrc},
+        stop_after="mbdump/isrc",
+    )
+    log.info(
+        "mbdump: %s ISRCs for %s recordings, %s artist ids",
+        f"{len(isrc_by_id):,}",
+        f"{len(wanted_ids):,}",
+        f"{len(artist_ids):,}",
+    )
+
+    if derived_tar.exists():
+        wanted_artist_ids = set(artist_ids)
+
+        def read_recording_tag(handle: Any) -> None:
+            for raw in _iter_tar_text(handle):
+                parts = raw.split("\t")
+                if len(parts) < 4:
+                    continue
+                try:
+                    recording_id = int(parts[1])
+                except ValueError:
+                    continue
+                if recording_id not in wanted_ids:
+                    continue
+                try:
+                    recording_tags.setdefault(recording_id, []).append(
+                        (int(parts[2]), int(parts[3]))
+                    )
+                except ValueError:
+                    continue
+
+        def read_artist_tag(handle: Any) -> None:
+            for raw in _iter_tar_text(handle):
+                parts = raw.split("\t")
+                if len(parts) < 4:
+                    continue
+                try:
+                    artist_id = int(parts[1])
+                except ValueError:
+                    continue
+                if artist_id not in wanted_artist_ids:
+                    continue
+                try:
+                    artist_tags.setdefault(artist_id, []).append(
+                        (int(parts[2]), int(parts[3]))
+                    )
+                except ValueError:
+                    continue
+
+        def read_tag(handle: Any) -> None:
+            for raw in _iter_tar_text(handle):
+                parts = raw.split("\t")
+                if len(parts) < 2:
+                    continue
+                try:
+                    tag_names[int(parts[0])] = parts[1]
+                except ValueError:
+                    continue
+
+        _stream_mb_tables(
+            derived_tar,
+            {
+                "mbdump/recording_tag": read_recording_tag,
+                "mbdump/artist_tag": read_artist_tag,
+                "mbdump/tag": read_tag,
+            },
+            stop_after="mbdump/tag",
+        )
+    log.info(
+        "mbdump: %s recording tag rows, %s artist tag rows, %s tag names",
+        f"{len(recording_tags):,}",
+        f"{len(artist_tags):,}",
+        f"{len(tag_names):,}",
+    )
+
+    metadata: dict[str, dict[str, Any]] = {}
+    for mbid in wanted:
+        recording_id = gid_to_id.get(mbid)
+        if recording_id is None:
+            recording_id = redirects.get(mbid)
+        if recording_id is None:
+            continue
+        tags = _top_tags(recording_tags.get(recording_id, []), tag_names)
+        isrc = isrc_by_id.get(recording_id)
+        title = recording_names.get(recording_id)
+        if not tags and not isrc and not title:
+            continue
+        metadata[mbid] = {
+            "title": title,
+            "isrc": isrc,
+            "tags": tags,
+        }
+
+    artist_tag_index: dict[str, list[str]] = {}
+    for artist_id, pairs in artist_tags.items():
+        mbid = artist_ids.get(artist_id)
+        if not mbid:
+            continue
+        tags = _top_tags(pairs, tag_names)
+        if tags:
+            artist_tag_index[f"mbid:{mbid}"] = tags
+
+    stats = {
+        "source": "mbdump",
+        "recordings": len(metadata),
+        "isrc": sum(1 for item in metadata.values() if item.get("isrc")),
+        "tags": sum(1 for item in metadata.values() if item.get("tags")),
+        "redirects": len(redirects),
+        "artist_tags": len(artist_tag_index),
+        "seconds": round(time.time() - started, 2),
+    }
+    log.info(
+        "mbdump metadata: %s recordings, %s ISRCs, %s recording tags, "
+        "%s artist tags in %.1fs",
+        f"{stats['recordings']:,}",
+        f"{stats['isrc']:,}",
+        f"{stats['tags']:,}",
+        f"{stats['artist_tags']:,}",
+        stats["seconds"],
+    )
+    return metadata, artist_tag_index, stats
 
 
 def _release_year_from_dumps(
@@ -605,15 +882,18 @@ def _merge_track_metadata(
         canon = canonical.get(mbid, {})
         artist_name = canon.get("artist_name") or meta.get("artist_name") or row["artist_name"]
         title = canon.get("title") or meta.get("title") or row["title"]
+        artist_mbid = _first_artist_mbid(
+            canon.get("artist_mbid") or row.get("artist_mbid") or meta.get("artist_mbid")
+        )
         tags = split_tags(meta.get("tags") or [])
+        if not tags and artist_mbid:
+            tags = split_tags(artist_tags.get(f"mbid:{artist_mbid}", []))
         if not tags:
-            tags = split_tags(artist_tags.get(normalize_text(artist_name), []))
+            tags = split_tags(artist_tags.get(f"name:{normalize_text(artist_name)}", []))
         columns["recording_mbid"].append(mbid)
         columns["artist_name"].append(artist_name)
         columns["title"].append(title)
-        columns["artist_mbid"].append(
-            canon.get("artist_mbid") or row.get("artist_mbid") or meta.get("artist_mbid")
-        )
+        columns["artist_mbid"].append(artist_mbid)
         columns["release_mbid"].append(canon.get("release_mbid") or row.get("release_mbid"))
         columns["release_name"].append(canon.get("release_name") or row.get("release_name"))
         columns["listener_count"].append(row["listener_count"])
@@ -669,12 +949,19 @@ def _add_ids(tracks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
         ).alias("norm_title"),
     )
     tracks = tracks.with_columns(
-        pl.col("artist_mbid").fill_null("").alias("artist_mbid_clean"),
-        pl.col("norm_artist").alias("artist_key"),
+        pl.col("artist_mbid")
+        .map_elements(_first_artist_mbid, return_dtype=pl.String)
+        .fill_null("")
+        .alias("artist_mbid_clean"),
     ).with_columns(
         pl.when(pl.col("artist_mbid_clean").str.len_chars() > 0)
         .then(pl.col("artist_mbid_clean"))
-        .otherwise(pl.col("artist_key"))
+        .otherwise(
+            pl.struct(["artist_name"]).map_elements(
+                lambda value: primary_artist_key(value["artist_name"]),
+                return_dtype=pl.String,
+            )
+        )
         .alias("artist_key")
     )
     tracks = tracks.with_columns(
@@ -685,7 +972,9 @@ def _add_ids(tracks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     artist_stats = (
         tracks.group_by("artist_key")
         .agg(
-            pl.col("artist_name").mode().first().alias("name"),
+            pl.col("artist_name")
+            .min_by(pl.col("artist_name").str.len_chars())
+            .alias("name"),
             pl.col("artist_mbid_clean").mode().first().alias("artist_mbid"),
             pl.col("listener_count").sum().alias("artist_listeners"),
             pl.len().alias("track_count"),
@@ -699,7 +988,7 @@ def _add_ids(tracks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
             ).alias("popularity"),
             pl.struct(["name"])
             .map_elements(
-                lambda value: normalize_text(value["name"]), return_dtype=pl.String
+                lambda value: primary_artist_key(value["name"]), return_dtype=pl.String
             )
             .alias("norm_name"),
         )
@@ -1068,6 +1357,9 @@ def prepare(
         )
         candidates_reused = False
         tracks_reused = tracks_ready
+        metadata_reused = False
+        metadata_source = "tracks_checkpoint" if tracks_ready else "none"
+        metadata_stats: dict[str, Any] = {}
         if tracks_ready:
             tracks = pl.read_parquet(out_dir / "tracks.parquet")
             artists = pl.read_parquet(out_dir / "artists.parquet")
@@ -1106,16 +1398,67 @@ def prepare(
                     commit()
 
             wanted = set(real["recording_mbid"].to_list())
-            metadata, artist_tags = load_recording_metadata(
-                raw_dir / "mb" / "recording.jsonl",
-                wanted,
-            )
-            canonical_path = raw_dir / "mb" / "canonical.csv"
-            if not canonical_path.exists():
-                canonical_path = raw_dir / "mb" / "canonical_sample.csv"
-            canonical = load_canonical_metadata(con, canonical_path, wanted)
+            metadata_path = out_dir / "metadata.parquet"
+            metadata_meta_path = out_dir / "metadata.meta.json"
+            expected_metadata_meta = {
+                "months": months,
+                "limit": 0 if dev else candidate_limit,
+                "candidates": real.height,
+            }
+            if metadata_path.exists() and metadata_meta_path.exists():
+                cached_meta = json.loads(
+                    metadata_meta_path.read_text(encoding="utf-8")
+                )
+                metadata_reused = cached_meta == expected_metadata_meta
+            if metadata_reused:
+                real = pl.read_parquet(metadata_path)
+                metadata_source = "checkpoint"
+                metadata_stats = {"reused": True}
+                log.info("metadata checkpoint: reusing %s rows", f"{real.height:,}")
+            else:
+                artist_mbids = {
+                    value
+                    for value in (
+                        _first_artist_mbid(item) for item in real["artist_mbid"].to_list()
+                    )
+                    if value
+                }
+                metadata, artist_tags, metadata_stats = load_mb_metadata(
+                    raw_dir / "mb" / "mbdump.tar.bz2",
+                    raw_dir / "mb" / "mbdump-derived.tar.bz2",
+                    wanted,
+                    artist_mbids,
+                )
+                metadata_source = str(metadata_stats.get("source", "none"))
+                if not metadata:
+                    metadata, artist_tags = load_recording_metadata(
+                        raw_dir / "mb" / "recording.jsonl",
+                        wanted,
+                    )
+                    metadata_source = "recording_json"
+                    metadata_stats = {
+                        "source": metadata_source,
+                        "recordings": len(metadata),
+                        "isrc": sum(
+                            1 for item in metadata.values() if item.get("isrc")
+                        ),
+                        "tags": sum(
+                            1 for item in metadata.values() if item.get("tags")
+                        ),
+                    }
+                canonical_path = raw_dir / "mb" / "canonical.csv"
+                if not canonical_path.exists():
+                    canonical_path = raw_dir / "mb" / "canonical_sample.csv"
+                canonical = load_canonical_metadata(con, canonical_path, wanted)
 
-            real = _merge_track_metadata(real, metadata, canonical, artist_tags)
+                real = _merge_track_metadata(real, metadata, canonical, artist_tags)
+                real.write_parquet(metadata_path, compression="zstd")
+                metadata_meta_path.write_text(
+                    json.dumps(expected_metadata_meta, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                if commit is not None:
+                    commit()
             synth_tracks = pl.DataFrame()
             synth_listens = pl.DataFrame()
             if dev and not skip_synthetic:
@@ -1282,6 +1625,35 @@ def prepare(
         )
         anchor_keys = [norm_key(anchor.artist, anchor.title) for anchor in ANCHORS]
         anchor_present = tracks.filter(pl.col("norm_key").is_in(anchor_keys)).height
+        track_total = max(tracks.height, 1)
+        isrc_tracks = tracks.filter(
+            pl.col("isrc").is_not_null() & (pl.col("isrc").str.len_chars() > 0)
+        ).height
+        tag_tracks = tracks.filter(pl.col("tags").str.len_chars() > 0).height
+        isrc_coverage = round(isrc_tracks / track_total, 4)
+        tag_coverage = round(tag_tracks / track_total, 4)
+        log.info(
+            "metadata coverage: ISRC %.1f%% (%s tracks), tags %.1f%% (%s tracks)",
+            isrc_coverage * 100,
+            f"{isrc_tracks:,}",
+            tag_coverage * 100,
+            f"{tag_tracks:,}",
+        )
+        if (
+            not dev
+            and real.height >= 10_000
+            and metadata_source in {"mbdump", "recording_json"}
+        ):
+            if isrc_coverage == 0:
+                raise RuntimeError(
+                    "ISRC coverage is 0%; refusing to prepare a production bundle "
+                    "without MusicBrainz ISRC data"
+                )
+            if tag_coverage < 0.10:
+                log.warning(
+                    "tag coverage is %.1f%%, below the 10%% production sanity floor",
+                    tag_coverage * 100,
+                )
         report = {
             "mode": "dev" if dev else "full",
             "tier": tier,
@@ -1296,6 +1668,13 @@ def prepare(
             "months": months,
             "candidates_reused": candidates_reused,
             "tracks_reused": tracks_reused,
+            "metadata_source": metadata_source,
+            "metadata_reused": metadata_reused,
+            "metadata_stats": metadata_stats,
+            "isrc_tracks": isrc_tracks,
+            "isrc_coverage": isrc_coverage,
+            "tag_tracks": tag_tracks,
+            "tag_coverage": tag_coverage,
             "listener_counts": "approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
             "candidate_limit": candidate_limit or None,

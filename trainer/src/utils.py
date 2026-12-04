@@ -85,6 +85,74 @@ def norm_key(artist: str | None, title: str | None) -> str:
     return f"{normalize_text(artist)} {normalize_text(title)}".strip()
 
 
+def edit_distance(left: str, right: str, max_distance: int = 2) -> int:
+    """Bounded Levenshtein distance; returns max_distance + 1 when over budget."""
+    if abs(len(left) - len(right)) > max_distance:
+        return max_distance + 1
+    previous = list(range(len(right) + 1))
+    current = [0] * (len(right) + 1)
+    for row, left_char in enumerate(left, start=1):
+        current[0] = row
+        row_minimum = current[0]
+        for column, right_char in enumerate(right, start=1):
+            cost = 0 if left_char == right_char else 1
+            current[column] = min(
+                previous[column] + 1,
+                current[column - 1] + 1,
+                previous[column - 1] + cost,
+            )
+            row_minimum = min(row_minimum, current[column])
+        if row_minimum > max_distance:
+            return max_distance + 1
+        previous, current = current, previous
+    return previous[len(right)]
+
+
+_ARTIST_PAREN_FEAT_RE = re.compile(
+    r"[\(\[\{][^\)\]\}]*\b(?:feat|ft|featuring|with|remix|prod)\b[^\)\]\}]*[\)\]\}]",
+    re.IGNORECASE,
+)
+_ARTIST_FEAT_RE = re.compile(
+    r"\b(?:feat|ft|featuring|with)\b\.?\s+.*$",
+    re.IGNORECASE,
+)
+# Names where the separator is part of the act, not a list of collaborators.
+_MULTI_ARTIST_NAMES = {
+    "above and beyond",
+    "crosby stills and nash",
+    "earth wind and fire",
+    "echo and the bunnymen",
+    "florence and the machine",
+    "hall and oates",
+    "mumford and sons",
+    "simon and garfunkel",
+    "sly and the family stone",
+    "tears for fears",
+    "the mamas and the papas",
+    "tyler the creator",
+}
+
+
+def primary_artist_key(value: str | None) -> str:
+    """Return the normalized lead artist for diversity checks.
+
+    Explicit featuring and with credits are removed. A comma separated list is
+    collapsed to its first act only when an ampersand or a second comma shows
+    that it is a collaboration. Known band names that contain those separators
+    are kept whole.
+    """
+    if not value:
+        return ""
+    text = _ARTIST_PAREN_FEAT_RE.sub(" ", str(value))
+    text = _ARTIST_FEAT_RE.sub(" ", text)
+    normalized = normalize_text(text)
+    if normalized in _MULTI_ARTIST_NAMES:
+        return normalized
+    if "," in text and ("&" in text or text.count(",") >= 2):
+        text = text.split(",", 1)[0]
+    return normalize_text(text)
+
+
 def parse_year(value: Any) -> int | None:
     if value is None:
         return None

@@ -37,6 +37,21 @@ def evaluate_bundle(
         track_count = bundle.con.execute("SELECT count(*) FROM tracks").fetchone()[0]
         artist_count = bundle.con.execute("SELECT count(*) FROM artists").fetchone()[0]
         count_ok = dev or track_count >= int(target * 0.9)
+        isrc_count = bundle.con.execute(
+            "SELECT count(*) FROM tracks WHERE isrc IS NOT NULL AND isrc <> ''"
+        ).fetchone()[0]
+        tag_count = bundle.con.execute(
+            "SELECT count(*) FROM tracks WHERE tags IS NOT NULL AND tags <> ''"
+        ).fetchone()[0]
+        isrc_coverage = round(isrc_count / max(track_count, 1), 4)
+        tag_coverage = round(tag_count / max(track_count, 1), 4)
+        coverage_warnings: list[str] = []
+        if not dev and isrc_coverage == 0:
+            coverage_warnings.append("ISRC coverage is 0%")
+        if not dev and tag_coverage < 0.10:
+            coverage_warnings.append(
+                f"tag coverage is {tag_coverage * 100:.1f}%, below 10%"
+            )
 
         for anchor in ANCHORS:
             seed, method, fallback = bundle.find_track(artist=anchor.artist, title=anchor.title)
@@ -91,13 +106,21 @@ def evaluate_bundle(
         matched = sum(1 for item in results if item["found"])
         failures = [item for item in results if item["found"] and not item["passed"]]
         missing = [item for item in results if not item["found"]]
-        passed = count_ok and matched >= min_anchor_matches and not failures
+        passed = (
+            count_ok
+            and matched >= min_anchor_matches
+            and not failures
+            and not (not dev and isrc_coverage == 0)
+        )
         report = {
             "tier": tier,
             "dev": dev,
             "tracks": track_count,
             "artists": artist_count,
             "count_ok": count_ok,
+            "isrc_coverage": isrc_coverage,
+            "tag_coverage": tag_coverage,
+            "coverage_warnings": coverage_warnings,
             "anchors_total": len(ANCHORS),
             "anchors_matched": matched,
             "anchor_failures": len(failures),
@@ -119,6 +142,12 @@ def print_report(report: dict[str, Any]) -> None:
         f"Anchors matched: {report['anchors_matched']}/{report['anchors_total']}  "
         f"track-count check: {'ok' if report['count_ok'] else 'FAIL'}"
     )
+    print(
+        f"Coverage: ISRC {report['isrc_coverage'] * 100:.1f}%  "
+        f"tags {report['tag_coverage'] * 100:.1f}%"
+    )
+    for warning in report["coverage_warnings"]:
+        print(f"WARNING: {warning}")
     for result in report["results"]:
         if not result["found"]:
             print(f"\nMISSING: {result['anchor']} ({result['genre']})")

@@ -85,7 +85,14 @@ def _fit_als(
             return model
         except Exception as exc:  # pragma: no cover - only on CUDA hosts
             log.warning("ALS: GPU backend unavailable (%s), falling back to CPU", exc)
+    import implicit.cpu.als as implicit_cpu_als
     from implicit.als import AlternatingLeastSquares
+
+    if not hasattr(np.__config__, "get_info"):
+        # implicit 0.7.1 calls the removed NumPy 1.x get_info helper while
+        # checking BLAS. The CPU solver itself works with NumPy 2, so skip
+        # only that obsolete check. The GPU image uses the same pin.
+        implicit_cpu_als.check_blas_config = lambda: None
 
     model = AlternatingLeastSquares(
         factors=factors,

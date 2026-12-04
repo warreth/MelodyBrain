@@ -13,7 +13,7 @@ import numpy as np
 import zstandard as zstd
 from usearch.index import Index
 
-from .utils import norm_key, normalize_text
+from .utils import edit_distance, norm_key, normalize_text, primary_artist_key
 
 FTS_TOKEN_RE = re.compile(r"[^\w]+", re.UNICODE)
 USSEARCH_FILES = ("vectors.usearch", "artists.usearch")
@@ -94,6 +94,79 @@ class Bundle:
             return ""
         return " ".join(f'"{token}"' for token in tokens)
 
+    def _fts_prefix_query(self, text: str, min_last_token: int = 3) -> str:
+        tokens = [token for token in FTS_TOKEN_RE.split(normalize_text(text)) if token]
+        if not tokens:
+            return ""
+        last = tokens[-1]
+        if len(last) < min_last_token:
+            return ""
+        head = " ".join(f'"{token}"' for token in tokens[:-1])
+        return f"{head} {last}*".strip()
+
+    def _search_fts(self, match: str) -> dict[str, Any] | None:
+        if not match:
+            return None
+        try:
+            row = self.con.execute(
+                """
+                SELECT t.track_id, t.recording_mbid, t.isrc, t.artist_id, t.artist_name,
+                       t.title, t.norm_key, t.release_year, t.popularity, t.tags,
+                       bm25(tracks_fts) AS rank
+                FROM tracks_fts
+                JOIN tracks t ON t.track_id = tracks_fts.rowid
+                WHERE tracks_fts MATCH ?
+                ORDER BY rank ASC, t.popularity DESC
+                LIMIT 1
+                """,
+                (match,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        result = dict(row)
+        result.pop("rank", None)
+        return result
+
+    def _fuzzy_by_artist(self, artist: str, title: str) -> dict[str, Any] | None:
+        normalized_title = normalize_text(title)
+        if len(normalized_title) < 4:
+            return None
+        artist_row = self.find_artist(artist)
+        if artist_row is None:
+            return None
+        rows = self.con.execute(
+            """
+            SELECT t.track_id, t.recording_mbid, t.isrc, t.artist_id, t.artist_name,
+                   t.title, t.norm_key, t.release_year, t.popularity, t.tags
+            FROM tracks t
+            WHERE t.artist_id = ?
+            ORDER BY t.popularity DESC
+            LIMIT 400
+            """,
+            (int(artist_row["artist_id"]),),
+        ).fetchall()
+        best: dict[str, Any] | None = None
+        best_distance = 3
+        for row in rows:
+            candidate = dict(row)
+            distance = edit_distance(
+                normalized_title, normalize_text(candidate["title"]), 2
+            )
+            if distance > 2:
+                continue
+            if distance < best_distance or (
+                distance == best_distance
+                and (
+                    best is None
+                    or float(candidate["popularity"]) > float(best["popularity"])
+                )
+            ):
+                best = candidate
+                best_distance = distance
+        return best
+
     def find_track(
         self,
         *,
@@ -127,28 +200,16 @@ class Bundle:
                 return dict(row), "norm_key", None
 
         text = " ".join(part for part in (artist, title, query) if part)
-        fts = self._fts_query(text)
-        if fts:
-            try:
-                row = self.con.execute(
-                    """
-                    SELECT t.track_id, t.recording_mbid, t.isrc, t.artist_id, t.artist_name,
-                           t.title, t.norm_key, t.release_year, t.popularity, t.tags,
-                           bm25(tracks_fts) AS rank
-                    FROM tracks_fts
-                    JOIN tracks t ON t.track_id = tracks_fts.rowid
-                    WHERE tracks_fts MATCH ?
-                    ORDER BY rank ASC, t.popularity DESC
-                    LIMIT 1
-                    """,
-                    (fts,),
-                ).fetchone()
-                if row:
-                    result = dict(row)
-                    result.pop("rank", None)
-                    return result, "fts", None
-            except sqlite3.OperationalError:
-                pass
+        row = self._search_fts(self._fts_query(text))
+        if row:
+            return row, "fts", None
+        row = self._search_fts(self._fts_prefix_query(text))
+        if row:
+            return row, "fts_prefix", None
+        if artist and (title or query):
+            row = self._fuzzy_by_artist(artist, title or query)
+            if row:
+                return row, "fuzzy", None
 
         artist_name = artist or query
         if artist_name:
@@ -217,21 +278,26 @@ class Bundle:
             if seed is None:
                 raise ValueError("recommend() needs a seed or a vector")
             vector = self.tracks.get(int(seed["track_id"]))
-        candidates = self.search(vector, limit * 8)
+        candidate_limit = max(limit * 8, 50)
+        if seed is None:
+            # An artist fallback needs a wider radius: the artist vector can
+            # otherwise return only that artist's small set after diversity.
+            candidate_limit = max(limit * 12, 100)
+        candidates = self.search(vector, min(candidate_limit, 500))
         chosen: list[dict[str, Any]] = []
-        per_artist: dict[int, int] = {}
-        previous_artist = None
+        per_artist: dict[str, int] = {}
+        previous_artist = ""
         for row in candidates:
             if exclude_seed and seed and int(row["track_id"]) == int(seed["track_id"]):
                 continue
-            artist_id = int(row["artist_id"])
-            if per_artist.get(artist_id, 0) >= max_per_artist:
+            artist_key = primary_artist_key(row["artist_name"]) or f"id:{row['artist_id']}"
+            if per_artist.get(artist_key, 0) >= max_per_artist:
                 continue
-            if artist_id == previous_artist:
+            if artist_key == previous_artist:
                 continue
             chosen.append(row)
-            per_artist[artist_id] = per_artist.get(artist_id, 0) + 1
-            previous_artist = artist_id
+            per_artist[artist_key] = per_artist.get(artist_key, 0) + 1
+            previous_artist = artist_key
             if len(chosen) >= limit:
                 break
         return chosen

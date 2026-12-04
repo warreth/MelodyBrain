@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import tarfile
 from datetime import datetime, timedelta
@@ -262,6 +263,29 @@ def test_export_roundtrip_and_query(tmp_path: Path) -> None:
         bundle.close()
 
 
+def test_query_resolves_prefix_and_one_character_typo(tmp_path: Path) -> None:
+    out = _write_mini_bundle(tmp_path)
+    bundle = Bundle(out)
+    try:
+        prefix, prefix_method, _ = bundle.find_track(artist="Artist A", title="Alph")
+        assert prefix is not None
+        assert prefix["title"] == "Alpha One"
+        assert prefix_method == "fts_prefix"
+
+        typo, typo_method, _ = bundle.find_track(artist="Artist A", title="Alpha Onx")
+        assert typo is not None
+        assert typo["title"] == "Alpha One"
+        assert typo_method == "fuzzy"
+
+        unrelated, unrelated_method, _ = bundle.find_track(
+            artist="Artist A", title="Zeta Nine"
+        )
+        assert unrelated is None
+        assert unrelated_method == "artist_fallback"
+    finally:
+        bundle.close()
+
+
 def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path)
     import sqlite3
@@ -281,6 +305,99 @@ def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
         ).fetchone()[0] == 2
     finally:
         con.close()
+
+
+def test_primary_artist_key_collapses_featured_credits() -> None:
+    from src.utils import primary_artist_key
+
+    assert primary_artist_key("Daft Punk feat. Pharrell Williams") == "daft punk"
+    assert primary_artist_key("Daft Punk, Pharrell Williams & Nile Rodgers") == "daft punk"
+    assert primary_artist_key("The Weeknd featuring Daft Punk") == "the weeknd"
+    assert primary_artist_key("Simon & Garfunkel") == "simon and garfunkel"
+    assert primary_artist_key("Above & Beyond") == "above and beyond"
+    assert primary_artist_key("Earth, Wind & Fire") == "earth wind and fire"
+    assert primary_artist_key("Tyler, The Creator") == "tyler the creator"
+
+
+def test_edit_distance_is_bounded() -> None:
+    from src.utils import edit_distance
+
+    assert edit_distance("one more tim", "one more time", 2) == 1
+    assert edit_distance("one more tim", "one more time", 0) == 1
+    assert edit_distance("completely different", "one more time", 2) == 3
+
+
+def _write_mb_table(archive: tarfile.TarFile, name: str, rows: list[str]) -> None:
+    payload = ("\n".join(rows) + "\n").encode("utf-8")
+    info = tarfile.TarInfo(name)
+    info.size = len(payload)
+    archive.addfile(info, io.BytesIO(payload))
+
+
+def test_load_mb_metadata_joins_isrc_tags_and_redirects(tmp_path: Path) -> None:
+    from src.prepare import load_mb_metadata
+
+    core = tmp_path / "mbdump.tar.bz2"
+    with tarfile.open(core, "w:bz2") as archive:
+        _write_mb_table(
+            archive,
+            "mbdump/artist",
+            ["1\tartist-a\tArtist A\tArtist A"],
+        )
+        _write_mb_table(
+            archive,
+            "mbdump/recording",
+            [
+                "10\tmbid-a\tTrack A\t1\t0",
+                "11\tmbid-b\tTrack B\t1\t0",
+            ],
+        )
+        _write_mb_table(
+            archive,
+            "mbdump/isrc",
+            [
+                "100\t10\tUSAAA0000001\t0",
+                "101\t11\tUSAAA0000002\t0",
+            ],
+        )
+        _write_mb_table(
+            archive,
+            "mbdump/recording_gid_redirect",
+            ["mbid-old\t11\t2020-01-01"],
+        )
+
+    derived = tmp_path / "mbdump-derived.tar.bz2"
+    with tarfile.open(derived, "w:bz2") as archive:
+        _write_mb_table(
+            archive,
+            "mbdump/recording_tag",
+            ["1\t10\t100\t2", "2\t11\t101\t1"],
+        )
+        _write_mb_table(
+            archive,
+            "mbdump/artist_tag",
+            ["1\t1\t102\t3"],
+        )
+        _write_mb_table(
+            archive,
+            "mbdump/tag",
+            ["100\ttechno\t1", "101\thouse\t1", "102\tdance\t1"],
+        )
+
+    metadata, artist_tags, stats = load_mb_metadata(
+        core,
+        derived,
+        {"mbid-a", "mbid-old"},
+        {"artist-a"},
+    )
+
+    assert metadata["mbid-a"]["isrc"] == "USAAA0000001"
+    assert metadata["mbid-a"]["tags"] == ["techno"]
+    assert metadata["mbid-old"]["isrc"] == "USAAA0000002"
+    assert metadata["mbid-old"]["tags"] == ["house"]
+    assert artist_tags["mbid:artist-a"] == ["dance"]
+    assert stats["source"] == "mbdump"
+    assert stats["redirects"] == 1
 
 
 def test_real_recordings_applies_recent_month_window(tmp_path: Path) -> None:

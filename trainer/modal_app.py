@@ -323,7 +323,6 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
     timeout=6 * 60 * 60,
-    nonpreemptible=True,
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_train_eval(

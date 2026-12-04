@@ -347,16 +347,42 @@ function fillSettingsForm(settings) {
   $("#music-provider").value = settings.musicServerProvider || "none";
   $("#music-url").value = settings.musicServerUrl || "";
   $("#music-username").value = settings.musicServerUsername || "";
-  $("#music-password").value = settings.musicServerPassword || "";
-  $("#music-api-key").value = settings.musicServerApiKey || "";
   $("#music-user-id").value = settings.musicServerUserId || "";
   $("#downloader-provider").value = settings.downloaderProvider || "none";
   $("#downloader-url").value = settings.downloaderUrl || "";
-  $("#downloader-api-key").value = settings.downloaderApiKey || "";
   $("#download-format").value = settings.downloadFormat || "opus";
   $("#download-target").value = settings.downloadTarget || "discovery";
   $("#model-tier").value = settings.modelTier || "lite";
   $("#update-channel").value = settings.updateChannel || "stable";
+
+  $("#music-password").value = "";
+  $("#music-api-key").value = "";
+  $("#downloader-api-key").value = "";
+  updateSecretPlaceholders();
+}
+
+function normalizeUrlValue(value) {
+  return String(value || "").trim().replace(/\/+$/, "");
+}
+
+function updateSecretPlaceholders() {
+  const settings = state.settings || {};
+  const sameMusicServer =
+    $("#music-provider").value === (settings.musicServerProvider || "none")
+    && normalizeUrlValue($("#music-url").value) === normalizeUrlValue(settings.musicServerUrl);
+  const sameDownloader =
+    $("#downloader-provider").value === (settings.downloaderProvider || "none")
+    && normalizeUrlValue($("#downloader-url").value) === normalizeUrlValue(settings.downloaderUrl);
+
+  $("#music-password").placeholder = sameMusicServer && settings.musicServerPasswordConfigured
+    ? "Saved. Leave blank to keep."
+    : "";
+  $("#music-api-key").placeholder = sameMusicServer && settings.musicServerApiKeyConfigured
+    ? "Saved. Leave blank to keep."
+    : "";
+  $("#downloader-api-key").placeholder = sameDownloader && settings.downloaderApiKeyConfigured
+    ? "Saved. Leave blank to keep."
+    : "";
 }
 
 function collectSettings() {
@@ -498,7 +524,7 @@ function renderMixCards(mixes) {
         <div class="mix-heading">
           <div>
             <h3>${esc(mix.name)}</h3>
-            <p class="mix-meta">${mix.count} tracks / ${mix.items.filter((item) => item.reason === "known").length} known</p>
+            <p class="mix-meta">${esc(mix.count)} tracks / ${esc(mix.items.filter((item) => item.reason === "known").length)} known</p>
           </div>
           <button class="button button--quiet button--small" type="button" data-action="push-mix" data-mix-index="${index}">Save to server</button>
         </div>
@@ -601,7 +627,7 @@ async function loadPlaylists() {
     state.playlists = await api.playlists();
     select.innerHTML = state.playlists.length
       ? state.playlists.map((playlist) =>
-        `<option value="${esc(playlist.id)}">${esc(playlist.name)} (${playlist.trackCount})</option>`).join("")
+        `<option value="${esc(playlist.id)}">${esc(playlist.name)} (${esc(playlist.trackCount)})</option>`).join("")
       : '<option value="">No playlists found</option>';
     select.disabled = state.playlists.length === 0;
     $("#load-playlist-button").disabled = state.playlists.length === 0;
@@ -773,8 +799,11 @@ async function saveSettings(event) {
   try {
     state.settings = await api.saveSettings(collectSettings());
     updateProviderBadges();
+    updateSecretPlaceholders();
     setStatus($("#save-status"), "Settings saved.", "success");
-    await loadPlaylists();
+    if (state.view === "extender") {
+      await loadPlaylists();
+    }
   } catch (error) {
     setStatus($("#save-status"), error.message, "error");
   } finally {
@@ -984,8 +1013,16 @@ function bindEvents() {
   $("#scan-button").addEventListener("click", scanLibrary);
   $("#check-update-button").addEventListener("click", checkUpdate);
   $("#apply-update-button").addEventListener("click", applyUpdate);
-  $("#music-provider").addEventListener("change", updateProviderBadges);
-  $("#downloader-provider").addEventListener("change", updateProviderBadges);
+  $("#music-provider").addEventListener("change", () => {
+    updateProviderBadges();
+    updateSecretPlaceholders();
+  });
+  $("#downloader-provider").addEventListener("change", () => {
+    updateProviderBadges();
+    updateSecretPlaceholders();
+  });
+  $("#music-url").addEventListener("input", updateSecretPlaceholders);
+  $("#downloader-url").addEventListener("input", updateSecretPlaceholders);
   $("#model-tier").addEventListener("change", () => {
     state.updateAvailable = false;
     $("#apply-update-button").disabled = true;
@@ -1049,7 +1086,9 @@ async function init() {
     "neutral");
   setStatus($("#suggestions-state"), "Load a playlist, then find additions.", "neutral");
   updateAdventureLabel();
-  await loadPlaylists();
+  if (state.view === "extender") {
+    await loadPlaylists();
+  }
 }
 
 init().catch((error) => {

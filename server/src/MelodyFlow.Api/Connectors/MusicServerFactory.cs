@@ -23,9 +23,14 @@ public sealed class MusicServerFactory
             return null;
         }
 
+        if (!UrlValidation.TryNormalizeHttpUrl(settings.MusicServerUrl, out var baseUrl, out var error))
+        {
+            throw new InvalidOperationException($"Music server {error}");
+        }
+
         var connection = new ServerConnection(
             provider,
-            settings.MusicServerUrl.Trim(),
+            baseUrl,
             settings.MusicServerApiKey,
             settings.MusicServerUsername,
             settings.MusicServerPassword,

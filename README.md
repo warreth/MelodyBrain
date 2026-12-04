@@ -13,6 +13,7 @@ The API and web interface run on CPU, and the model is stored locally.
 - Playlist Extender with artist diversity and a discovery slider.
 - Fuzzy matching for titles with remaster tags, featured artists and punctuation.
 - Automatic download requests for recommended tracks that are not in your library.
+- Scheduled Discover Weekly and Daily Mixes playlists with a per-run download limit.
 - Model updates from a Hugging Face dataset without restarting the API.
 
 ## Music servers
@@ -85,6 +86,18 @@ To build locally, uncomment the build block in `docker-compose.yml` and run:
 ```bash
 docker compose up -d --build
 ```
+
+## Automation
+
+Settings > Automation & Schedules can refresh Discover Weekly and Daily Mixes
+automatically. Times use the server timezone. Schedules, last run state and
+playlist results are stored in `app_config.sqlite`. Existing MelodyFlow
+playlists are updated in place, so the scheduler does not create a new copy on
+every run.
+
+Missing-track downloads are opt-in. `Max downloads per run` is a hard cap
+across all playlists in one run, and the scheduler skips downloads when no
+downloader is configured.
 
 ## Security
 

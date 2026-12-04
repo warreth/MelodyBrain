@@ -37,6 +37,9 @@ Tier and updater settings live under `Model` and `Updater` in
 | POST | `/api/recommend/playlist-extend` | 1-3 K-Means taste clusters |
 | POST | `/api/recommend/discover-weekly` | Unknown tracks outside the library |
 | POST | `/api/recommend/daily-mixes` | 3-5 mixes, 60% known / 40% new |
+| GET | `/api/automation` | Read schedules, limits and last run states |
+| PUT | `/api/automation` | Update schedules and the download limit |
+| POST | `/api/automation/{task}/run` | Run `discover-weekly` or `daily-mixes` now |
 | GET | `/api/updater/check?manifestUrl=` | Compare manifest with active model |
 | POST | `/api/updater/apply` | Download, SHA256 verify, extract and hot-swap |
 | GET | `/api/updater/status` | Current model + updater configuration |

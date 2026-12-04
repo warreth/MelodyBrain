@@ -83,9 +83,9 @@ raw cache lives on the `melodyflow-cache` Volume.
 ## Bundle contract
 
 `brain.sqlite` contains `meta`, `artists`, `tracks` and the external-content
-FTS5 table `tracks_fts`, exactly as specified in `SPEC.md` section 4. Track
-and artist IDs are compact integers and are the keys of the two USearch
-indexes (`cos`, `i8`, connectivity 16, expansion 128/64).
+FTS5 table `tracks_fts`. Track and artist IDs are compact integers and are the
+keys of the two USearch indexes (`cos`, `i8`, connectivity 16, expansion
+128/64).
 
 ## Tests
 

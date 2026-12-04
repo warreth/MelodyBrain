@@ -39,6 +39,7 @@ import zstandard as zstd
 from .utils import (
     human_bytes,
     iso_z,
+    read_json,
     setup_logging,
     utc_now,
     write_json,
@@ -312,6 +313,17 @@ def extract_spark_shards(
     out_dir.mkdir(parents=True, exist_ok=True)
     compression = _compression_for(url)
     byte_range = (0, range_bytes - 1) if range_bytes > 0 else None
+    meta_path = out_dir / "_spark_meta.json"
+    existing = sorted(out_dir.glob("*.parquet"))
+    if (
+        byte_range is None
+        and max_shards
+        and len(existing) >= max_shards
+        and meta_path.exists()
+        and read_json(meta_path).get("url") == url
+    ):
+        log.info("spark: reusing %s cached shards", len(existing))
+        return read_json(meta_path)
     for stale in out_dir.glob("*.parquet"):
         stale.unlink()
     started = time.time()
@@ -459,6 +471,13 @@ def extract_canonical_csv(
                 source = archive.extractfile(member)
                 if source is None:
                     continue
+                if max_rows == 0 and max_decompressed_bytes == 0:
+                    # Full production extraction does not need a Python CSV
+                    # parse. Copy the member as bytes and let DuckDB read it.
+                    with out_file.open("wb") as handle:
+                        shutil.copyfileobj(source, handle, length=8 * 1024 * 1024)
+                    rows_written = -1
+                    break
                 with out_file.open("w", encoding="utf-8", newline="") as handle:
                     writer = csv.writer(handle)
                     pending = b""

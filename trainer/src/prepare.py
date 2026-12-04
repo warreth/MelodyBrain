@@ -10,15 +10,16 @@ USearch export and the benchmark anchors.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import logging
+import os
 import random
 import shutil
 import tarfile
 import time
 import uuid
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +114,15 @@ def _new_con(
         temp_dir.mkdir(parents=True, exist_ok=True)
         con.execute(f"PRAGMA temp_directory='{_sql_str(temp_dir)}'")
     return con
+
+
+def _fetch_scalar(con: duckdb.DuckDBPyConnection, query: str) -> Any:
+    result = con.execute(query)
+    try:
+        row = result.fetchone()
+    finally:
+        result.fetchall()
+    return row[0] if row else None
 
 
 def load_recording_metadata(path: Path) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
@@ -214,6 +224,22 @@ def load_canonical_metadata(
     return result
 
 
+def _iter_tar_text(handle: Any) -> Iterator[str]:
+    """Yield decoded lines without wrapping tar stream proxies in TextIOWrapper."""
+    pending = b""
+    while True:
+        chunk = handle.read(4 * 1024 * 1024)
+        if not chunk:
+            break
+        pending += chunk
+        lines = pending.split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            yield line.decode("utf-8", errors="replace")
+    if pending:
+        yield pending.decode("utf-8", errors="replace")
+
+
 def _release_year_from_dumps(
     release_mbids: set[str],
     core_tar: Path,
@@ -238,7 +264,7 @@ def _release_year_from_dumps(
             handle = archive.extractfile(member)
             if handle is None:
                 break
-            for raw in io.TextIOWrapper(handle, encoding="utf-8", errors="replace"):
+            for raw in _iter_tar_text(handle):
                 parts = raw.split("\t", 5)
                 if len(parts) < 5:
                     continue
@@ -261,7 +287,7 @@ def _release_year_from_dumps(
             handle = archive.extractfile(member)
             if handle is None:
                 break
-            for raw in io.TextIOWrapper(handle, encoding="utf-8", errors="replace"):
+            for raw in _iter_tar_text(handle):
                 parts = raw.split("\t", 3)
                 if len(parts) < 3:
                     continue
@@ -333,22 +359,34 @@ def _real_recordings(
           AND coalesce(trim(recording_name), '') <> ''
         """
     )
-    total = con.execute("SELECT count(*) FROM listens_clean").fetchone()[0]
+    total = _fetch_scalar(con, "SELECT count(*) FROM listens_clean")
     log.info("real listens: %s rows", f"{total:,}")
-    frame = con.execute(
-        """
+    approx = os.getenv("MELODYFLOW_APPROX_LISTENERS") == "1"
+    listener_expr = (
+        "CAST(approx_count_distinct(user_id) AS BIGINT)"
+        if approx
+        else "count(DISTINCT user_id)"
+    )
+    if approx:
+        log.info("listener counts: approximate (HyperLogLog)")
+    relation = con.sql(
+        f"""
         SELECT recording_mbid,
                any_value(artist_name) AS artist_name,
                any_value(title) AS title,
                any_value(artist_mbid) AS artist_mbid,
                any_value(release_mbid) AS release_mbid,
                any_value(release_name) AS release_name,
-               count(DISTINCT user_id) AS listener_count,
+               {listener_expr} AS listener_count,
                count(*) AS play_count
         FROM listens_clean
         GROUP BY recording_mbid
         """
-    ).to_arrow_table()
+    )
+    try:
+        frame = relation.to_arrow_table()
+    finally:
+        relation.close()
     return pl.from_arrow(frame)
 
 
@@ -533,7 +571,23 @@ def _merge_track_metadata(
                 "genre": None,
             }
         )
-    return pl.DataFrame(rows)
+    schema = {
+        "recording_mbid": pl.String,
+        "artist_name": pl.String,
+        "title": pl.String,
+        "artist_mbid": pl.String,
+        "release_mbid": pl.String,
+        "release_name": pl.String,
+        "listener_count": pl.Int64,
+        "play_count": pl.Int64,
+        "isrc": pl.String,
+        "tags": pl.List(pl.String),
+        "release_year": pl.Int64,
+        "is_anchor": pl.Boolean,
+        "source": pl.String,
+        "genre": pl.String,
+    }
+    return pl.DataFrame(rows, schema=schema, strict=False)
 
 
 def _select_tracks(
@@ -665,7 +719,7 @@ def _write_sessions_and_interactions(
         )
         """
     )
-    indexed = con.execute("SELECT count(*) FROM indexed").fetchone()[0]
+    indexed = _fetch_scalar(con, "SELECT count(*) FROM indexed")
     con.execute(
         f"""
         COPY (
@@ -718,12 +772,14 @@ def _write_sessions_and_interactions(
         (FORMAT PARQUET, COMPRESSION ZSTD)
         """
     )
-    sessions = con.execute(
-        f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')"
-    ).fetchone()[0]
-    interactions = con.execute(
-        f"SELECT count(*) FROM read_parquet('{_sql_str(out_dir / 'interactions.parquet')}')"
-    ).fetchone()[0]
+    sessions = _fetch_scalar(
+        con,
+        f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(out_dir / 'sessions.parquet')}')",
+    )
+    interactions = _fetch_scalar(
+        con,
+        f"SELECT count(*) FROM read_parquet('{_sql_str(out_dir / 'interactions.parquet')}')",
+    )
     return {
         "indexed_listens": int(indexed),
         "sessions": int(sessions),
@@ -754,7 +810,7 @@ def prepare(
     db_path = out_dir / "prepare.duckdb"
     if db_path.exists():
         db_path.unlink()
-    duckdb_temp = out_dir / "duckdb_tmp"
+    duckdb_temp = Path(os.getenv("MELODYFLOW_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
     con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
         real = _real_recordings(con, raw_dir / "spark")
@@ -924,6 +980,7 @@ def prepare(
             "synthetic_disabled": not dev,
             "duckdb_temp_dir": str(duckdb_temp),
             "duckdb_memory_limit": memory_limit,
+            "listener_counts": "approximate" if os.getenv("MELODYFLOW_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
             "min_listeners": min_listeners,
             **stats,

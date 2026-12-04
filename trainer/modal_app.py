@@ -54,7 +54,7 @@ def _build_image(with_gpu: bool = False) -> modal.Image:
 _BASE_IMAGE = _build_image()
 GPU_IMAGE = _build_image(with_gpu=True)
 
-DEFAULT_SHARDS = {"lite": 120, "deep": 500}
+DEFAULT_SHARDS = {"lite": 500, "deep": 500}
 EPHEMERAL_DISK_MIB = 524_288  # Modal minimum, 512 GiB
 DEFAULT_CHANNEL = os.getenv("MELODYFLOW_CHANNEL", "stable")
 
@@ -87,12 +87,14 @@ def train_dev(publish: bool = False, channel: str = "stable") -> dict:
     cpu=8,
     memory=65_536,
     ephemeral_disk=EPHEMERAL_DISK_MIB,
-    timeout=6 * 60 * 60,
+    timeout=12 * 60 * 60,
     volumes={CACHE_ROOT: CACHE},
     secrets=[HF_SECRET],
 )
 def train_tier(tier: str = "lite", publish: bool = True, channel: str = "stable") -> dict:
     """Train one production tier on its own 150 GB ephemeral disk."""
+    os.environ.setdefault("MELODYFLOW_APPROX_LISTENERS", "1")
+    os.environ.setdefault("MELODYFLOW_DUCKDB_TEMP", "/tmp/melodyflow-duckdb")
     from src.pipeline import run_pipeline
 
     out_dir = Path(CACHE_ROOT) / "build" / tier
@@ -180,3 +182,34 @@ def main(
         indent=2,
         default=str,
     ))
+
+
+@app.function(
+    image=_BASE_IMAGE,
+    cpu=8,
+    memory=8_192,
+    timeout=3_600,
+    volumes={CACHE_ROOT: CACHE},
+)
+def copy_cache(src: str, dst: str) -> dict:
+    """Copy a directory inside the cache volume server-side (one-off ops helper)."""
+    import shutil
+    from pathlib import Path
+
+    source = Path(CACHE_ROOT) / src
+    target = Path(CACHE_ROOT) / dst
+    target.mkdir(parents=True, exist_ok=True)
+    files = copied = 0
+    total = 0
+    for path in sorted(source.iterdir()):
+        if not path.is_file():
+            continue
+        files += 1
+        destination = target / path.name
+        if destination.exists() and destination.stat().st_size == path.stat().st_size:
+            continue
+        shutil.copy2(path, destination)
+        copied += 1
+        total += destination.stat().st_size
+    CACHE.commit()
+    return {"source": str(source), "target": str(target), "files": files, "copied": copied, "bytes": total}

@@ -12,12 +12,12 @@ namespace MelodyFlow.Api.Controllers;
 public sealed class SettingsController : ControllerBase
 {
     private readonly AppConfigStore _config;
-    private readonly MusicServerFactory _servers;
+    private readonly IMusicServerFactory _servers;
     private readonly DownloaderFactory _downloaders;
 
     public SettingsController(
         AppConfigStore config,
-        MusicServerFactory servers,
+        IMusicServerFactory servers,
         DownloaderFactory downloaders)
     {
         _config = config;

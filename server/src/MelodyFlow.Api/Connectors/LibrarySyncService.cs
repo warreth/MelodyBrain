@@ -47,6 +47,13 @@ public sealed record PlaylistActionResult(
     int DownloadsQueued,
     IReadOnlyList<string> DownloadJobIds);
 
+public sealed record PlaylistRefreshResult(
+    string PlaylistId,
+    string Name,
+    int ServerTrackCount,
+    bool Created,
+    int DownloadsQueued);
+
 public sealed record HistoryResponse(
     string Provider,
     IReadOnlyList<HistoryInput> Items,
@@ -55,7 +62,7 @@ public sealed record HistoryResponse(
 public sealed class LibrarySyncService
 {
     private readonly AppConfigStore _config;
-    private readonly MusicServerFactory _servers;
+    private readonly IMusicServerFactory _servers;
     private readonly BrainStore _store;
     private readonly TrackResolver _resolver;
     private readonly DownloadQueue _downloads;
@@ -64,7 +71,7 @@ public sealed class LibrarySyncService
 
     public LibrarySyncService(
         AppConfigStore config,
-        MusicServerFactory servers,
+        IMusicServerFactory servers,
         BrainStore store,
         TrackResolver resolver,
         DownloadQueue downloads,
@@ -297,6 +304,80 @@ public sealed class LibrarySyncService
 
         var playlist = await server.CreatePlaylistAsync(name, serverTrackIds.Distinct().ToList(), cancellationToken);
         return new PlaylistActionResult(playlist.Id, serverTrackIds.Count, jobs.Count, jobs);
+    }
+
+    public async Task<PlaylistRefreshResult> RefreshPlaylistAsync(
+        string name,
+        IReadOnlyList<long> trackIds,
+        bool autoDownloadMissing,
+        DownloadBudget budget,
+        CancellationToken cancellationToken = default)
+    {
+        var server = _servers.Create()
+                     ?? throw new InvalidOperationException("Configure a music server first.");
+        var settings = _config.GetSettings();
+        var map = _config.GetLibraryMap(server.Provider);
+        var matchByTrackId = BuildTrackIdMap(map);
+        var serverTrackIds = new List<string>();
+        var seenServerIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var trackId in trackIds.Distinct())
+        {
+            if (matchByTrackId.TryGetValue(trackId, out var match)
+                && seenServerIds.Add(match.ServerTrackId))
+            {
+                serverTrackIds.Add(match.ServerTrackId);
+            }
+        }
+
+        var downloadsQueued = 0;
+        if (autoDownloadMissing
+            && !string.IsNullOrWhiteSpace(settings.DownloaderProvider)
+            && !string.Equals(settings.DownloaderProvider, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            var missing = trackIds
+                .Distinct()
+                .Where(trackId => !matchByTrackId.ContainsKey(trackId))
+                .ToList();
+            if (missing.Count > 0)
+            {
+                using var lease = _store.Acquire();
+                var tracks = lease.Snapshot.GetTracksByIds(missing);
+                foreach (var trackId in missing)
+                {
+                    if (!tracks.TryGetValue(trackId, out var track)
+                        || !budget.TryReserve(trackId))
+                    {
+                        continue;
+                    }
+                    _downloads.Enqueue(new DownloadRequest
+                    {
+                        Isrc = track.Isrc,
+                        RecordingMbid = track.RecordingMbid,
+                        Artist = track.ArtistName,
+                        Title = track.Title,
+                        Format = string.IsNullOrWhiteSpace(settings.DownloadFormat)
+                            ? "opus"
+                            : settings.DownloadFormat,
+                        Target = "library",
+                    }, trackId);
+                    downloadsQueued++;
+                }
+            }
+        }
+
+        var playlists = await server.GetPlaylistsAsync(cancellationToken);
+        var existing = playlists.FirstOrDefault(playlist =>
+            string.Equals(playlist.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            var created = await server.CreatePlaylistAsync(name, serverTrackIds, cancellationToken);
+            return new PlaylistRefreshResult(
+                created.Id, name, serverTrackIds.Count, true, downloadsQueued);
+        }
+
+        await server.UpdatePlaylistAsync(existing.Id, serverTrackIds, cancellationToken);
+        return new PlaylistRefreshResult(
+            existing.Id, name, serverTrackIds.Count, false, downloadsQueued);
     }
 
     public async Task<bool> TriggerScanAsync(CancellationToken cancellationToken = default)

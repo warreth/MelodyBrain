@@ -2,7 +2,13 @@ using MelodyFlow.Api.Configuration;
 
 namespace MelodyFlow.Api.Connectors;
 
-public sealed class MusicServerFactory
+public interface IMusicServerFactory
+{
+    IMusicServer? Create();
+    IMusicServer? Create(AppSettings settings);
+}
+
+public sealed class MusicServerFactory : IMusicServerFactory
 {
     private readonly AppConfigStore _config;
     private readonly IHttpClientFactory _httpClientFactory;

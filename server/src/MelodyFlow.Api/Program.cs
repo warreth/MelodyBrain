@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using MelodyFlow.Api.Automation;
 using MelodyFlow.Api.Configuration;
 using MelodyFlow.Api.Connectors;
 using MelodyFlow.Api.Connectors.Downloaders;
@@ -91,11 +92,19 @@ builder.Services.AddSingleton<AppConfigStore>(services =>
     return new AppConfigStore(PathHelpers.ResolvePath(configured, environment.ContentRootPath));
 });
 builder.Services.AddSingleton<MusicServerFactory>();
+builder.Services.AddSingleton<IMusicServerFactory>(services =>
+    services.GetRequiredService<MusicServerFactory>());
 builder.Services.AddSingleton<DownloaderFactory>();
 builder.Services.AddSingleton<LibrarySyncService>();
 builder.Services.AddSingleton<DownloadQueue>();
+builder.Services.AddSingleton<AutomationService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
 builder.Services.AddHostedService<LibrarySyncWorker>();
+if (!builder.Environment.IsEnvironment("Testing"))
+{
+    // Tests exercise the scheduler service directly and must not start playlists.
+    builder.Services.AddHostedService<AutomationWorker>();
+}
 
 var app = builder.Build();
 

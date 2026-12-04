@@ -203,6 +203,80 @@ public sealed class AppConfigStore
         }
     }
 
+    public AutomationConfig GetAutomationConfig()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = 'automation.config'";
+        var json = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new AutomationConfig();
+        }
+        try
+        {
+            return (JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions) ?? new AutomationConfig())
+                .Normalized();
+        }
+        catch (JsonException)
+        {
+            return new AutomationConfig();
+        }
+    }
+
+    public void SaveAutomationConfig(AutomationConfig config)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('automation.config', $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(config.Normalized(), JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public AutomationRunState GetAutomationRun(string task)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = $key";
+        command.Parameters.AddWithValue("$key", $"automation.run.{AutomationTaskNames.Normalize(task)}");
+        var json = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new AutomationRunState();
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<AutomationRunState>(json, JsonOptions)
+                   ?? new AutomationRunState();
+        }
+        catch (JsonException)
+        {
+            return new AutomationRunState();
+        }
+    }
+
+    public void SaveAutomationRun(string task, AutomationRunState state)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ($key, $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$key", $"automation.run.{AutomationTaskNames.Normalize(task)}");
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(state, JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
     public void ReplaceLibrary(string provider, IReadOnlyList<LibraryMatch> matches)
     {
         lock (_writeGate)

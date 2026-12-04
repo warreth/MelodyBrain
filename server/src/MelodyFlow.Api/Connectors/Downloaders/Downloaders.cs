@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -79,9 +80,12 @@ public abstract class HttpDownloaderBase : IDownloader
         DownloadRequest request,
         CancellationToken cancellationToken = default)
     {
-        using var message = CreateRequest(HttpMethod.Post, "/api/v1/tracks/request");
-        message.Content = JsonContent.Create(request, options: JsonOptions);
-        using var response = await Http.SendAsync(message, cancellationToken);
+        using var response = await SendWithRetryAsync(() =>
+        {
+            var message = CreateRequest(HttpMethod.Post, "/api/v1/tracks/request");
+            message.Content = JsonContent.Create(request, options: JsonOptions);
+            return message;
+        }, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         var result = await response.Content.ReadFromJsonAsync<DownloadJobResponse>(JsonOptions, cancellationToken);
         return result ?? throw new InvalidDataException("Downloader returned an empty job response.");
@@ -91,10 +95,11 @@ public abstract class HttpDownloaderBase : IDownloader
         string jobId,
         CancellationToken cancellationToken = default)
     {
-        using var message = CreateRequest(
-            HttpMethod.Get,
-            $"/api/v1/tracks/status/{Uri.EscapeDataString(jobId)}");
-        using var response = await Http.SendAsync(message, cancellationToken);
+        using var response = await SendWithRetryAsync(
+            () => CreateRequest(
+                HttpMethod.Get,
+                $"/api/v1/tracks/status/{Uri.EscapeDataString(jobId)}"),
+            cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         var result = await response.Content.ReadFromJsonAsync<DownloadStatusResult>(JsonOptions, cancellationToken);
         return result ?? new DownloadStatusResult { Status = "unknown" };
@@ -102,10 +107,12 @@ public abstract class HttpDownloaderBase : IDownloader
 
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            using var message = CreateRequest(HttpMethod.Get, "/");
-            using var response = await Http.SendAsync(message, cancellationToken);
+            using var response = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Get, "/"), timeout.Token);
             return new ConnectionTestResult(
                 (int)response.StatusCode < 500,
                 Provider,
@@ -117,7 +124,46 @@ public abstract class HttpDownloaderBase : IDownloader
         {
             return new ConnectionTestResult(false, Provider, exception.Message);
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ConnectionTestResult(false, Provider, "Downloader did not respond within 10 seconds.");
+        }
     }
+
+    private async Task<HttpResponseMessage> SendWithRetryAsync(
+        Func<HttpRequestMessage> requestFactory,
+        CancellationToken cancellationToken)
+    {
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            using var message = requestFactory();
+            try
+            {
+                var response = await Http.SendAsync(message, cancellationToken);
+                if (attempt < maxAttempts && IsTransient(response.StatusCode))
+                {
+                    response.Dispose();
+                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken);
+                    continue;
+                }
+                return response;
+            }
+            catch (HttpRequestException) when (attempt < maxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested
+                                                     && attempt < maxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsTransient(HttpStatusCode status) =>
+        status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+        || (int)status >= 500;
 
     protected HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
@@ -130,15 +176,16 @@ public abstract class HttpDownloaderBase : IDownloader
         return request;
     }
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         if (response.IsSuccessStatusCode)
         {
-            return;
+            return Task.CompletedTask;
         }
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         throw new HttpRequestException(
-            $"Downloader returned {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            $"Downloader returned {(int)response.StatusCode}.",
+            null,
+            response.StatusCode);
     }
 }
 
@@ -185,15 +232,25 @@ public sealed class DownloaderFactory
         {
             return null;
         }
+
+        var configuredUrl = settings.DownloaderUrl;
+        if (provider == "melodybridge" && string.IsNullOrWhiteSpace(configuredUrl))
+        {
+            configuredUrl = Environment.GetEnvironmentVariable("DOWNLOADER_URL")
+                            ?? "http://melodybridge:8080";
+        }
+
+        if (!UrlValidation.TryNormalizeHttpUrl(configuredUrl, out var baseUrl, out var error))
+        {
+            throw new InvalidOperationException($"Downloader {error}");
+        }
+
         var client = _httpClientFactory.CreateClient("Downloader");
         return provider switch
         {
-            "melodybridge" => new MelodyBridgeDownloader(
-                client, settings.DownloaderUrl, settings.DownloaderApiKey),
+            "melodybridge" => new MelodyBridgeDownloader(client, baseUrl, settings.DownloaderApiKey),
             "webhook" or "generic" => new GenericWebhookDownloader(
-                client,
-                settings.DownloaderUrl ?? throw new InvalidOperationException("DownloaderUrl is required."),
-                settings.DownloaderApiKey),
+                client, baseUrl, settings.DownloaderApiKey),
             _ => null,
         };
     }

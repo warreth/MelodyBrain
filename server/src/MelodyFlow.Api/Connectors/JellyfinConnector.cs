@@ -22,17 +22,27 @@ public sealed class JellyfinConnector : IMusicServer
 
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            using var document = await GetJsonAsync("/System/Info", cancellationToken);
+            using var document = await GetJsonAsync("/System/Info", timeout.Token);
             var version = document.RootElement.TryGetProperty("Version", out var value)
                 ? value.GetString()
                 : null;
             return new ConnectionTestResult(true, Provider, "Jellyfin reached.", version);
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or TaskCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ConnectionTestResult(false, Provider, "Jellyfin did not respond within 10 seconds.");
+        }
+        catch (HttpRequestException exception)
         {
             return new ConnectionTestResult(false, Provider, exception.Message);
+        }
+        catch (JsonException)
+        {
+            return new ConnectionTestResult(false, Provider, "Jellyfin returned an invalid response.");
         }
     }
 
@@ -337,14 +347,15 @@ public sealed class JellyfinConnector : IMusicServer
         return request;
     }
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         if (response.IsSuccessStatusCode)
         {
-            return;
+            return Task.CompletedTask;
         }
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         throw new HttpRequestException(
-            $"Jellyfin returned {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            $"Jellyfin returned {(int)response.StatusCode}.",
+            null,
+            response.StatusCode);
     }
 }

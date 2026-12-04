@@ -20,9 +20,11 @@ public sealed class OpenSubsonicConnector : IMusicServer
 
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            using var document = await GetAsync("ping", cancellationToken);
+            using var document = await GetAsync("ping", timeout.Token);
             var version = document.RootElement
                 .GetProperty("subsonic-response")
                 .TryGetProperty("version", out var value)
@@ -30,9 +32,21 @@ public sealed class OpenSubsonicConnector : IMusicServer
                 : null;
             return new ConnectionTestResult(true, Provider, "OpenSubsonic reached.", version);
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or TaskCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ConnectionTestResult(false, Provider, "OpenSubsonic did not respond within 10 seconds.");
+        }
+        catch (HttpRequestException exception)
         {
             return new ConnectionTestResult(false, Provider, exception.Message);
+        }
+        catch (JsonException)
+        {
+            return new ConnectionTestResult(false, Provider, "OpenSubsonic returned an invalid response.");
+        }
+        catch (KeyNotFoundException)
+        {
+            return new ConnectionTestResult(false, Provider, "OpenSubsonic returned an unexpected response.");
         }
     }
 
@@ -245,12 +259,19 @@ public sealed class OpenSubsonicConnector : IMusicServer
         if (root.TryGetProperty("status", out var status)
             && !string.Equals(status.GetString(), "ok", StringComparison.OrdinalIgnoreCase))
         {
-            var message = root.TryGetProperty("error", out var error)
-                          && error.TryGetProperty("message", out var errorMessage)
-                ? errorMessage.GetString()
-                : "OpenSubsonic request failed.";
+            var code = root.TryGetProperty("error", out var error)
+                       && error.TryGetProperty("code", out var errorCode)
+                       && errorCode.TryGetInt32(out var parsedCode)
+                ? parsedCode
+                : 0;
             document.Dispose();
-            throw new HttpRequestException(message);
+            throw new HttpRequestException(code switch
+            {
+                40 or 41 => "OpenSubsonic rejected the credentials.",
+                10 => "OpenSubsonic rejected the request parameters.",
+                50 => "OpenSubsonic denied access for this user.",
+                _ => $"OpenSubsonic returned error {code}.",
+            });
         }
         return document;
     }

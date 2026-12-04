@@ -1,5 +1,7 @@
 # MelodyFlow
 
+[![CI](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml/badge.svg)](https://github.com/warreth/MelodyBrain/actions/workflows/ci.yml)
+
 MelodyFlow is a self-hosted music discovery engine. It uses a local vector model
 to find related tracks from your own library and from music you do not own yet.
 The API and web interface run on CPU, and the model is stored locally.
@@ -38,17 +40,17 @@ Both tiers use the same bundle format and API contract.
    into `./model`.
 2. Copy `.env.example` to `.env` and keep `MODEL_PATH=./model` and
    `MODEL_MANIFEST_PATH=./model`.
-3. Start the stack with `docker compose up -d --build`.
+3. Start the stack with `docker compose up -d`.
 
-Open <http://localhost:8080>. The API binds to `127.0.0.1` by default. The
-Model Manager can check for and install a newer release once the service is
-running.
+Open <http://localhost:8080>. The default compose file pulls the published
+container image. The API binds to `127.0.0.1` by default. The Model Manager can
+check for and install a newer release once the service is running.
 
 The stack creates a shared Docker network named `melodyflow`. MelodyBridge is
 optional and uses the `bridge` profile:
 
 ```bash
-docker compose --profile bridge up -d --build
+docker compose --profile bridge up -d
 ```
 
 Set `DOWNLOADER_URL=http://melodybridge:8080` in `.env` or configure the URL in
@@ -56,6 +58,33 @@ Settings. Set `MELODYBRIDGE_IMAGE` and `MELODYBRIDGE_API_KEY` for the bridge
 image and key you use.
 
 Data is stored in the `melodyflow_data` and `melodyflow_models` volumes.
+
+## Container images
+
+The Docker workflow publishes `ghcr.io/warreth/melodybrain`:
+
+- `latest` and `edge` on every main build that changes the server sources or Dockerfile.
+- `1.2.3`, `1.2` and `1` for a `v1.2.3` tag.
+
+```bash
+docker pull ghcr.io/warreth/melodybrain:latest
+```
+
+Update an existing install with `docker compose pull && docker compose up -d`.
+
+The image is `linux/amd64`. `Cloud.Unum.USearch` 2.26.6 includes native
+binaries only for `linux-x64`, so a `linux/arm64` image is not built. Add
+arm64 to the workflow when the package ships a `linux-arm64` runtime.
+
+The first publish creates a private GHCR package. Set its visibility to public
+in GitHub Packages so self-hosters can pull it without credentials. For a
+private image, run `docker login ghcr.io` first.
+
+To build locally, uncomment the build block in `docker-compose.yml` and run:
+
+```bash
+docker compose up -d --build
+```
 
 ## Security
 

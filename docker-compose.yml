@@ -1,9 +1,10 @@
 services:
   melodyflow:
-    build:
-      context: ./server
-      dockerfile: Dockerfile
-    image: melodyflow:local
+    image: ${MELODYFLOW_IMAGE:-ghcr.io/warreth/melodybrain:latest}
+    # For a local build, uncomment this block and run docker compose up --build.
+    # build:
+    #   context: ./server
+    #   dockerfile: Dockerfile
     container_name: melodyflow
     restart: unless-stopped
     security_opt:

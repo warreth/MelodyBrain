@@ -58,6 +58,14 @@ dotnet test
 
 The integration tests use the real dev artifacts from
 `trainer/build/dev/export/` (unpacked bundle and `.tar.zst` + `manifest.json`).
+Generate them first when they are missing:
+
+```bash
+cd trainer
+uv sync
+uv run python run.py --dev
+```
+
 They cover the native USearch mmap/int8/cosine smoke test, SQLite FTS5,
 ZstdSharp + SharpCompress extraction, fuzzy resolution, every recommendation
 mode, artist diversity, genre/adventure filters, Swagger and a local-mock
@@ -93,13 +101,18 @@ From the repository root:
 
 ```bash
 cp .env.example .env
-docker compose up -d --build
+docker compose up -d
 ```
 
-The app listens on `MELODYFLOW_BIND:MELODYFLOW_PORT`, which defaults to
+The default compose file pulls `ghcr.io/warreth/melodybrain:latest`. The app
+listens on `MELODYFLOW_BIND:MELODYFLOW_PORT`, which defaults to
 `127.0.0.1:8080`. MelodyBridge is optional and uses the `bridge` profile:
-`docker compose --profile bridge up -d --build`. Set `DOWNLOADER_URL` to
+`docker compose --profile bridge up -d`. Set `DOWNLOADER_URL` to
 `http://melodybridge:8080` or configure it in Settings.
+
+The published image is `linux/amd64` because the current USearch NuGet package
+only ships `linux-x64` native binaries. To build locally, uncomment the build
+block in `docker-compose.yml` and run `docker compose up -d --build`.
 
 The runtime image is Debian `bookworm-slim` and installs the native USearch
 runtime dependencies explicitly. It runs as the unprivileged `app` user. The

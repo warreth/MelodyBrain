@@ -227,7 +227,7 @@
         <div>
           <p class="section-note">Quick start</p>
           <h2 id="quick-title">One service, one model, one port.</h2>
-          <p>You need Docker, a music server and an unpacked Lite or Deep bundle. Clone the repository, put the bundle in <code>./model</code>, then start the stack.</p>
+          <p>You need Docker, a music server and an unpacked Lite or Deep bundle. Put the bundle in <code>./model</code>, then start the stack. The default file pulls the published image.</p>
           <ol class="quick-list">
             <li>Set <code>Updater__Tier</code> to <code>lite</code> or <code>deep</code>.</li>
             <li>Open <code>http://localhost:8080</code> and add your Jellyfin or Navidrome server in Settings.</li>
@@ -243,7 +243,11 @@
           </div>
           <pre><code id="compose-snippet">services:
   melodyflow:
-    build: ./server
+    image: ghcr.io/warreth/melodybrain:latest
+    # For a local build, uncomment the build block and remove the image line.
+    # build:
+    #   context: ./server
+    #   dockerfile: Dockerfile
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -259,7 +263,7 @@
 volumes:
   melodyflow_data:
   melodyflow_models:</code></pre>
-          <p class="code-note">The full compose file includes an optional MelodyBridge profile. Use your own downloader if you already have one.</p>
+          <p class="code-note">The image is published for linux/amd64. The full compose file includes an optional MelodyBridge profile. Use your own downloader if you already have one.</p>
           <noscript><p class="code-note">JavaScript is off. Select the snippet to copy it.</p></noscript>
           <span class="sr-only" id="copy-status" aria-live="polite"></span>
         </div>

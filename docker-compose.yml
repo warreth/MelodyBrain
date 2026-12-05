@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     environment:
       # Any IANA zone works. Set this to where you listen.
-      TZ: Europe/Brussels
+      - TZ=Europe/Brussels
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

@@ -11,7 +11,7 @@ services:
     container_name: melodybrain
     restart: unless-stopped
     environment:
-      TZ: Europe/Brussels
+      - TZ=Europe/Brussels
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -27,14 +27,14 @@ services:
     container_name: melodybridge
     restart: unless-stopped
     environment:
-      TZ: Europe/Brussels
+      - TZ=Europe/Brussels
       # Keep the bridge on the same port inside the network as on the host,
       # so MelodyBrain can use http://melodybridge:3333.
-      ASPNETCORE_URLS: http://+:3333
-      FlareSolverr__Url: auto
-      MELODYBRIDGE_DB: /app/state/melodybridge.db
+      - ASPNETCORE_URLS=http://+:3333
+      - FlareSolverr__Url=auto
+      - MELODYBRIDGE_DB=/app/state/melodybridge.db
       # Let MelodyBrain read the shared Jellyfin or Navidrome connection.
-      MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT: "true"
+      - MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true
     ports:
       - "127.0.0.1:3333:3333"
     volumes:
@@ -66,8 +66,8 @@ services:
     container_name: mb_flaresolverr
     restart: unless-stopped
     environment:
-      LOG_LEVEL: info
-      TZ: Europe/Brussels
+      - LOG_LEVEL=info
+      - TZ=Europe/Brussels
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8191/health >/dev/null || exit 1"]
       interval: 30s

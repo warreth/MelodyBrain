@@ -35,6 +35,9 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("download-target-playlist", html);
         Assert.Contains("downloader-public-url", html);
         Assert.Contains("Taste &amp; activity", html);
+        Assert.Contains("Song radio", html);
+        Assert.Contains("Search artist or title, then press /", html);
+        Assert.Contains("data-radio-link", html);
         Assert.Contains("Smart Shuffle", html);
         Assert.Contains("Live Jellyfin autoplay", html);
         Assert.Contains("Personalization &amp; tracking", html);
@@ -63,6 +66,13 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("--bg-canvas: #0C0E12", tokens, StringComparison.Ordinal);
         Assert.Contains("--accent: #14B8A6", tokens, StringComparison.Ordinal);
         Assert.Contains("--font-sans: system-ui", tokens, StringComparison.Ordinal);
+        Assert.Contains("--radius-lg: 12px", tokens, StringComparison.Ordinal);
+        Assert.Contains("--shadow-raised", tokens, StringComparison.Ordinal);
+
+        var script = await _client.GetStringAsync("/js/app.js");
+        Assert.Contains("function scoreLabel", script, StringComparison.Ordinal);
+        Assert.Contains("Math.min(99", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("item.score.toFixed(3)", script, StringComparison.Ordinal);
     }
 
     [Fact]

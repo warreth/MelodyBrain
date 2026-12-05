@@ -53,9 +53,11 @@ function applyTheme(theme, persist = true) {
   const dark = theme !== "light";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   const toggle = $("#theme-toggle");
-  const label = $("#theme-toggle-label");
-  if (toggle) toggle.setAttribute("aria-pressed", String(dark));
-  if (label) label.textContent = dark ? "Dark mode" : "Light mode";
+  if (toggle) {
+    toggle.dataset.themeIcon = dark ? "moon" : "sun";
+    toggle.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+    toggle.title = dark ? "Switch to light mode" : "Switch to dark mode";
+  }
   if (persist) {
     try {
       localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
@@ -72,8 +74,12 @@ function initTheme() {
   } catch (error) {
     stored = null;
   }
-  const dark = stored !== "light";
-  applyTheme(dark ? "dark" : "light", false);
+  const systemLight = window.matchMedia
+    && window.matchMedia("(prefers-color-scheme: light)").matches;
+  const initial = stored === "light" || stored === "dark"
+    ? stored
+    : (systemLight ? "light" : "dark");
+  applyTheme(initial, false);
   $("#theme-toggle")?.addEventListener("click", () => {
     applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   });
@@ -155,6 +161,13 @@ function formatNumber(value) {
   return typeof value === "number" ? value.toLocaleString() : String(value ?? "");
 }
 
+function formatCompact(value) {
+  if (!Number.isFinite(value)) return "0";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 ? 1 : 0)}M`;
+  if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
+  return String(value);
+}
+
 function formatBytes(value) {
   if (!Number.isFinite(value) || value <= 0) return "unknown";
   const units = ["B", "KB", "MB", "GB"];
@@ -180,9 +193,9 @@ function tagList(tags) {
 }
 
 function tagsMarkup(tags) {
-  const values = tagList(tags);
+  const values = tagList(tags).slice(0, 2);
   return values.length
-    ? `<span class="track-tags">${values.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</span>`
+    ? `<span class="track-tags">${values.map((tag) => `<span class="track-tag">${esc(tag)}</span>`).join("")}</span>`
     : "";
 }
 
@@ -196,7 +209,7 @@ function trackState(item) {
     const status = (job.status || "").toLowerCase();
     if (status === "queued") return { label: "Queued", tone: "queued" };
     if (status === "downloading") return { label: "Downloading", tone: "downloading" };
-    if (status === "completed") return { label: "Downloaded", tone: "downloaded" };
+    if (status === "completed") return { label: "Downloaded", tone: "library" };
     if (status === "failed") return { label: "Download failed", tone: "failed" };
   }
   return item.inLibrary
@@ -204,36 +217,46 @@ function trackState(item) {
     : { label: "Missing", tone: "missing" };
 }
 
+function scoreLabel(item) {
+  const score = Number(item.score);
+  if (!Number.isFinite(score) || score <= 0) return "";
+  return `${Math.min(99, Math.max(1, Math.round(score * 100)))}%`;
+}
+
 function trackRow(item, index, options = {}) {
   state.trackCache.set(Number(item.trackId), item);
   const status = trackState(item);
-  const score = Number.isFinite(item.score)
-    ? `<span class="track-score" title="Similarity score">${item.score.toFixed(3)}</span>`
-    : "";
+  const score = scoreLabel(item);
   const checkbox = options.selectable
     ? `<input class="track-check" type="checkbox" data-suggestion-id="${Number(item.trackId)}" aria-label="Select ${esc(item.title)}">`
     : `<span class="track-index">${String(index + 1).padStart(2, "0")}</span>`;
   const job = activeJob(item.trackId);
   const downloadAction = !item.inLibrary && (!job || (job.status || "").toLowerCase() === "failed")
-    ? `<button class="row-action" type="button" data-action="download" data-track-id="${Number(item.trackId)}">Download</button>`
+    ? `<button class="track-action" type="button" data-action="download" data-track-id="${Number(item.trackId)}" aria-label="Download ${esc(item.title)}" title="Download">
+         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+       </button>`
     : "";
   return `
     <div class="track-row${options.selectable ? " suggestion-row" : ""}" data-track-row="${Number(item.trackId)}">
       ${checkbox}
       <div class="track-main">
         <span class="track-title">${esc(item.title)}</span>
-        <span class="track-byline">${esc(item.artistName || "Unknown artist")}${item.releaseYear ? ` <span class="byline-separator">/</span> ${esc(item.releaseYear)}` : ""}</span>
+        <span class="track-byline">${esc(item.artistName || "Unknown artist")}${item.releaseYear ? ` <span class="byline-separator">·</span> ${esc(item.releaseYear)}` : ""}</span>
         ${tagsMarkup(item.tags)}
       </div>
       <div class="track-side">
-        <span class="status-badge status-badge--${status.tone}">${esc(status.label)}</span>
-        ${item.reason ? `<span class="reason-pill" title="${esc(item.reason)}">${esc(reasonLabel(item.reason))}</span>` : ""}
-        ${score}
+        <span class="track-status track-status--${status.tone}"><span class="track-status-dot" aria-hidden="true"></span>${esc(status.label)}</span>
+        ${item.reason ? `<span class="track-reason" title="${esc(item.reason)}">${esc(reasonLabel(item.reason))}</span>` : ""}
+        ${score ? `<span class="track-score" title="Match ${score}">${score}</span>` : ""}
       </div>
       <div class="track-actions">
-        <button class="row-action" type="button" data-action="radio" data-track-id="${Number(item.trackId)}">Radio</button>
+        <button class="track-action" type="button" data-action="radio" data-track-id="${Number(item.trackId)}" aria-label="Start radio from ${esc(item.title)}" title="Radio">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.9 6.9a10 10 0 0 0 0 10.2"/><path d="M8.2 9.2a6.4 6.4 0 0 0 0 5.6"/><path d="M15.8 9.2a6.4 6.4 0 0 1 0 5.6"/><path d="M19.1 6.9a10 10 0 0 1 0 10.2"/><circle cx="12" cy="12" r="1.6"/></svg>
+        </button>
         ${downloadAction}
-        <button class="row-action row-action--danger" type="button" data-action="less-like" data-track-id="${Number(item.trackId)}">Less like this</button>
+        <button class="track-action track-action--danger" type="button" data-action="less-like" data-track-id="${Number(item.trackId)}" aria-label="Less like ${esc(item.title)}" title="Less like this">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V3"/><path d="M17 4h4l-1.6 6H17"/><path d="M14 3H8.4a2 2 0 0 0-2 1.6l-1.5 7A2 2 0 0 0 6.9 14H10l-1 5a2.2 2.2 0 0 0 2.1 2.8L14 14"/></svg>
+        </button>
       </div>
     </div>`;
 }
@@ -408,8 +431,8 @@ async function loadModel() {
     const model = state.model;
     const installed = model.tracks > 0 && model.version !== "not installed";
     $("#sidebar-model").textContent = installed
-      ? `${model.tier} / ${formatNumber(model.tracks)} tracks`
-      : "No model installed";
+      ? `${model.tier[0].toUpperCase()}${model.tier.slice(1)} · ${formatCompact(model.tracks)}`
+      : "No model";
     $("#model-version").textContent = installed ? model.version : "No model installed";
     $("#model-tier-label").textContent = installed ? model.tier : "";
     $("#model-state-badge").textContent = installed ? "ready" : "not installed";
@@ -422,8 +445,8 @@ async function loadModel() {
         <dt>Checksum</dt><dd title="${esc(model.sha256 || "")}">${esc(shortSha(model.sha256))}</dd>`
       : '<dt>Status</dt><dd>Install a model to start discovery</dd>';
     $("#connection-status").innerHTML = installed
-      ? '<span class="status-dot" aria-hidden="true"></span><span>Local engine ready</span>'
-      : '<span class="status-dot status-dot--error" aria-hidden="true"></span><span>No model installed. Open Settings, Model to install one.</span>';
+      ? '<span class="status-dot" aria-hidden="true"></span><span>Model ready</span>'
+      : '<span class="status-dot status-dot--error" aria-hidden="true"></span><span>Model missing</span>';
     const applyButton = $("#apply-update-button");
     if (applyButton) {
       applyButton.textContent = installed ? "Install update" : "Install model";
@@ -449,6 +472,7 @@ async function loadSettings() {
     state.settings = await api.settings();
     fillSettingsForm(state.settings);
     updateProviderBadges();
+    updateMelodyBridgeLink();
     if (state.settings?.downloaderProvider === "melodybridge") {
       // The settings page must not wait on a slow or offline MelodyBridge.
       void loadMelodyBridge();
@@ -531,7 +555,9 @@ function updateMelodyBridgeLink() {
   const topLink = $("#bridge-link");
   const url = ($("#downloader-public-url").value || "").trim();
   if (topLink) {
-    topLink.href = url || "https://melodybridge.app";
+    const configured = state.settings?.downloaderProvider === "melodybridge";
+    topLink.hidden = !configured;
+    topLink.href = url || "http://localhost:3333";
   }
   if (!link) return;
   if (!url) {
@@ -845,19 +871,19 @@ function setView(view) {
     else link.removeAttribute("aria-current");
   });
   const titles = {
-    discover: "Find your next track.",
-    extender: "Extend a playlist.",
-    taste: "Taste and activity.",
-    settings: "Settings.",
-  };
-  const eyebrows = {
     discover: "Discover",
-    extender: "Playlists",
-    taste: "Your profile",
-    settings: "Setup",
+    extender: "Playlist extender",
+    taste: "Taste & activity",
+    settings: "Settings",
+  };
+  const subtitles = {
+    discover: "Start with a track, or let the model pick from recent listening.",
+    extender: "Choose a playlist, preview additions, then save a separate copy.",
+    taste: "Your recent plays, top artists and the feedback you gave.",
+    settings: "Connections, personalization, model and automation.",
   };
   $("#view-title").textContent = titles[view];
-  $("#view-eyebrow").textContent = eyebrows[view];
+  $("#view-subtitle").textContent = subtitles[view];
   document.title = `MelodyBrain | ${view[0].toUpperCase()}${view.slice(1)}`;
   if (view === "extender" && state.playlists.length === 0
       && state.settings?.musicServerProvider !== "none") {
@@ -1723,6 +1749,12 @@ async function uploadHistory(event) {
 function bindEvents() {
   $$("[data-view-link]").forEach((link) => {
     link.addEventListener("click", () => setView(link.dataset.viewLink));
+  });
+  $$("[data-radio-link]").forEach((link) => {
+    link.addEventListener("click", () => {
+      setView("discover");
+      window.setTimeout(() => $("#search-input")?.focus(), 0);
+    });
   });
   window.addEventListener("hashchange", () => setView(location.hash.slice(1) || "discover"));
   $$("[data-settings-tab]").forEach((button) => {

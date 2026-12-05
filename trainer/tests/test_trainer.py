@@ -165,7 +165,7 @@ def test_real_recordings_limits_candidates_inside_duckdb(tmp_path: Path) -> None
     assert frame["listener_count"].to_list() == [3, 2]
 
 
-def test_real_recordings_fast_rank_keeps_artist_only(tmp_path: Path) -> None:
+def test_real_recordings_fast_rank_keeps_counts(tmp_path: Path) -> None:
     import duckdb
 
     spark = tmp_path / "spark"
@@ -193,14 +193,14 @@ def test_real_recordings_fast_rank_keeps_artist_only(tmp_path: Path) -> None:
             con,
             spark,
             limit=2,
-            metadata_mode="artist",
+            metadata_mode="counts",
         )
     finally:
         con.close()
 
     assert set(frame["recording_mbid"].to_list()) == {"rec-1", "rec-2"}
     assert frame["listener_count"].to_list() == [3, 2]
-    assert frame["artist_name"].to_list() == ["Artist", "Artist"]
+    assert frame["artist_name"].to_list() == [None, None]
     assert frame["title"].to_list() == [None, None]
 
 

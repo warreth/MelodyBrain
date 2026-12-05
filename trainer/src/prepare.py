@@ -675,7 +675,7 @@ def _real_recordings(
     )
     if approx:
         log.info("listener counts: approximate (HyperLogLog)")
-    if metadata_mode == "artist":
+    if metadata_mode == "counts":
         # At the Lite and Deep scale the string payload in the group-by is
         # what drives the external spill. Artist is the only string that has
         # no reliable replacement for every candidate; titles, releases and
@@ -686,7 +686,7 @@ def _real_recordings(
                CAST(NULL AS VARCHAR) AS artist_mbid,
                CAST(NULL AS VARCHAR) AS release_mbid,
                CAST(NULL AS VARCHAR) AS release_name,"""
-        log.info("candidate metadata: artist name only")
+        log.info("candidate metadata: counts only; names come from canonical and mbdump")
     else:
         metadata_select = """
                any_value(artist_name) AS artist_name,
@@ -695,7 +695,7 @@ def _real_recordings(
                any_value(release_mbid) AS release_mbid,
                any_value(release_name) AS release_name,"""
 
-    fast_rank = limit > 0 and metadata_mode == "artist"
+    fast_rank = limit > 0 and metadata_mode == "counts"
     if fast_rank:
         # Ranking every recording by an HLL listener count makes the group-by
         # hold a distinct-listener sketch for every recording in the window.
@@ -704,8 +704,7 @@ def _real_recordings(
         started = time.time()
         con.execute(
             "CREATE OR REPLACE TEMP TABLE candidate_counts AS "
-            "SELECT recording_mbid, any_value(artist_name) AS artist_name, "
-            "count(*) AS play_count "
+            "SELECT recording_mbid, count(*) AS play_count "
             "FROM listens_clean GROUP BY recording_mbid"
         )
         total = _fetch_scalar(con, "SELECT sum(play_count) FROM candidate_counts")
@@ -718,7 +717,7 @@ def _real_recordings(
         )
         con.execute(
             f"CREATE OR REPLACE TEMP TABLE candidate_top AS "
-            f"SELECT recording_mbid, artist_name, play_count "
+            f"SELECT recording_mbid, play_count "
             f"FROM candidate_counts "
             f"ORDER BY play_count DESC LIMIT {int(limit)}"
         )
@@ -734,7 +733,7 @@ def _real_recordings(
         # hybrid recommendation signals are unchanged.
         query = """
             SELECT recording_mbid,
-                   artist_name,
+                   CAST(NULL AS VARCHAR) AS artist_name,
                    CAST(NULL AS VARCHAR) AS title,
                    CAST(NULL AS VARCHAR) AS artist_mbid,
                    CAST(NULL AS VARCHAR) AS release_mbid,
@@ -1415,9 +1414,10 @@ def prepare(
         # Keep a bounded Python-side candidate pool. The old 2x multiplier is
         # too large for the 5M tier on a 64 GB host.
         candidate_limit = target_tracks + max(500_000, target_tracks // 3)
+    fast_candidates = not dev and target_tracks >= 100_000
     listener_count_mode = (
         "play_proxy"
-        if not dev and candidate_limit >= 500_000
+        if fast_candidates
         else ("approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact")
     )
 
@@ -1469,11 +1469,7 @@ def prepare(
                     raw_dir / "spark",
                     limit=0 if dev else candidate_limit,
                     months=months,
-                    metadata_mode=(
-                        "artist"
-                        if not dev and candidate_limit >= 500_000
-                        else "full"
-                    ),
+                    metadata_mode="counts" if fast_candidates else "full",
                 )
                 log.info("real recordings: %s candidates", f"{real.height:,}")
                 real.write_parquet(candidates_path, compression="zstd")

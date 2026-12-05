@@ -281,6 +281,14 @@ public sealed class ListeningHistoryService
                 CreatedAt = DateTimeOffset.UtcNow,
             });
         }
+        if (resolvedFavorites.Count < favorites.Count)
+        {
+            _logger.LogWarning(
+                "Favorite sync resolved {Resolved}/{Total} tracks; keeping existing feedback",
+                resolvedFavorites.Count,
+                favorites.Count);
+            return 0;
+        }
         var added = _config.ReplaceFavoriteFeedback(resolvedFavorites);
         if (added > 0)
         {
@@ -388,7 +396,7 @@ public sealed class ListeningHistoryService
             }
         }
 
-        foreach (var feedback in _config.ListFeedback(400))
+        foreach (var feedback in _config.ListFeedback(400, FeedbackSources.User))
         {
             if (feedback.TrackId is { } trackId)
             {
@@ -421,6 +429,21 @@ public sealed class ListeningHistoryService
             }
         }
 
+        foreach (var favoriteTrackId in _config.GetFavoriteTrackIds())
+        {
+            profile.KnownTracks.Add(favoriteTrackId);
+            if (profile.BoostedTracks.Contains(favoriteTrackId)
+                || profile.LessLikeTracks.Contains(favoriteTrackId))
+            {
+                continue;
+            }
+            profile.PositiveEvents++;
+            profile.BoostedTracks.Add(favoriteTrackId);
+            profile.TrackWeights[favoriteTrackId] =
+                profile.TrackWeights.GetValueOrDefault(favoriteTrackId) + 2.0;
+            positiveVectors.Add((favoriteTrackId, 2.0));
+        }
+
         profile.TasteVector = WeightedVector(snapshot, positiveVectors);
         profile.NegativeVector = WeightedVector(snapshot, negativeVectors);
         profile.SlotVector = profile.SlotEventCount >= 5 ? WeightedVector(snapshot, slotVectors) : null;
@@ -431,7 +454,7 @@ public sealed class ListeningHistoryService
     {
         var settings = _config.GetSettings();
         var events = _config.ListListeningEvents(1000);
-        var feedback = _config.GetFeedbackResponses(200);
+        var feedback = _config.GetFeedbackResponses(200, FeedbackSources.User);
         var listeningCounts = _config.GetListeningCounts();
         var hourCounts = events.GroupBy(item => ListeningEventClassifier.DayPart(item.HourOfDay))
             .OrderByDescending(group => group.Count())

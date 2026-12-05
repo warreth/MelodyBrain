@@ -215,6 +215,46 @@ public sealed class ListeningHistoryTests : IDisposable
     }
 
     [Fact]
+    public void FavoritesDoNotHideUserFeedbackFromTheTasteProfile()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var favorites = Enumerable.Range(0, 401)
+            .Select(id =>
+            {
+                var track = snapshot.GetTrack(id)!;
+                return new TrackFeedbackRecord
+                {
+                    TrackId = track.TrackId,
+                    ArtistId = track.ArtistId,
+                    RecordingMbid = track.RecordingMbid,
+                    Action = FeedbackActions.Liked,
+                    Source = FeedbackSources.Favorite,
+                    CreatedAt = now,
+                };
+            })
+            .ToList();
+        _config.ReplaceFavoriteFeedback(favorites);
+        var disliked = snapshot.GetTrack(401)!;
+        _config.AddFeedback(new TrackFeedbackRecord
+        {
+            TrackId = disliked.TrackId,
+            ArtistId = disliked.ArtistId,
+            RecordingMbid = disliked.RecordingMbid,
+            Action = FeedbackActions.LessLike,
+            Source = FeedbackSources.User,
+            CreatedAt = now.AddDays(-1),
+        });
+
+        var profile = _history.BuildTasteProfile(snapshot, now);
+        var summary = _history.GetTasteSummary(snapshot);
+
+        Assert.Contains(disliked.TrackId, profile.LessLikeTracks);
+        Assert.Contains(summary.LessLike, item => item.TrackId == disliked.TrackId);
+    }
+
+    [Fact]
     public void PruneRemovesOldEventsOnly()
     {
         _config.AddListeningEvent(new ListeningEventRecord

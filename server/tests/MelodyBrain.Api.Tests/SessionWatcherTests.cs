@@ -125,6 +125,20 @@ public sealed class SessionWatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task FinishOpenEventsKeepsAPartialPlay()
+    {
+        await Poll(94, 20);
+
+        _watcher.FinishOpenEvents();
+
+        var saved = Assert.Single(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94);
+        Assert.Equal(ListeningEventTypes.SyncedPlay, saved.EventType);
+        Assert.NotNull(saved.EndedAt);
+    }
+
+    [Fact]
     public async Task PlayCountSyncSkipsTracksThatHaveALiveEvent()
     {
         await Poll(94, 20);
@@ -147,6 +161,25 @@ public sealed class SessionWatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyLibraryResponseKeepsTheExistingMap()
+    {
+        var library = new LibrarySyncService(
+            _config,
+            new TestMusicServerFactory(_server),
+            _store,
+            new TrackResolver(),
+            _downloads,
+            NullLogger<LibrarySyncService>.Instance,
+            _history);
+        var before = _config.GetLibraryStatus("jellyfin");
+
+        var result = await library.SyncAsync();
+
+        Assert.Equal(before.Total, result.Total);
+        Assert.Equal(before.Total, _config.GetLibraryStatus("jellyfin").Total);
+    }
+
+    [Fact]
     public async Task JellyfinFavoritesBecomeLikedFeedbackOnce()
     {
         _server.Favorites.Add(Track(94));
@@ -156,6 +189,29 @@ public sealed class SessionWatcherTests : IDisposable
             _config.ListFeedback(10),
             item => item.TrackId == 94 && item.Action == FeedbackActions.Liked);
         Assert.Equal(FeedbackSources.Favorite, feedback.Source);
+    }
+
+    [Fact]
+    public async Task UnresolvedFavoritesDoNotClearExistingFavoriteFeedback()
+    {
+        _server.Favorites.Add(Track(94));
+        Assert.Equal(1, await _history.SyncFavoritesAsync(_server));
+
+        _server.Favorites.Clear();
+        _server.Favorites.Add(new MusicTrack(
+            "missing",
+            "No Such Track",
+            "Unknown Artist",
+            string.Empty,
+            null,
+            null,
+            null,
+            100000));
+
+        Assert.Equal(0, await _history.SyncFavoritesAsync(_server));
+        Assert.Single(
+            _config.ListFeedback(1000),
+            item => item.TrackId == 94 && item.Action == FeedbackActions.Liked);
     }
 
     [Fact]

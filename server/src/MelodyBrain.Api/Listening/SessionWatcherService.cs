@@ -148,7 +148,7 @@ public sealed class SessionWatcherService
         var now = DateTimeOffset.UtcNow;
         foreach (var state in _active.Values.ToList())
         {
-            Finish(state, now, trackChanged: false);
+            Finish(state, now, trackChanged: false, keepIncomplete: true);
         }
         _active.Clear();
     }
@@ -176,7 +176,11 @@ public sealed class SessionWatcherService
         state.IsReplay = isReplay;
     }
 
-    private void Finish(ActivePlayback state, DateTimeOffset now, bool trackChanged)
+    private void Finish(
+        ActivePlayback state,
+        DateTimeOffset now,
+        bool trackChanged,
+        bool keepIncomplete = false)
     {
         if (state.EventId == 0)
         {
@@ -188,6 +192,10 @@ public sealed class SessionWatcherService
             trackChanged,
             state.WasPaused,
             _config.GetSettings().EarlySkipSeconds);
+        if (eventType is null && keepIncomplete)
+        {
+            eventType = ListeningEventTypes.SyncedPlay;
+        }
         if (eventType is null)
         {
             _history.DeleteListeningEvent(state.EventId);

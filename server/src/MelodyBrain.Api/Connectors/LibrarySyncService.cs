@@ -107,34 +107,50 @@ public sealed class LibrarySyncService
         var server = _servers.Create()
                      ?? throw new InvalidOperationException("Configure a music server first.");
         var tracks = await server.GetLibraryAsync(cancellationToken);
-        using var lease = _store.Acquire();
-        var snapshot = lease.Snapshot;
+        var existing = _config.GetLibraryStatus(server.Provider);
+        if (tracks.Count == 0 && existing.Total > 0)
+        {
+            _logger.LogWarning(
+                "Library sync {Provider} returned no tracks; keeping the existing map",
+                server.Provider);
+            return new LibrarySyncResult(
+                server.Provider,
+                existing.Total,
+                existing.Matched,
+                existing.Total - existing.Matched,
+                existing.UpdatedAt ?? DateTimeOffset.UtcNow);
+        }
+
         var matches = new List<LibraryMatch>(tracks.Count);
         var matched = 0;
-        foreach (var track in tracks)
+        using (var lease = _store.Acquire())
         {
-            var resolved = _resolver.Resolve(snapshot, new SeedInput
+            var snapshot = lease.Snapshot;
+            foreach (var track in tracks)
             {
-                Mbid = track.RecordingMbid,
-                Isrc = track.Isrc,
-                Artist = track.Artist,
-                Title = track.Title,
-            });
-            if (resolved?.Track is not null)
-            {
-                matched++;
+                var resolved = _resolver.Resolve(snapshot, new SeedInput
+                {
+                    Mbid = track.RecordingMbid,
+                    Isrc = track.Isrc,
+                    Artist = track.Artist,
+                    Title = track.Title,
+                });
+                if (resolved?.Track is not null)
+                {
+                    matched++;
+                }
+                matches.Add(new LibraryMatch(
+                    server.Provider,
+                    track.ServerId,
+                    resolved?.Track?.TrackId,
+                    resolved?.Track?.RecordingMbid ?? track.RecordingMbid,
+                    resolved?.Track?.Isrc ?? track.Isrc,
+                    track.Artist,
+                    track.Title,
+                    track.Album,
+                    track.Path,
+                    DateTimeOffset.UtcNow));
             }
-            matches.Add(new LibraryMatch(
-                server.Provider,
-                track.ServerId,
-                resolved?.Track?.TrackId,
-                resolved?.Track?.RecordingMbid ?? track.RecordingMbid,
-                resolved?.Track?.Isrc ?? track.Isrc,
-                track.Artist,
-                track.Title,
-                track.Album,
-                track.Path,
-                DateTimeOffset.UtcNow));
         }
 
         _config.ReplaceLibrary(server.Provider, matches);

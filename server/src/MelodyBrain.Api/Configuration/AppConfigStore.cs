@@ -905,17 +905,21 @@ public sealed class AppConfigStore
         }
     }
 
-    public IReadOnlyList<TrackFeedbackRecord> ListFeedback(int limit = 200)
+    public IReadOnlyList<TrackFeedbackRecord> ListFeedback(
+        int limit = 200,
+        string? source = null)
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT id, track_id, artist_id, recording_mbid, action, source, created_at
             FROM track_feedback
+            WHERE ($source IS NULL OR source = $source)
             ORDER BY created_at DESC
             LIMIT $limit
             """;
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+        command.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
         using var reader = command.ExecuteReader();
         var rows = new List<TrackFeedbackRecord>();
         while (reader.Read())
@@ -944,6 +948,23 @@ public sealed class AppConfigStore
             command.Parameters.AddWithValue("$id", id);
             return command.ExecuteNonQuery() > 0;
         }
+    }
+
+    public IReadOnlySet<long> GetFavoriteTrackIds()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT track_id FROM track_feedback
+            WHERE source = 'favorite' AND track_id IS NOT NULL
+            """;
+        using var reader = command.ExecuteReader();
+        var ids = new HashSet<long>();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
     }
 
     public int ReplaceFavoriteFeedback(IReadOnlyList<TrackFeedbackRecord> favorites)
@@ -1167,10 +1188,12 @@ public sealed class AppConfigStore
     public (int Total, int Live, IReadOnlyDictionary<string, int> ByType) GetListeningCounts()
     {
         using var connection = Open();
+        using var transaction = connection.BeginTransaction();
         var total = 0;
         var live = 0;
         using (var command = connection.CreateCommand())
         {
+            command.Transaction = transaction;
             command.CommandText = """
                 SELECT count(*),
                        coalesce(sum(CASE WHEN source = 'session_live' THEN 1 ELSE 0 END), 0)
@@ -1187,6 +1210,7 @@ public sealed class AppConfigStore
         var byType = new Dictionary<string, int>(StringComparer.Ordinal);
         using (var command = connection.CreateCommand())
         {
+            command.Transaction = transaction;
             command.CommandText = """
                 SELECT event_type, count(*) FROM listening_events GROUP BY event_type
                 """;
@@ -1196,6 +1220,7 @@ public sealed class AppConfigStore
                 byType[reader.GetString(0)] = reader.GetInt32(1);
             }
         }
+        transaction.Commit();
         return (total, live, byType);
     }
 
@@ -1225,9 +1250,11 @@ public sealed class AppConfigStore
         return rows;
     }
 
-    public IReadOnlyList<FeedbackResponse> GetFeedbackResponses(int limit = 100)
+    public IReadOnlyList<FeedbackResponse> GetFeedbackResponses(
+        int limit = 100,
+        string? source = null)
     {
-        var feedback = ListFeedback(limit);
+        var feedback = ListFeedback(limit, source);
         return feedback.Select(item => new FeedbackResponse
         {
             Id = item.Id,

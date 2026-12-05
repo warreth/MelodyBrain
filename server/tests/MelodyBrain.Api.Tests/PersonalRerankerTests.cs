@@ -84,6 +84,29 @@ public sealed class PersonalRerankerTests : IDisposable
     }
 
     [Fact]
+    public void LessLikeFeedbackWorksWithoutALongHistory()
+    {
+        _history.RecordFeedback(new FeedbackRequest
+        {
+            TrackId = 3,
+            Action = FeedbackActions.ThumbsDown,
+        });
+        using var lease = _store.Acquire();
+        var results = _reranker.Rerank(
+            lease.Snapshot,
+            Candidates(lease.Snapshot, [94, 3]),
+            new RerankRequest
+            {
+                Limit = 2,
+                UsePersonalization = true,
+                FamiliarityMix = 0,
+            }).ToDictionary(item => item.Track.TrackId);
+
+        Assert.True(results[3].Score < results[94].Score);
+        Assert.Equal("Less like this", results[3].Reason);
+    }
+
+    [Fact]
     public void RecencyDecayPrefersTheRecentTrack()
     {
         using var lease = _store.Acquire();

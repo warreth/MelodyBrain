@@ -70,7 +70,7 @@ public sealed class PersonalReranker
             var score = candidate.BaseScore;
             var reason = ReasonFor(candidate, profile, candidate.InLibrary);
             var reasonLocked = false;
-            if (request.UsePersonalization && profile.HasEnoughHistory && vector is not null)
+            if (request.UsePersonalization && vector is not null)
             {
                 if (profile.LessLikeTracks.Contains(candidate.Track.TrackId)
                     || profile.MutedArtists.Contains(candidate.Track.ArtistId))
@@ -85,30 +85,47 @@ public sealed class PersonalReranker
                     reason = "Liked";
                     reasonLocked = true;
                 }
-                if (profile.TasteVector is not null)
+                if (profile.HasEnoughHistory)
                 {
-                    var similarity = Cosine(profile.TasteVector, vector);
-                    score += similarity * 0.35;
-                    if (similarity > 0.18 && !reasonLocked)
+                    if (profile.TasteVector is not null)
                     {
-                        reason = "Matches your recent plays";
+                        var similarity = Cosine(profile.TasteVector, vector);
+                        score += similarity * 0.35;
+                        if (similarity > 0.18 && !reasonLocked)
+                        {
+                            reason = "Matches your recent plays";
+                        }
                     }
-                }
-                if (profile.NegativeVector is not null)
-                {
-                    score -= Math.Max(0, Cosine(profile.NegativeVector, vector)) * 0.25;
-                }
-                if (profile.TrackWeights.TryGetValue(candidate.Track.TrackId, out var trackWeight))
-                {
-                    score += Math.Tanh(trackWeight / 2.0) * 0.25 * affinityScale;
-                    if (trackWeight > 0.8)
+                    if (profile.NegativeVector is not null)
                     {
-                        reason = "Familiar favorite";
+                        score -= Math.Max(0, Cosine(profile.NegativeVector, vector)) * 0.25;
                     }
-                }
-                if (profile.ArtistWeights.TryGetValue(candidate.Track.ArtistId, out var artistWeight))
-                {
-                    score += Math.Tanh(artistWeight / 3.0) * 0.12 * affinityScale;
+                    if (profile.TrackWeights.TryGetValue(candidate.Track.TrackId, out var trackWeight))
+                    {
+                        score += Math.Tanh(trackWeight / 2.0) * 0.25 * affinityScale;
+                        if (trackWeight > 0.8)
+                        {
+                            reason = "Familiar favorite";
+                        }
+                    }
+                    if (profile.ArtistWeights.TryGetValue(candidate.Track.ArtistId, out var artistWeight))
+                    {
+                        score += Math.Tanh(artistWeight / 3.0) * 0.12 * affinityScale;
+                    }
+                    if (request.TimeOfDayAwareness
+                        && profile.SlotVector is not null
+                        && profile.SlotEventCount >= 5)
+                    {
+                        var slotSimilarity = Cosine(profile.SlotVector, vector);
+                        if (slotSimilarity > 0)
+                        {
+                            score += slotSimilarity * 0.08;
+                            if (slotSimilarity > 0.2 && !reasonLocked)
+                            {
+                                reason = $"Matches your {ListeningEventClassifier.DayPart(request.Now.ToLocalTime().Hour)} mood";
+                            }
+                        }
+                    }
                 }
                 var skips = profile.TrackSkips.GetValueOrDefault(candidate.Track.TrackId);
                 if (skips >= 2)
@@ -124,20 +141,6 @@ public sealed class PersonalReranker
                 if (profile.ArtistSkips.GetValueOrDefault(candidate.Track.ArtistId) >= 2)
                 {
                     score -= 0.12;
-                }
-                if (request.TimeOfDayAwareness
-                    && profile.SlotVector is not null
-                    && profile.SlotEventCount >= 5)
-                {
-                    var slotSimilarity = Cosine(profile.SlotVector, vector);
-                    if (slotSimilarity > 0)
-                    {
-                        score += slotSimilarity * 0.08;
-                        if (slotSimilarity > 0.2 && !reasonLocked)
-                        {
-                            reason = $"Matches your {ListeningEventClassifier.DayPart(request.Now.ToLocalTime().Hour)} mood";
-                        }
-                    }
                 }
                 if (!request.AllowRecent
                     && profile.LastPlayed.TryGetValue(candidate.Track.TrackId, out var lastPlayed))

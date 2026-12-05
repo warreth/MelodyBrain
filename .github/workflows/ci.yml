@@ -106,5 +106,20 @@ jobs:
         working-directory: trainer
         run: uv run pytest
 
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check server/src/MelodyBrain.Api/wwwroot/js/app.js
+          node --check server/src/MelodyBrain.Api/wwwroot/js/api.js
+          node --check server/src/MelodyBrain.Api/wwwroot/js/theme.js
+          node --check site/app.js
+
       - name: Check public site links
         run: python3 scripts/check_family_bar.py

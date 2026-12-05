@@ -39,6 +39,11 @@ const state = {
   updateAvailable: false,
   updateTimer: null,
   toastTimer: null,
+  taste: null,
+  queueActions: [],
+  settingsTab: "connections",
+  smartShufflePreview: null,
+  hiddenTracks: new Map(),
 };
 
 function setStatus(element, message, tone = "neutral") {
@@ -55,6 +60,62 @@ function showToast(message, tone = "neutral") {
   toast.classList.add("is-visible");
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 5000);
+}
+
+function showUndoToast(message, onUndo) {
+  const toast = $("#toast");
+  if (!toast) return;
+  toast.innerHTML = `<span>${esc(message)}</span><button class="text-button" type="button" id="toast-undo">Undo</button>`;
+  toast.dataset.tone = "neutral";
+  toast.classList.add("is-visible");
+  clearTimeout(state.toastTimer);
+  const undo = $("#toast-undo");
+  if (undo) {
+    undo.addEventListener("click", async () => {
+      undo.disabled = true;
+      try {
+        await onUndo();
+      } finally {
+        toast.classList.remove("is-visible");
+      }
+    }, { once: true });
+  }
+  state.toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 8000);
+}
+
+function reasonLabel(reason) {
+  const value = String(reason || "").trim();
+  if (!value) return "";
+  if (value === "radio") return "Similar vibe";
+  if (value === "known") return "Familiar favorite";
+  if (value === "new") return "New discovery";
+  if (value === "early_skip") return "Early skip";
+  if (value === "mid_skip") return "Mid skip";
+  if (value === "completed") return "Completed";
+  if (value === "replayed") return "Replayed";
+  if (value === "synced_play") return "Synced play";
+  if (/^cluster\s+\d+$/i.test(value)) return "Taste cluster";
+  return value;
+}
+
+function hideTrackRows(trackId) {
+  const elements = $$(`[data-track-row="${trackId}"]`);
+  if (!elements.length) return [];
+  const snapshots = elements.map((element) => ({
+    parent: element.parentElement,
+    next: element.nextSibling,
+    node: element.cloneNode(true),
+  }));
+  elements.forEach((element) => element.remove());
+  return snapshots;
+}
+
+function restoreTrackRows(snapshots) {
+  for (const snapshot of snapshots) {
+    if (snapshot.parent && snapshot.node) {
+      snapshot.parent.insertBefore(snapshot.node, snapshot.next);
+    }
+  }
 }
 
 function formatNumber(value) {
@@ -133,10 +194,12 @@ function trackRow(item, index, options = {}) {
       </div>
       <div class="track-side">
         <span class="status-badge status-badge--${status.tone}">${esc(status.label)}</span>
+        ${item.reason ? `<span class="reason-pill" title="${esc(item.reason)}">${esc(reasonLabel(item.reason))}</span>` : ""}
         ${score}
       </div>
       <div class="track-actions">
         <button class="row-action" type="button" data-action="radio" data-track-id="${Number(item.trackId)}">Radio</button>
+        <button class="row-action row-action--danger" type="button" data-action="less-like" data-track-id="${Number(item.trackId)}" aria-label="Less like this" title="Less like this">Less</button>
         ${downloadAction}
       </div>
     </div>`;
@@ -291,7 +354,7 @@ async function startRadio(seed = state.selectedSeed) {
   setBusy(button, true, "Tuning");
   setStatus($("#radio-state"), "Reading nearby tracks from the local index.", "loading");
   try {
-    const result = await api.radio(seed, 12);
+    const result = await api.radio(seed, 12, 0.5, Number(state.settings?.familiarityMix ?? 60));
     state.selectedSeed = seed;
     state.radioItems = result.items || [];
     renderTracks($("#radio-results"), state.radioItems);
@@ -361,6 +424,19 @@ function fillSettingsForm(settings) {
   $("#download-target-playlist").value = settings.downloadTargetPlaylist || "downloads";
   $("#model-tier").value = settings.modelTier || "lite";
   $("#update-channel").value = settings.updateChannel || "stable";
+  $("#tracking-enabled").checked = Boolean(settings.trackingEnabled);
+  $("#tracking-poll").value = settings.trackingPollSeconds ?? 15;
+  $("#early-skip").value = settings.earlySkipSeconds ?? 3;
+  $("#time-awareness").checked = settings.timeOfDayAwareness !== false;
+  $("#reranker-preset").value = settings.rerankerPreset || "balanced";
+  $("#familiarity-mix").value = settings.familiarityMix ?? 60;
+  $("#autoplay-enabled").checked = Boolean(settings.autoplayEnabled);
+  $("#autoplay-device-filter").value = settings.autoplayDeviceFilter || "";
+  $("#auto-prefetch-missing").checked = Boolean(settings.autoPrefetchMissing);
+  $("#prefetch-daily-limit").value = settings.autoPrefetchDailyLimit ?? 20;
+  $("#smart-shuffle-insert-every").value = settings.smartShuffleInsertEvery ?? 3;
+  $("#smart-shuffle-mix").value = settings.smartShuffleFamiliarityMix ?? 60;
+  updateFamiliarityLabels();
 
   $("#music-password").value = "";
   $("#music-api-key").value = "";
@@ -370,6 +446,17 @@ function fillSettingsForm(settings) {
 
 function normalizeUrlValue(value) {
   return String(value || "").trim().replace(/\/+$/, "");
+}
+
+function updateFamiliarityLabels() {
+  const mix = Number($("#familiarity-mix")?.value ?? 60);
+  const smart = Number($("#smart-shuffle-mix")?.value ?? 60);
+  const modal = Number($("#smart-familiarity")?.value ?? smart);
+  const extender = Number($("#familiarity")?.value ?? mix);
+  if ($("#familiarity-mix-value")) $("#familiarity-mix-value").textContent = `${mix}% familiar`;
+  if ($("#smart-shuffle-mix-value")) $("#smart-shuffle-mix-value").textContent = `${smart}% familiar`;
+  if ($("#smart-familiarity-value")) $("#smart-familiarity-value").textContent = `${modal}% familiar`;
+  if ($("#familiarity-value")) $("#familiarity-value").textContent = `${extender}% familiar`;
 }
 
 function updateSecretPlaceholders() {
@@ -537,6 +624,7 @@ function fillAutomationForm(automation) {
   $("#daily-enabled").checked = Boolean(config.dailyMixesEnabled);
   $("#daily-time").value = config.dailyMixesTime || "05:00";
   $("#auto-download").checked = Boolean(config.autoDownloadMissing);
+  $("#smart-shuffle-automation").checked = Boolean(config.smartShuffleEnabled);
   $("#max-downloads").value = config.maxDownloadsPerRun || 15;
   $("#automation-timezone").textContent = "server time";
   $("#automation-timezone").title = automation?.timeZone || "";
@@ -594,6 +682,7 @@ function collectAutomationConfig() {
     dailyMixesEnabled: $("#daily-enabled").checked,
     dailyMixesTime: $("#daily-time").value || "05:00",
     autoDownloadMissing: $("#auto-download").checked,
+    smartShuffleEnabled: $("#smart-shuffle-automation").checked,
     maxDownloadsPerRun: Number($("#max-downloads").value) || 15,
   };
 }
@@ -660,6 +749,18 @@ function collectSettings() {
     downloadTargetPlaylist: $("#download-target-playlist").value || "downloads",
     modelTier: $("#model-tier").value,
     updateChannel: $("#update-channel").value,
+    trackingEnabled: $("#tracking-enabled").checked,
+    trackingPollSeconds: Number($("#tracking-poll").value) || 15,
+    earlySkipSeconds: Number($("#early-skip").value) || 3,
+    timeOfDayAwareness: $("#time-awareness").checked,
+    rerankerPreset: $("#reranker-preset").value,
+    familiarityMix: Number($("#familiarity-mix").value),
+    autoplayEnabled: $("#autoplay-enabled").checked,
+    autoplayDeviceFilter: $("#autoplay-device-filter").value.trim(),
+    autoPrefetchMissing: $("#auto-prefetch-missing").checked,
+    autoPrefetchDailyLimit: Number($("#prefetch-daily-limit").value) || 0,
+    smartShuffleInsertEvery: Number($("#smart-shuffle-insert-every").value) || 3,
+    smartShuffleFamiliarityMix: Number($("#smart-shuffle-mix").value),
   };
 }
 
@@ -668,11 +769,13 @@ function updateProviderBadges() {
   const downloader = $("#downloader-provider").value;
   $("#music-provider-badge").textContent = music === "none" ? "not configured" : music;
   $("#downloader-provider-badge").textContent = downloader === "none" ? "not configured" : downloader;
+  $("#tracking-badge").textContent = $("#tracking-enabled").checked ? "on" : "off";
+  $("#autoplay-badge").textContent = $("#autoplay-enabled").checked ? "on" : "off";
   updateMelodyBridgePanel();
 }
 
 function setView(view) {
-  if (!["discover", "extender", "settings"].includes(view)) return;
+  if (!["discover", "extender", "taste", "settings"].includes(view)) return;
   state.view = view;
   $$(".view").forEach((section) => {
     const active = section.dataset.view === view;
@@ -688,6 +791,7 @@ function setView(view) {
   const titles = {
     discover: "A better next track.",
     extender: "Make the room longer.",
+    taste: "What the room learned.",
     settings: "The room, tuned.",
   };
   $("#view-title").textContent = titles[view];
@@ -695,6 +799,13 @@ function setView(view) {
   if (view === "extender" && state.playlists.length === 0
       && state.settings?.musicServerProvider !== "none") {
     loadPlaylists();
+  }
+  if (view === "taste") {
+    void loadTaste();
+  }
+  if (view === "settings") {
+    setSettingsTab(state.settingsTab);
+    void loadQueueActions();
   }
 }
 
@@ -807,7 +918,7 @@ async function buildDailyMixes() {
       setStatus($("#daily-state"), history.message || "Connect a music server in Settings to build daily mixes.", "error");
       return;
     }
-    const result = await api.dailyMixes(history.items);
+    const result = await api.dailyMixes(history.items, Number(state.settings?.familiarityMix ?? 60));
     renderMixCards(result.mixes || []);
     setStatus($("#daily-state"), `${result.mixes.length} mixes built from your recent listening.`, "success");
   } catch (error) {
@@ -837,7 +948,7 @@ async function buildDiscoverWeekly() {
       setStatus($("#discover-weekly-state"), history.message || "Connect a music server in Settings to build from listening history.", "error");
       return;
     }
-    const result = await api.discoverWeekly(history.items);
+    const result = await api.discoverWeekly(history.items, "", 20);
     state.discoverItems = result.items || [];
     renderTracks($("#discover-weekly-results"), state.discoverItems);
     setStatus($("#discover-weekly-state"), `${result.count} tracks outside your library.`, "success");
@@ -919,8 +1030,10 @@ async function loadPlaylist() {
   $("#suggestions-state").textContent = "";
   $("#suggest-button").disabled = true;
   $("#add-download-button").disabled = true;
+  $("#smart-shuffle-button").disabled = true;
   try {
     state.playlist = await api.playlist(id);
+    $("#smart-shuffle-button").disabled = state.playlist.tracks.length === 0;
     $("#playlist-count-badge").textContent = `${state.playlist.tracks.length} tracks`;
     const rows = state.playlist.tracks.map((track) => `
       <div class="playlist-row">
@@ -953,6 +1066,7 @@ async function loadPlaylist() {
 
 function updateAdventureLabel() {
   $("#adventure-value").textContent = Number($("#adventure").value).toFixed(2);
+  updateFamiliarityLabels();
 }
 
 function updateSuggestionPreview() {
@@ -1007,7 +1121,14 @@ async function suggestForPlaylist(live = false) {
   try {
     const adventure = Number($("#adventure").value);
     const genre = $("#genre-filter").value.trim();
-    const result = await api.playlistExtend(mapped, 12, 3, adventure, genre);
+    const result = await api.playlistExtend(
+      mapped,
+      12,
+      3,
+      adventure,
+      genre,
+      Number($("#familiarity").value)
+    );
     if (token !== state.suggestionToken) return;
     const previous = state.selectedSuggestions;
     state.suggestions = result.items || [];
@@ -1211,11 +1332,319 @@ async function applyUpdate() {
   }
 }
 
+async function lessLikeTrack(trackId) {
+  const item = state.trackCache.get(Number(trackId));
+  if (!item) return;
+  const snapshots = hideTrackRows(trackId);
+  state.radioItems = state.radioItems.filter((row) => Number(row.trackId) !== Number(trackId));
+  state.discoverItems = state.discoverItems.filter((row) => Number(row.trackId) !== Number(trackId));
+  state.suggestions = state.suggestions.filter((row) => Number(row.trackId) !== Number(trackId));
+  state.mixes = state.mixes.map((mix) => ({
+    ...mix,
+    items: mix.items.filter((row) => Number(row.trackId) !== Number(trackId)),
+  }));
+  let feedback;
+  try {
+    feedback = await api.feedback({ trackId: Number(trackId), action: "less_like_this" });
+  } catch (error) {
+    restoreTrackRows(snapshots);
+    showToast(error.message, "error");
+    return;
+  }
+  state.hiddenTracks.set(Number(trackId), { item, snapshots, feedbackId: feedback?.id });
+  showUndoToast(`${item.title} will appear less often.`, async () => {
+    if (feedback?.id) {
+      await api.deleteFeedback(feedback.id);
+    }
+    restoreTrackRows(snapshots);
+    state.hiddenTracks.delete(Number(trackId));
+    showToast("Feedback removed.", "success");
+    await loadTaste();
+  });
+}
+
+function setSettingsTab(tab) {
+  const allowed = ["connections", "personalization", "queue", "model"];
+  state.settingsTab = allowed.includes(tab) ? tab : "connections";
+  $$("[data-settings-tab]").forEach((button) => {
+    const active = button.dataset.settingsTab === state.settingsTab;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  $$("[data-settings-group]").forEach((group) => {
+    group.hidden = group.dataset.settingsGroup !== state.settingsTab;
+  });
+}
+
+async function loadTaste() {
+  try {
+    state.taste = await api.taste();
+    renderTaste(state.taste);
+  } catch (error) {
+    setStatus($("#taste-slot"), error.message, "error");
+  }
+}
+
+function renderTaste(taste) {
+  if (!taste) return;
+  const feedback = taste.lessLike || [];
+  const events = taste.recent || [];
+  $("#taste-plays").textContent = formatNumber(taste.totalEvents || 0);
+  $("#taste-completed").textContent = formatNumber(taste.completed || 0);
+  $("#taste-skips").textContent = formatNumber(taste.earlySkips || 0);
+  $("#taste-replayed").textContent = formatNumber(taste.replayed || 0);
+  $("#taste-history-badge").textContent = taste.hasEnoughHistory ? "learning active" : "needs more plays";
+  $("#taste-artists").innerHTML = (taste.topArtists || []).length
+    ? taste.topArtists.map((artist) => `
+        <li><span>${esc(artist.name)}</span><strong>${formatNumber(artist.plays)}</strong></li>`).join("")
+    : '<li class="empty-line">No completed plays yet.</li>';
+  $("#taste-tags").innerHTML = (taste.topTags || []).length
+    ? taste.topTags.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")
+    : '<span class="empty-line">Tags appear after the first matched plays.</span>';
+  $("#taste-slot").textContent = taste.hasEnoughHistory
+    ? `Strongest listening window: ${taste.activeTimeSlot}. ${formatNumber(taste.livePlays)} live and ${formatNumber(taste.syncedPlays)} synced plays.`
+    : "Import history or play a few tracks to build a time-of-day profile.";
+  $("#taste-feedback").innerHTML = feedback.length
+    ? feedback.map((item) => `
+        <div class="feedback-row">
+          <div>
+            <strong>${esc(item.title || "Unknown track")}</strong>
+            <span>${esc(item.artistName || "Unknown artist")}</span>
+          </div>
+          <button class="text-button" type="button" data-feedback-undo="${Number(item.id)}">Undo</button>
+        </div>`).join("")
+    : '<p class="empty-line">Nothing hidden. Use Less on a recommendation to add it here.</p>';
+  $("#taste-events").innerHTML = events.length
+    ? events.map((event) => `
+        <div class="activity-row">
+          <span class="activity-dot activity-dot--${esc(event.eventType)}" aria-hidden="true"></span>
+          <div>
+            <strong>${esc(event.title || "Unknown title")}</strong>
+            <span>${esc(event.artist || "Unknown artist")}</span>
+          </div>
+          <div class="activity-meta">
+            <span>${esc(reasonLabel(event.eventType))}</span>
+            <time>${formatAutomationTime(event.startedAt)}</time>
+          </div>
+        </div>`).join("")
+    : '<p class="empty-line">No listening activity yet.</p>';
+}
+
+async function loadQueueActions() {
+  try {
+    state.queueActions = await api.queueActions(20);
+    $("#queue-actions").innerHTML = state.queueActions.length
+      ? state.queueActions.map((item) => `
+          <div class="queue-log-row">
+            <span class="status-badge status-badge--${item.status === "ok" ? "library" : item.status === "failed" ? "failed" : "queued"}">${esc(item.status)}</span>
+            <div>
+              <strong>${esc(item.deviceName || item.sessionId || "Session")}</strong>
+              <span>${esc(item.message || item.action)}</span>
+            </div>
+            <time>${formatAutomationTime(item.createdAt)}</time>
+          </div>`).join("")
+      : '<p class="empty-line">No queue actions yet.</p>';
+  } catch (error) {
+    $("#queue-actions").innerHTML = `<p class="result-state" data-tone="error">${esc(error.message)}</p>`;
+  }
+}
+
+function openSmartShuffle() {
+  if (!state.playlist) {
+    setStatus($("#playlist-state"), "Load a playlist first.", "error");
+    return;
+  }
+  const modal = $("#smart-shuffle-modal");
+  modal.hidden = false;
+  $("#smart-shuffle-name").value = `${state.playlist.name} (Smart Shuffle)`;
+  $("#smart-insert-every").value = state.settings?.smartShuffleInsertEvery || 3;
+  $("#smart-familiarity").value = state.settings?.smartShuffleFamiliarityMix ?? 60;
+  $("#smart-prefetch-missing").checked = Boolean(state.settings?.autoPrefetchMissing);
+  $("#smart-shuffle-preview").innerHTML = "";
+  $("#smart-save-button").disabled = true;
+  $("#smart-shuffle-playlist").textContent = `Source: ${state.playlist.name}. The original playlist stays unchanged.`;
+  setStatus($("#smart-shuffle-status"), "Preview the order before saving.", "neutral");
+  updateFamiliarityLabels();
+  $("#smart-shuffle-name").focus();
+}
+
+function closeSmartShuffle() {
+  $("#smart-shuffle-modal").hidden = true;
+  state.smartShufflePreview = null;
+}
+
+function smartShufflePayload(previewOnly) {
+  return {
+    playlistId: state.playlist?.id,
+    name: $("#smart-shuffle-name").value.trim() || `${state.playlist?.name || "Playlist"} (Smart Shuffle)`,
+    insertEvery: Number($("#smart-insert-every").value) || 3,
+    familiarityMix: Number($("#smart-familiarity").value),
+    prefetchMissing: $("#smart-prefetch-missing").checked,
+    previewOnly,
+  };
+}
+
+async function previewSmartShuffle() {
+  const button = $("#smart-preview-button");
+  setBusy(button, true, "Mixing");
+  setStatus($("#smart-shuffle-status"), "Shuffling and adding discoveries.", "loading");
+  try {
+    const result = await api.smartShuffle(smartShufflePayload(true));
+    state.smartShufflePreview = result;
+    renderSmartShufflePreview(result);
+    $("#smart-save-button").disabled = (result.tracks || []).length === 0;
+    setStatus(
+      $("#smart-shuffle-status"),
+      `${result.tracks.length} tracks, ${result.addedCount} discoveries, ${result.missingCount} missing.`,
+      "success"
+    );
+  } catch (error) {
+    setStatus($("#smart-shuffle-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function renderSmartShufflePreview(result) {
+  const tracks = result.tracks || [];
+  const missing = result.missing || [];
+  const rows = tracks.map((track, index) => `
+    <div class="smart-row">
+      <span class="track-index">${String(index + 1).padStart(2, "0")}</span>
+      <div class="track-main">
+        <span class="track-title">${esc(track.title)}</span>
+        <span class="track-byline">${esc(track.artist)}</span>
+      </div>
+      <span class="status-badge status-badge--${track.source === "recommendation" ? "missing" : "library"}">
+        ${track.source === "recommendation" ? "Discovery" : "Original"}
+      </span>
+    </div>`).join("");
+  const missingRows = missing.length
+    ? `<div class="smart-missing"><strong>${missing.length} missing discoveries</strong>
+       <p>${missing.slice(0, 6).map((track) => esc(`${track.artist} - ${track.title}`)).join(", ")}</p></div>`
+    : "";
+  $("#smart-shuffle-preview").innerHTML = rows + missingRows;
+}
+
+async function saveSmartShuffle(event) {
+  event.preventDefault();
+  if (!state.smartShufflePreview) {
+    await previewSmartShuffle();
+    if (!state.smartShufflePreview) return;
+  }
+  const button = $("#smart-save-button");
+  setBusy(button, true, "Saving");
+  setStatus($("#smart-shuffle-status"), "Writing the separate Smart Shuffle playlist.", "loading");
+  try {
+    const result = await api.smartShuffle(smartShufflePayload(false));
+    closeSmartShuffle();
+    setStatus(
+      $("#playlist-state"),
+      `${result.playlistName} saved. ${result.addedCount} discoveries, ${result.downloadQueued} downloads queued.`,
+      "success"
+    );
+    showToast(`${result.playlistName} saved.`, "success");
+    await loadPlaylists();
+  } catch (error) {
+    setStatus($("#smart-shuffle-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function undoFeedback(feedbackId) {
+  try {
+    await api.deleteFeedback(feedbackId);
+    await loadTaste();
+    showToast("Feedback removed.", "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function importListenBrainz(event) {
+  event.preventDefault();
+  const button = $("#listenbrainz-button");
+  const username = $("#listenbrainz-username").value.trim();
+  if (!username) {
+    setStatus($("#import-status"), "Enter a ListenBrainz username first.", "error");
+    return;
+  }
+  setBusy(button, true, "Importing");
+  setStatus($("#import-status"), "Reading public listens and matching them locally.", "loading");
+  try {
+    const result = await api.importListenBrainz(
+      username,
+      Number($("#listenbrainz-limit").value) || 500
+    );
+    setStatus($("#import-status"), result.message, result.ok ? "success" : "error");
+    if (result.ok) {
+      await Promise.all([loadTaste(), loadHistory()]);
+    }
+  } catch (error) {
+    setStatus($("#import-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function uploadHistory(event) {
+  event.preventDefault();
+  const button = $("#history-upload-button");
+  const file = $("#history-file").files?.[0];
+  if (!file) {
+    setStatus($("#import-status"), "Choose a JSON or CSV file first.", "error");
+    return;
+  }
+  setBusy(button, true, "Uploading");
+  setStatus($("#import-status"), "Matching the uploaded plays against the local model.", "loading");
+  try {
+    const result = await api.importHistoryFile(file);
+    setStatus($("#import-status"), result.message, result.ok ? "success" : "error");
+    if (result.ok) {
+      $("#history-file").value = "";
+      await Promise.all([loadTaste(), loadHistory()]);
+    }
+  } catch (error) {
+    setStatus($("#import-status"), error.message, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 function bindEvents() {
   $$("[data-view-link]").forEach((link) => {
     link.addEventListener("click", () => setView(link.dataset.viewLink));
   });
   window.addEventListener("hashchange", () => setView(location.hash.slice(1) || "discover"));
+  $$("[data-settings-tab]").forEach((button) => {
+    button.addEventListener("click", () => setSettingsTab(button.dataset.settingsTab));
+  });
+  $("#refresh-taste-button").addEventListener("click", loadTaste);
+  $("#listenbrainz-form").addEventListener("submit", importListenBrainz);
+  $("#history-upload-form").addEventListener("submit", uploadHistory);
+  $("#refresh-queue-actions").addEventListener("click", loadQueueActions);
+  $("#smart-shuffle-button").addEventListener("click", openSmartShuffle);
+  $("#smart-shuffle-close").addEventListener("click", closeSmartShuffle);
+  $("#smart-preview-button").addEventListener("click", previewSmartShuffle);
+  $("#smart-shuffle-form").addEventListener("submit", saveSmartShuffle);
+  $("#smart-shuffle-modal").addEventListener("click", (event) => {
+    if (event.target === $("#smart-shuffle-modal")) closeSmartShuffle();
+  });
+  ["familiarity-mix", "smart-shuffle-mix", "smart-familiarity", "familiarity"]
+    .forEach((id) => $(`#${id}`)?.addEventListener("input", updateFamiliarityLabels));
+  $("#tracking-enabled").addEventListener("change", updateProviderBadges);
+  $("#autoplay-enabled").addEventListener("change", updateProviderBadges);
+  $("#reranker-preset").addEventListener("change", () => {
+    const preset = $("#reranker-preset").value;
+    const mix = preset === "discovery" ? 35 : preset === "comfort" ? 80 : 60;
+    $("#familiarity-mix").value = mix;
+    updateFamiliarityLabels();
+  });
+  $("#settings-form").addEventListener("input", (event) => {
+    if (event.target.closest("#tracking-enabled")) updateProviderBadges();
+    if (event.target.closest("#autoplay-enabled")) updateProviderBadges();
+  });
 
   let searchWait;
   $("#search-input").addEventListener("input", (event) => {
@@ -1310,11 +1739,18 @@ function bindEvents() {
   });
 
   document.addEventListener("click", (event) => {
+    const feedbackUndo = event.target.closest("[data-feedback-undo]");
+    if (feedbackUndo) {
+      void undoFeedback(Number(feedbackUndo.dataset.feedbackUndo));
+      return;
+    }
     const action = event.target.closest("[data-action]");
     if (!action) return;
     if (action.dataset.action === "radio") {
       const item = state.trackCache.get(Number(action.dataset.trackId));
       if (item) startRadio({ trackId: item.trackId });
+    } else if (action.dataset.action === "less-like") {
+      void lessLikeTrack(Number(action.dataset.trackId));
     } else if (action.dataset.action === "download") {
       const item = state.trackCache.get(Number(action.dataset.trackId));
       if (item) enqueueDownload(item);
@@ -1337,6 +1773,10 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("#smart-shuffle-modal").hidden) {
+      closeSmartShuffle();
+      return;
+    }
     if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target;
     if (target instanceof HTMLInputElement
@@ -1351,7 +1791,14 @@ function bindEvents() {
 async function init() {
   bindEvents();
   setView(location.hash.slice(1) || "discover");
-  await Promise.all([loadModel(), loadSettings(), loadDownloads(), loadAutomation()]);
+  await Promise.all([
+    loadModel(),
+    loadSettings(),
+    loadDownloads(),
+    loadAutomation(),
+    loadTaste(),
+    loadQueueActions(),
+  ]);
   const hasServer = Boolean(state.settings && state.settings.musicServerProvider !== "none");
   setStatus($("#discover-weekly-state"),
     hasServer ? "Ready when you are. Build a week from recent listening." : "Connect a music server in Settings to build from listening history.",

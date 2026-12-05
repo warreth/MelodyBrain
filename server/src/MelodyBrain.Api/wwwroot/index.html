@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>MelodyBrain | Local discovery</title>
   <meta name="description" content="MelodyBrain finds the next track from your library and the music you have not heard yet.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/js/app.js"></script>
 </head>
@@ -30,8 +31,12 @@
           <span class="nav-glyph" aria-hidden="true">02</span>
           <span>Playlist extender</span>
         </a>
-        <a class="nav-link" href="#settings" data-view-link="settings">
+        <a class="nav-link" href="#taste" data-view-link="taste">
           <span class="nav-glyph" aria-hidden="true">03</span>
+          <span>Taste &amp; activity</span>
+        </a>
+        <a class="nav-link" href="#settings" data-view-link="settings">
+          <span class="nav-glyph" aria-hidden="true">04</span>
           <span>Settings</span>
         </a>
       </nav>
@@ -138,6 +143,7 @@
               <div class="action-row">
                 <button class="button button--primary" type="button" id="load-playlist-button" disabled>Load playlist</button>
                 <button class="button button--quiet" type="button" id="suggest-button" disabled>Find additions</button>
+                <button class="button button--quiet" type="button" id="smart-shuffle-button" disabled>Smart Shuffle</button>
               </div>
               <div class="result-state" id="playlist-state" aria-live="polite"></div>
               <div class="playlist-track-list" id="playlist-tracks"></div>
@@ -162,11 +168,21 @@
                   </div>
                 </div>
                 <div>
+                  <label class="field-label" for="familiarity">Discovery mix <output id="familiarity-value">60% familiar</output></label>
+                  <div class="range-row">
+                    <span class="range-label">More familiar</span>
+                    <input id="familiarity" type="range" min="0" max="100" step="5" value="60"
+                           aria-describedby="familiarity-hint">
+                    <span class="range-label">More new</span>
+                  </div>
+                </div>
+                <div>
                   <label class="field-label" for="genre-filter">Genre filter</label>
                   <input id="genre-filter" class="input" type="text" placeholder="techno, house, indie" autocomplete="off">
                 </div>
               </div>
               <p class="field-hint" id="adventure-hint">Lower values favour familiar tracks. Higher values go deeper into the long tail.</p>
+              <p class="field-hint" id="familiarity-hint">The discovery mix sets how many known tracks and new discoveries are mixed into the list.</p>
               <div class="suggestion-preview" id="suggestion-preview" aria-live="polite">
                 <span><strong id="preview-count">0</strong> suggestions</span>
                 <span><strong id="preview-missing">0</strong> missing</span>
@@ -183,6 +199,100 @@
           </div>
         </section>
 
+        <section class="view" id="view-taste" data-view="taste" aria-labelledby="taste-title" hidden>
+          <div class="section-heading section-heading--wide">
+            <div>
+              <p class="section-kicker">What the room learned</p>
+              <h2 id="taste-title">Taste &amp; activity</h2>
+              <p>Your recent plays, skips and feedback stay in the local SQLite file. Nothing leaves this machine.</p>
+            </div>
+            <button class="button button--quiet" type="button" id="refresh-taste-button">Refresh</button>
+          </div>
+
+          <div class="taste-grid">
+            <section class="panel" aria-labelledby="taste-summary-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">At a glance</div>
+                  <h3 id="taste-summary-title">Listening profile</h3>
+                </div>
+                <span class="badge badge--quiet" id="taste-history-badge">no history yet</span>
+              </div>
+              <div class="taste-stat-grid">
+                <div class="taste-stat"><strong id="taste-plays">0</strong><span>plays</span></div>
+                <div class="taste-stat"><strong id="taste-completed">0</strong><span>completed</span></div>
+                <div class="taste-stat"><strong id="taste-skips">0</strong><span>early skips</span></div>
+                <div class="taste-stat"><strong id="taste-replayed">0</strong><span>replays</span></div>
+              </div>
+              <div class="taste-columns">
+                <div>
+                  <h4>Top artists</h4>
+                  <ol class="taste-list" id="taste-artists"></ol>
+                </div>
+                <div>
+                  <h4>Top genres</h4>
+                  <div class="tag-cloud" id="taste-tags"></div>
+                </div>
+              </div>
+              <p class="field-hint" id="taste-slot">No time slot profile yet.</p>
+            </section>
+
+            <section class="panel" aria-labelledby="taste-feedback-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Your control</div>
+                  <h3 id="taste-feedback-title">Less like this</h3>
+                </div>
+              </div>
+              <p class="field-hint">Undo a mistaken thumbs-down here. It takes effect on the next recommendation.</p>
+              <div class="feedback-list" id="taste-feedback"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="taste-import-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Start faster</div>
+                  <h3 id="taste-import-title">Import listening history</h3>
+                </div>
+              </div>
+              <form id="listenbrainz-form" class="stack-form">
+                <label class="field">
+                  <span class="field-label">ListenBrainz username</span>
+                  <input class="input" id="listenbrainz-username" autocomplete="username" placeholder="your username">
+                </label>
+                <label class="field">
+                  <span class="field-label">Listens to import</span>
+                  <input class="input" id="listenbrainz-limit" type="number" min="1" max="5000" value="500">
+                </label>
+                <div class="action-row">
+                  <button class="button button--primary" type="submit" id="listenbrainz-button">Import from ListenBrainz</button>
+                </div>
+              </form>
+              <div class="import-divider"><span>or upload a file</span></div>
+              <form id="history-upload-form" class="stack-form">
+                <label class="field">
+                  <span class="field-label">Spotify JSON or CSV</span>
+                  <input class="input" id="history-file" type="file" accept=".json,.csv,application/json,text/csv">
+                </label>
+                <div class="action-row">
+                  <button class="button button--quiet" type="submit" id="history-upload-button">Upload file</button>
+                </div>
+              </form>
+              <div class="result-state" id="import-status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="taste-events-title">
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Recent</div>
+                  <h3 id="taste-events-title">Activity</h3>
+                </div>
+              </div>
+              <div class="activity-list" id="taste-events"></div>
+            </section>
+          </div>
+        </section>
+
         <section class="view" id="view-settings" data-view="settings" aria-labelledby="settings-title" hidden>
           <div class="section-heading section-heading--wide">
             <div>
@@ -192,8 +302,15 @@
             </div>
           </div>
 
+          <nav class="settings-tabs" aria-label="Settings sections">
+            <button class="settings-tab is-active" type="button" data-settings-tab="connections">Connections</button>
+            <button class="settings-tab" type="button" data-settings-tab="personalization">Personalization</button>
+            <button class="settings-tab" type="button" data-settings-tab="queue">Smart queue</button>
+            <button class="settings-tab" type="button" data-settings-tab="model">Model &amp; automation</button>
+          </nav>
+
           <form id="settings-form" class="settings-grid">
-            <section class="panel" aria-labelledby="music-server-title">
+            <section class="panel" data-settings-group="connections" aria-labelledby="music-server-title">
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">Library source</div>
@@ -239,7 +356,7 @@
               <div class="result-state" id="music-status" aria-live="polite"></div>
             </section>
 
-            <section class="panel" aria-labelledby="downloader-title">
+            <section class="panel" data-settings-group="connections" aria-labelledby="downloader-title">
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">Missing tracks</div>
@@ -286,7 +403,7 @@
               <div class="result-state" id="downloader-status" aria-live="polite"></div>
             </section>
 
-            <section class="panel panel--melodybridge" id="melodybridge-panel" aria-labelledby="melodybridge-title" hidden>
+            <section class="panel panel--melodybridge" data-settings-group="connections" id="melodybridge-panel" aria-labelledby="melodybridge-title" hidden>
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">MelodyBridge v1</div>
@@ -342,7 +459,105 @@
               </div>
             </section>
 
-            <section class="panel panel--model" aria-labelledby="model-title">
+            <section class="panel" data-settings-group="personalization" aria-labelledby="personalization-title" hidden>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Your taste</div>
+                  <h3 id="personalization-title">Personalization &amp; tracking</h3>
+                </div>
+                <span class="badge badge--quiet" id="tracking-badge">off</span>
+              </div>
+              <div class="switch-stack">
+                <label class="switch-row">
+                  <input type="checkbox" id="tracking-enabled">
+                  <span>Watch live Jellyfin and OpenSubsonic sessions</span>
+                </label>
+                <p class="field-hint">Records starts, skips and completions locally. Off by default. Polling only runs when a music server is configured.</p>
+                <label class="switch-row">
+                  <input type="checkbox" id="time-awareness">
+                  <span>Use time of day and weekday in the reranker</span>
+                </label>
+              </div>
+              <div class="form-grid compact-grid">
+                <label class="field">
+                  <span class="field-label">Poll interval seconds</span>
+                  <input class="input" id="tracking-poll" type="number" min="5" max="120" step="1" value="15">
+                </label>
+                <label class="field">
+                  <span class="field-label">Ignore taps shorter than</span>
+                  <input class="input" id="early-skip" type="number" min="1" max="30" step="1" value="3">
+                  <span class="field-hint">Seconds</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Reranker preset</span>
+                  <select class="input" id="reranker-preset">
+                    <option value="balanced">Balanced</option>
+                    <option value="discovery">Discovery</option>
+                    <option value="comfort">Comfort</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field-label" for="familiarity-mix">Default discovery mix <output id="familiarity-mix-value">60% familiar</output></label>
+              <div class="range-row">
+                <span class="range-label">More familiar</span>
+                <input id="familiarity-mix" type="range" min="0" max="100" step="5" value="60">
+                <span class="range-label">More new</span>
+              </div>
+              <details class="advanced-panel">
+                <summary>Advanced tuning</summary>
+                <p class="field-hint">Single early skips are a gentle signal. Repeated skips and explicit Less like this feedback carry more weight. Artist and time-slot signals stay subtle.</p>
+              </details>
+            </section>
+
+            <section class="panel" data-settings-group="queue" aria-labelledby="queue-settings-title" hidden>
+              <div class="panel-heading">
+                <div>
+                  <div class="section-kicker">Playback</div>
+                  <h3 id="queue-settings-title">Smart queue &amp; autoplay</h3>
+                </div>
+                <span class="badge badge--quiet" id="autoplay-badge">off</span>
+              </div>
+              <div class="switch-stack">
+                <label class="switch-row">
+                  <input type="checkbox" id="autoplay-enabled">
+                  <span>Live Jellyfin autoplay</span>
+                </label>
+                <p class="field-hint">Adds a few matching tracks to a supported Jellyfin session once the current song passes halfway. Off by default. Finamp, Symfonium and Navidrome use Smart Shuffle instead.</p>
+                <label class="switch-row">
+                  <input type="checkbox" id="auto-prefetch-missing">
+                  <span>Prefetch missing discoveries through MelodyBridge Downloads</span>
+                </label>
+              </div>
+              <div class="form-grid compact-grid">
+                <label class="field">
+                  <span class="field-label">Only these devices</span>
+                  <input class="input" id="autoplay-device-filter" placeholder="Living Room, kitchen">
+                  <span class="field-hint">Leave blank for every supported session.</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Prefetch limit per day</span>
+                  <input class="input" id="prefetch-daily-limit" type="number" min="0" max="200" step="1" value="20">
+                </label>
+                <label class="field">
+                  <span class="field-label">Smart Shuffle inserts every</span>
+                  <input class="input" id="smart-shuffle-insert-every" type="number" min="1" max="20" step="1" value="3">
+                  <span class="field-hint">Tracks. The original playlist is never changed.</span>
+                </label>
+              </div>
+              <label class="field-label" for="smart-shuffle-mix">Smart Shuffle discovery mix <output id="smart-shuffle-mix-value">60% familiar</output></label>
+              <div class="range-row">
+                <span class="range-label">More familiar</span>
+                <input id="smart-shuffle-mix" type="range" min="0" max="100" step="5" value="60">
+                <span class="range-label">More new</span>
+              </div>
+              <div class="panel-subheading">
+                <h4>Recent queue actions</h4>
+                <button class="text-button" type="button" id="refresh-queue-actions">Refresh</button>
+              </div>
+              <div class="queue-log" id="queue-actions"></div>
+            </section>
+
+            <section class="panel panel--model" data-settings-group="model" aria-labelledby="model-title">
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">Brain manager</div>
@@ -390,7 +605,7 @@
             </div>
           </form>
 
-          <section class="panel panel--automation" aria-labelledby="automation-title">
+          <section class="panel panel--automation" data-settings-group="model" aria-labelledby="automation-title">
             <form id="automation-form">
               <div class="panel-heading">
                 <div>
@@ -460,6 +675,10 @@
                   <input type="checkbox" id="auto-download">
                   <span>Queue missing tracks</span>
                 </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="smart-shuffle-automation">
+                  <span>Also create Smart Shuffle versions</span>
+                </label>
                 <label class="field automation-limit">
                   <span class="field-label">Max downloads per run</span>
                   <input class="input" id="max-downloads" type="number" min="1" max="100" step="1" value="15">
@@ -490,8 +709,50 @@
   <nav class="mobile-nav" aria-label="Mobile navigation">
     <a class="mobile-link is-active" href="#discover" data-view-link="discover"><span aria-hidden="true">01</span>Discover</a>
     <a class="mobile-link" href="#extender" data-view-link="extender"><span aria-hidden="true">02</span>Extender</a>
-    <a class="mobile-link" href="#settings" data-view-link="settings"><span aria-hidden="true">03</span>Settings</a>
+    <a class="mobile-link" href="#taste" data-view-link="taste"><span aria-hidden="true">03</span>Taste</a>
+    <a class="mobile-link" href="#settings" data-view-link="settings"><span aria-hidden="true">04</span>Settings</a>
   </nav>
+
+  <div class="modal-backdrop" id="smart-shuffle-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="smart-shuffle-title">
+      <div class="modal-heading">
+        <div>
+          <p class="section-kicker">Musical order, your taste</p>
+          <h2 id="smart-shuffle-title">Smart Shuffle</h2>
+        </div>
+        <button class="icon-button" type="button" id="smart-shuffle-close" aria-label="Close Smart Shuffle">Close</button>
+      </div>
+      <p class="field-hint" id="smart-shuffle-playlist">Load a playlist first.</p>
+      <form id="smart-shuffle-form" class="stack-form">
+        <label class="field">
+          <span class="field-label">New playlist name</span>
+          <input class="input" id="smart-shuffle-name" maxlength="200" placeholder="Drive (Smart Shuffle)">
+        </label>
+        <div class="form-grid compact-grid">
+          <label class="field">
+            <span class="field-label">Insert a discovery every</span>
+            <input class="input" id="smart-insert-every" type="number" min="1" max="20" value="3">
+          </label>
+          <label class="field field--check">
+            <input type="checkbox" id="smart-prefetch-missing">
+            <span>Request missing tracks through MelodyBridge</span>
+          </label>
+        </div>
+        <label class="field-label" for="smart-familiarity">Discovery mix <output id="smart-familiarity-value">60% familiar</output></label>
+        <div class="range-row">
+          <span class="range-label">More familiar</span>
+          <input id="smart-familiarity" type="range" min="0" max="100" step="5" value="60">
+          <span class="range-label">More new</span>
+        </div>
+        <div class="action-row">
+          <button class="button button--quiet" type="button" id="smart-preview-button">Preview</button>
+          <button class="button button--primary" type="submit" id="smart-save-button" disabled>Save to server</button>
+        </div>
+        <div class="result-state" id="smart-shuffle-status" aria-live="polite"></div>
+        <div class="smart-preview" id="smart-shuffle-preview"></div>
+      </form>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>

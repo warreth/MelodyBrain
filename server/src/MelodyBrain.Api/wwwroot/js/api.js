@@ -69,27 +69,56 @@ export const api = {
   resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
   search: (query) =>
     request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),
-  radio: (seed, limit = 12) =>
+  radio: (seed, limit = 12, adventure = 0.5, familiarityMix = 60) =>
     request("/api/recommend/radio", {
       method: "POST",
       headers: JSON_HEADERS,
       body: JSON.stringify({
         seeds: [typeof seed === "number" ? { trackId: seed } : seed],
         limit,
-        adventure: 0.5,
+        adventure,
+        familiarityMix,
       }),
     }),
-  discoverWeekly: (history, genreFilter = "") =>
+  discoverWeekly: (history, genreFilter = "", familiarityMix = 20) =>
     request("/api/recommend/discover-weekly", {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ history, limit: 12, genreFilter }),
+      body: JSON.stringify({ history, limit: 12, genreFilter, familiarityMix }),
     }),
-  dailyMixes: (history) =>
+  dailyMixes: (history, familiarityMix = 60) =>
     request("/api/recommend/daily-mixes", {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ history, mixCount: 4, tracksPerMix: 8 }),
+      body: JSON.stringify({ history, mixCount: 4, tracksPerMix: 8, familiarityMix }),
+    }),
+  feedback: (payload) =>
+    request("/api/feedback", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  deleteFeedback: (id) =>
+    request(`/api/feedback/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  taste: () => request("/api/taste"),
+  queueActions: (limit = 20) => request(`/api/queue/actions?limit=${limit}`),
+  historyEvents: (limit = 50) => request(`/api/taste/events?limit=${limit}`),
+  importListenBrainz: (username, maxListens = 500) =>
+    request("/api/history/import/listenbrainz", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ username, maxListens }),
+    }),
+  importHistoryFile: (file) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request("/api/history/import/upload", { method: "POST", body });
+  },
+  smartShuffle: (payload) =>
+    request("/api/playlists/smart-shuffle", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
     }),
   recentHistory: (limit = 50) => request(`/api/library/recent?limit=${limit}`),
   syncLibrary: () => request("/api/library/sync", { method: "POST" }),
@@ -109,7 +138,7 @@ export const api = {
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
     }),
-  playlistExtend: (seeds, limit = 12, clusters = 3, adventure = 0.5, genreFilter = "") =>
+  playlistExtend: (seeds, limit = 12, clusters = 3, adventure = 0.5, genreFilter = "", familiarityMix = 60) =>
     request("/api/recommend/playlist-extend", {
       method: "POST",
       headers: JSON_HEADERS,
@@ -119,6 +148,7 @@ export const api = {
         clusters,
         adventure,
         genreFilter,
+        familiarityMix,
       }),
     }),
   download: (jobId) => request(`/api/downloads/${encodeURIComponent(jobId)}`),

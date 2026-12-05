@@ -65,6 +65,8 @@ public sealed class ListeningHistoryService
             ServerItemId = session.NowPlaying?.ServerId,
             Artist = track?.ArtistName ?? session.NowPlaying?.Artist ?? "Unknown artist",
             Title = track?.Title ?? session.NowPlaying?.Title ?? "Unknown title",
+            ArtistKey = TextNormalizer.PrimaryArtistKey(
+                track?.ArtistName ?? session.NowPlaying?.Artist),
             StartedAt = startedAt,
             ListenedSeconds = (int)Math.Max(0, session.PositionSeconds),
             DurationSeconds = duration is null ? null : (int)Math.Round(duration.Value),
@@ -116,14 +118,18 @@ public sealed class ListeningHistoryService
         var local = playedAt.ToLocalTime();
         var duration = durationSeconds ?? 0;
         var listened = Math.Max(0, listenedSeconds);
+        var resolvedArtist = string.IsNullOrWhiteSpace(track.ArtistName)
+            ? artist
+            : track.ArtistName;
         _config.AddListeningEvent(new ListeningEventRecord
         {
             ServerUserId = serverUserId,
             TrackId = track.TrackId,
             TrackMbid = track.RecordingMbid,
             ServerItemId = serverItemId,
-            Artist = string.IsNullOrWhiteSpace(track.ArtistName) ? artist : track.ArtistName,
+            Artist = resolvedArtist,
             Title = string.IsNullOrWhiteSpace(track.Title) ? title : track.Title,
+            ArtistKey = TextNormalizer.PrimaryArtistKey(resolvedArtist),
             StartedAt = playedAt,
             EndedAt = duration > 0 ? playedAt.AddSeconds(duration) : null,
             ListenedSeconds = duration > 0 ? Math.Min(listened == 0 ? duration : listened, duration) : listened,
@@ -443,6 +449,63 @@ public sealed class ListeningHistoryService
             positiveVectors.Add((favoriteTrackId, 2.0));
         }
 
+        foreach (var aggregate in _config.ListListeningAggregates(5000))
+        {
+            var track = aggregate.TrackId is { } trackId
+                ? snapshot.GetTrack(trackId)
+                : null;
+            if (track is null && !string.IsNullOrWhiteSpace(aggregate.TrackMbid))
+            {
+                track = snapshot.GetTrackByMbid(aggregate.TrackMbid);
+            }
+            var resolvedId = track?.TrackId ?? aggregate.TrackId;
+            if (resolvedId is null)
+            {
+                continue;
+            }
+            var ageDays = Math.Max(0, (now - aggregate.LastPlayedAt).TotalDays);
+            var decay = Math.Pow(0.5, ageDays / 90.0);
+            var weight = (aggregate.CompletedCount * 0.12 - aggregate.SkipCount * 0.08) * decay;
+            profile.KnownTracks.Add(resolvedId.Value);
+            if (!profile.LastPlayed.TryGetValue(resolvedId.Value, out var last)
+                || last < aggregate.LastPlayedAt)
+            {
+                profile.LastPlayed[resolvedId.Value] = aggregate.LastPlayedAt;
+            }
+            if (aggregate.CompletedCount > 0)
+            {
+                profile.PositiveEvents += Math.Min(aggregate.CompletedCount, 5);
+            }
+            if (aggregate.SkipCount > 0)
+            {
+                profile.NegativeEvents++;
+                if (aggregate.SkipCount >= 2)
+                {
+                    profile.TrackSkips[resolvedId.Value] =
+                        Math.Max(profile.TrackSkips.GetValueOrDefault(resolvedId.Value), 1);
+                }
+            }
+            if (Math.Abs(weight) < 0.005)
+            {
+                continue;
+            }
+            profile.TrackWeights[resolvedId.Value] =
+                profile.TrackWeights.GetValueOrDefault(resolvedId.Value) + weight;
+            if (track is not null)
+            {
+                profile.ArtistWeights[track.ArtistId] =
+                    profile.ArtistWeights.GetValueOrDefault(track.ArtistId) + weight * 0.4;
+            }
+            if (weight > 0)
+            {
+                positiveVectors.Add((resolvedId.Value, weight));
+            }
+            else
+            {
+                negativeVectors.Add((resolvedId.Value, weight));
+            }
+        }
+
         profile.TasteVector = WeightedVector(snapshot, positiveVectors);
         profile.NegativeVector = WeightedVector(snapshot, negativeVectors);
         profile.SlotVector = profile.SlotEventCount >= 5 ? WeightedVector(snapshot, slotVectors) : null;
@@ -593,7 +656,9 @@ public sealed class ListeningHistoryService
         var removed = _config.PruneListeningEvents(DateTimeOffset.UtcNow.Subtract(Retention));
         if (removed > 0)
         {
-            _logger.LogInformation("Pruned {Count} listening events older than 180 days", removed);
+            _logger.LogInformation(
+                "Aggregated and pruned {Count} listening events older than 180 days",
+                removed);
         }
         return removed;
     }

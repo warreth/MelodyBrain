@@ -56,7 +56,21 @@ public sealed class ListeningEventRecord
     public int HourOfDay { get; set; }
     public int DayOfWeek { get; set; }
     public string Source { get; set; } = "session_live";
+    public string ArtistKey { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class ListeningAggregateRecord
+{
+    public string ServerUserId { get; set; } = string.Empty;
+    public string TrackKey { get; set; } = string.Empty;
+    public long? TrackId { get; set; }
+    public string? TrackMbid { get; set; }
+    public string ArtistKey { get; set; } = string.Empty;
+    public string Artist { get; set; } = string.Empty;
+    public int CompletedCount { get; set; }
+    public int SkipCount { get; set; }
+    public DateTimeOffset LastPlayedAt { get; set; }
 }
 
 public sealed class TrackFeedbackRecord

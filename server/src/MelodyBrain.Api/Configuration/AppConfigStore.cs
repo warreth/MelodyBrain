@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Listening;
 using Microsoft.Data.Sqlite;
 
@@ -214,6 +215,7 @@ public sealed class AppConfigStore
                 hour_of_day INTEGER NOT NULL,
                 day_of_week INTEGER NOT NULL,
                 source TEXT NOT NULL,
+                artist_key TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -223,6 +225,20 @@ public sealed class AppConfigStore
                 ON listening_events(track_id);
             CREATE INDEX IF NOT EXISTS idx_listening_events_item
                 ON listening_events(server_item_id);
+            CREATE TABLE IF NOT EXISTS listening_aggregates (
+                server_user_id TEXT NOT NULL DEFAULT '',
+                track_key TEXT NOT NULL,
+                track_id INTEGER,
+                track_mbid TEXT,
+                artist_key TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                completed_count INTEGER NOT NULL DEFAULT 0,
+                skip_count INTEGER NOT NULL DEFAULT 0,
+                last_played_at TEXT NOT NULL,
+                PRIMARY KEY (server_user_id, track_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_listening_aggregates_track
+                ON listening_aggregates(track_id);
             CREATE TABLE IF NOT EXISTS track_feedback (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 track_id INTEGER,
@@ -315,6 +331,40 @@ public sealed class AppConfigStore
             backfill.CommandText =
                 "UPDATE listening_events SET updated_at = created_at WHERE updated_at IS NULL";
             backfill.ExecuteNonQuery();
+        }
+
+        using (var alter = connection.CreateCommand())
+        {
+            alter.CommandText =
+                "ALTER TABLE listening_events ADD COLUMN artist_key TEXT NOT NULL DEFAULT ''";
+            try
+            {
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+                // The column already exists on a current database.
+            }
+        }
+        var artistBackfill = new List<(long Id, string Artist)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText =
+                "SELECT id, artist FROM listening_events WHERE artist_key = ''";
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                artistBackfill.Add((reader.GetInt64(0), reader.GetString(1)));
+            }
+        }
+        foreach (var item in artistBackfill)
+        {
+            using var update = connection.CreateCommand();
+            update.CommandText =
+                "UPDATE listening_events SET artist_key = $key WHERE id = $id";
+            update.Parameters.AddWithValue("$key", TextNormalizer.PrimaryArtistKey(item.Artist));
+            update.Parameters.AddWithValue("$id", item.Id);
+            update.ExecuteNonQuery();
         }
     }
 
@@ -718,11 +768,11 @@ public sealed class AppConfigStore
                     server_user_id, track_id, track_mbid, server_item_id, artist, title,
                     started_at, ended_at, listened_seconds, duration_seconds,
                     completion_ratio, event_type, hour_of_day, day_of_week, source,
-                    created_at, updated_at)
+                    artist_key, created_at, updated_at)
                 VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
                     $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
                     $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
-                    $createdAt, $createdAt);
+                    $artistKey, $createdAt, $createdAt);
                 SELECT last_insert_rowid();
                 """;
             command.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
@@ -740,6 +790,11 @@ public sealed class AppConfigStore
             command.Parameters.AddWithValue("$hourOfDay", item.HourOfDay);
             command.Parameters.AddWithValue("$dayOfWeek", item.DayOfWeek);
             command.Parameters.AddWithValue("$source", item.Source);
+            command.Parameters.AddWithValue(
+                "$artistKey",
+                string.IsNullOrWhiteSpace(item.ArtistKey)
+                    ? TextNormalizer.PrimaryArtistKey(item.Artist)
+                    : item.ArtistKey);
             command.Parameters.AddWithValue("$createdAt", item.CreatedAt.ToString("O"));
             return Convert.ToInt64(command.ExecuteScalar());
         }
@@ -876,11 +931,94 @@ public sealed class AppConfigStore
         lock (_writeGate)
         {
             using var connection = Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM listening_events WHERE started_at < $before";
-            command.Parameters.AddWithValue("$before", before.ToString("O"));
-            return command.ExecuteNonQuery();
+            using var transaction = connection.BeginTransaction();
+            using (var aggregate = connection.CreateCommand())
+            {
+                aggregate.Transaction = transaction;
+                aggregate.CommandText = """
+                    INSERT INTO listening_aggregates(
+                        server_user_id, track_key, track_id, track_mbid, artist_key,
+                        artist, completed_count, skip_count, last_played_at)
+                    SELECT
+                        coalesce(server_user_id, ''),
+                        CASE
+                            WHEN track_mbid IS NOT NULL AND track_mbid <> '' THEN track_mbid
+                            WHEN track_id IS NOT NULL THEN 'id:' || track_id
+                            ELSE 'artist:' || artist_key
+                        END,
+                        max(track_id),
+                        max(track_mbid),
+                        artist_key,
+                        max(artist),
+                        sum(CASE WHEN event_type IN ('completed', 'replayed', 'synced_play')
+                                 THEN 1 ELSE 0 END),
+                        sum(CASE WHEN event_type IN ('early_skip', 'mid_skip')
+                                 THEN 1 ELSE 0 END),
+                        max(started_at)
+                    FROM listening_events
+                    WHERE started_at < $before
+                    GROUP BY coalesce(server_user_id, ''), artist_key, track_mbid, track_id,
+                             CASE
+                                 WHEN track_mbid IS NOT NULL AND track_mbid <> '' THEN track_mbid
+                                 WHEN track_id IS NOT NULL THEN 'id:' || track_id
+                                 ELSE 'artist:' || artist_key
+                             END
+                    ON CONFLICT(server_user_id, track_key) DO UPDATE SET
+                        completed_count = listening_aggregates.completed_count
+                                          + excluded.completed_count,
+                        skip_count = listening_aggregates.skip_count + excluded.skip_count,
+                        last_played_at = max(listening_aggregates.last_played_at,
+                                             excluded.last_played_at),
+                        track_id = coalesce(excluded.track_id, listening_aggregates.track_id),
+                        track_mbid = coalesce(excluded.track_mbid,
+                                              listening_aggregates.track_mbid),
+                        artist = excluded.artist
+                    """;
+                aggregate.Parameters.AddWithValue("$before", before.ToString("O"));
+                aggregate.ExecuteNonQuery();
+            }
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM listening_events WHERE started_at < $before";
+                delete.Parameters.AddWithValue("$before", before.ToString("O"));
+                var removed = delete.ExecuteNonQuery();
+                transaction.Commit();
+                return removed;
+            }
         }
+    }
+
+    public IReadOnlyList<ListeningAggregateRecord> ListListeningAggregates(int limit = 5000)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT server_user_id, track_key, track_id, track_mbid, artist_key,
+                   artist, completed_count, skip_count, last_played_at
+            FROM listening_aggregates
+            ORDER BY last_played_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 20000));
+        using var reader = command.ExecuteReader();
+        var rows = new List<ListeningAggregateRecord>();
+        while (reader.Read())
+        {
+            rows.Add(new ListeningAggregateRecord
+            {
+                ServerUserId = reader.GetString(0),
+                TrackKey = reader.GetString(1),
+                TrackId = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                TrackMbid = reader.IsDBNull(3) ? null : reader.GetString(3),
+                ArtistKey = reader.GetString(4),
+                Artist = reader.GetString(5),
+                CompletedCount = reader.GetInt32(6),
+                SkipCount = reader.GetInt32(7),
+                LastPlayedAt = ParseTime(reader.GetString(8)),
+            });
+        }
+        return rows;
     }
 
     public long AddFeedback(TrackFeedbackRecord feedback)
@@ -1178,11 +1316,13 @@ public sealed class AppConfigStore
             SELECT
                 (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' ||
                         coalesce(max(updated_at), '') FROM listening_events),
-                (SELECT count(*) || ':' || coalesce(max(id), 0) FROM track_feedback)
+                (SELECT count(*) || ':' || coalesce(max(id), 0) FROM track_feedback),
+                (SELECT count(*) || ':' || coalesce(max(last_played_at), '')
+                 FROM listening_aggregates)
             """;
         using var reader = command.ExecuteReader();
         reader.Read();
-        return $"{reader.GetString(0)}:{reader.GetString(1)}";
+        return $"{reader.GetString(0)}:{reader.GetString(1)}:{reader.GetString(2)}";
     }
 
     public (int Total, int Live, IReadOnlyDictionary<string, int> ByType) GetListeningCounts()

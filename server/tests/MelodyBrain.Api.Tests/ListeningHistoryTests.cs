@@ -255,6 +255,61 @@ public sealed class ListeningHistoryTests : IDisposable
     }
 
     [Fact]
+    public void PruningAggregatesOldPlaysAndSkips()
+    {
+        var now = DateTimeOffset.UtcNow;
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            TrackId = 94,
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            StartedAt = now.AddDays(-200),
+            EndedAt = now.AddDays(-200).AddMinutes(3),
+            ListenedSeconds = 200,
+            DurationSeconds = 320,
+            CompletionRatio = 0.625,
+            EventType = ListeningEventTypes.Completed,
+            Source = "session_live",
+        });
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            TrackId = 94,
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            StartedAt = now.AddDays(-190),
+            EndedAt = now.AddDays(-190).AddSeconds(10),
+            ListenedSeconds = 10,
+            DurationSeconds = 320,
+            CompletionRatio = 0.03,
+            EventType = ListeningEventTypes.EarlySkip,
+            Source = "session_live",
+        });
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            TrackId = 94,
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            StartedAt = now.AddHours(-1),
+            EndedAt = now.AddHours(-1).AddMinutes(3),
+            ListenedSeconds = 200,
+            DurationSeconds = 320,
+            CompletionRatio = 0.625,
+            EventType = ListeningEventTypes.Completed,
+            Source = "session_live",
+        });
+
+        Assert.Equal(2, _history.Prune());
+        var aggregate = Assert.Single(_config.ListListeningAggregates(10));
+        Assert.Equal(94, aggregate.TrackId);
+        Assert.Equal(1, aggregate.CompletedCount);
+        Assert.Equal(1, aggregate.SkipCount);
+
+        using var lease = _store.Acquire();
+        var profile = _history.BuildTasteProfile(lease.Snapshot, now);
+        Assert.True(profile.TrackWeights[94] > 0);
+    }
+
+    [Fact]
     public void PruneRemovesOldEventsOnly()
     {
         _config.AddListeningEvent(new ListeningEventRecord

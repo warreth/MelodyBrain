@@ -157,7 +157,7 @@ public sealed class PersonalRerankerTests : IDisposable
     public void CurrentTimeSlotAddsASubtleBoost()
     {
         var now = DateTimeOffset.UtcNow;
-        AddCompleted(94, 10, now.AddHours(-1));
+        AddCompleted(94, 10, now);
         using var lease = _store.Acquire();
         var snapshot = lease.Snapshot;
         var results = _reranker.Rerank(
@@ -183,7 +183,7 @@ public sealed class PersonalRerankerTests : IDisposable
         settings.TimeOfDayAwareness = false;
         _config.SaveSettings(settings);
         var now = DateTimeOffset.UtcNow;
-        AddCompleted(94, 10, now.AddHours(-1));
+        AddCompleted(94, 10, now);
         using var lease = _store.Acquire();
         var results = _reranker.Rerank(
             lease.Snapshot,

@@ -704,7 +704,8 @@ def _real_recordings(
         started = time.time()
         con.execute(
             "CREATE OR REPLACE TEMP TABLE candidate_counts AS "
-            "SELECT recording_mbid, count(*) AS play_count "
+            "SELECT recording_mbid, any_value(artist_name) AS artist_name, "
+            "count(*) AS play_count "
             "FROM listens_clean GROUP BY recording_mbid"
         )
         total = _fetch_scalar(con, "SELECT sum(play_count) FROM candidate_counts")
@@ -717,7 +718,8 @@ def _real_recordings(
         )
         con.execute(
             f"CREATE OR REPLACE TEMP TABLE candidate_top AS "
-            f"SELECT recording_mbid, play_count FROM candidate_counts "
+            f"SELECT recording_mbid, artist_name, play_count "
+            f"FROM candidate_counts "
             f"ORDER BY play_count DESC LIMIT {int(limit)}"
         )
         con.execute("DROP TABLE IF EXISTS candidate_counts")
@@ -725,18 +727,21 @@ def _real_recordings(
             "real recordings: keeping the top %s by plays",
             f"{limit:,}",
         )
-        query = f"""
-            SELECT t.recording_mbid,
-                   any_value(l.artist_name) AS artist_name,
+        # A distinct-listener HLL for 1.5M groups does not fit the 64 GB
+        # prepare host next to the Python process. Plays are the ranking
+        # signal here and the same value is stored as listener_count, so
+        # popularity stays play-based for this candidate pool. The three
+        # hybrid recommendation signals are unchanged.
+        query = """
+            SELECT recording_mbid,
+                   artist_name,
                    CAST(NULL AS VARCHAR) AS title,
                    CAST(NULL AS VARCHAR) AS artist_mbid,
                    CAST(NULL AS VARCHAR) AS release_mbid,
                    CAST(NULL AS VARCHAR) AS release_name,
-                   {listener_expr.replace("user_id", "l.user_id")} AS listener_count,
-                   t.play_count
-            FROM candidate_top t
-            JOIN listens_clean l ON l.recording_mbid = t.recording_mbid
-            GROUP BY t.recording_mbid, t.play_count
+                   play_count AS listener_count,
+                   play_count
+            FROM candidate_top
             """
         relation = con.sql(query)
         try:
@@ -1410,6 +1415,11 @@ def prepare(
         # Keep a bounded Python-side candidate pool. The old 2x multiplier is
         # too large for the 5M tier on a 64 GB host.
         candidate_limit = target_tracks + max(500_000, target_tracks // 3)
+    listener_count_mode = (
+        "play_proxy"
+        if not dev and candidate_limit >= 500_000
+        else ("approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact")
+    )
 
     if local_db:
         db_path = Path(tempfile.gettempdir()) / f"melodybrain-prepare-{uuid.uuid4().hex}.duckdb"
@@ -1444,6 +1454,7 @@ def prepare(
             expected_candidates_meta = {
                 "months": months,
                 "limit": 0 if dev else candidate_limit,
+                "listener_count_mode": listener_count_mode,
             }
             candidates_reused = False
             if candidates_path.exists() and candidates_meta_path.exists():
@@ -1751,6 +1762,7 @@ def prepare(
             "isrc_coverage": isrc_coverage,
             "tag_tracks": tag_tracks,
             "tag_coverage": tag_coverage,
+            "listener_count_mode": listener_count_mode,
             "listener_counts": "approximate" if os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1" else "exact",
             "target_tracks": target_tracks or None,
             "candidate_limit": candidate_limit or None,

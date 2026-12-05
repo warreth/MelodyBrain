@@ -93,6 +93,43 @@ public sealed class SmartShuffleTests : IDisposable
     }
 
     [Fact]
+    public static void InterleavePreservesReplacedTracks()
+    {
+        var original = new List<SmartShuffleTrack>
+        {
+            Track("a1", "A"),
+            Track("a2", "A"),
+            Track("b1", "B"),
+        };
+
+        var mixed = SmartShuffleService.Interleave(original, [], 3);
+
+        Assert.Equal(3, mixed.Count);
+        Assert.Equal(
+            new[] { "a1", "b1", "a2" },
+            mixed.Select(item => item.ServerId).ToArray());
+    }
+
+    [Fact]
+    public async Task ApplyDoesNotOverwriteAUserPlaylistWithTheSameName()
+    {
+        _server.Playlists["user"] = new MusicPlaylist(
+            "user", "Drive (Smart Shuffle)", 1, "jellyfin");
+        _server.PlaylistTrackIds["user"] = ["srv-94"];
+
+        var result = await _shuffle.ApplyAsync(new SmartShuffleRequest
+        {
+            PlaylistId = "p1",
+            InsertEvery = 3,
+            FamiliarityMix = 40,
+        });
+
+        Assert.True(result.Created);
+        Assert.NotEqual("user", result.PlaylistId);
+        Assert.Equal(new[] { "srv-94" }, _server.PlaylistTrackIds["user"]);
+    }
+
+    [Fact]
     public async Task PreviewDoesNotWriteAndApplyCreatesASeparatePlaylist()
     {
         var preview = await _shuffle.PreviewAsync(new SmartShuffleRequest

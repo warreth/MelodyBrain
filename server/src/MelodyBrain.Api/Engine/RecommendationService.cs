@@ -354,7 +354,7 @@ public sealed class RecommendationService
     {
         var warnings = new List<string>();
         return new RequestOptions(
-            Math.Clamp(request.Limit, 1, 100),
+            Math.Clamp(request.Limit, 1, 500),
             Math.Clamp(request.Adventure, 0.0, 1.0),
             request.GenreFilter,
             request.ExcludeLibrary,
@@ -477,7 +477,6 @@ public sealed class RecommendationService
                 FamiliarityMix = options.FamiliarityMix,
                 UsePersonalization = options.UsePersonalization,
                 AllowRecent = options.AllowRecent,
-                TimeOfDayAwareness = options.TimeOfDayAwareness,
             });
         return reranked
             .Where(item => byId.ContainsKey(item.Track.TrackId))
@@ -675,7 +674,6 @@ public sealed class RecommendationService
         public int FamiliarityMix { get; }
         public bool UsePersonalization { get; }
         public bool AllowRecent { get; }
-        public bool TimeOfDayAwareness { get; } = true;
 
         public RequestOptions(
             int limit,

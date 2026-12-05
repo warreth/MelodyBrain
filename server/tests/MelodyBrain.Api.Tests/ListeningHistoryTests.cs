@@ -187,6 +187,34 @@ public sealed class ListeningHistoryTests : IDisposable
     }
 
     [Fact]
+    public void TasteSummaryCountsBeyondTheRecentWindow()
+    {
+        var now = DateTimeOffset.UtcNow;
+        for (var index = 0; index < 1001; index++)
+        {
+            _config.AddListeningEvent(new ListeningEventRecord
+            {
+                Artist = "Loop",
+                Title = $"Track {index}",
+                StartedAt = now.AddSeconds(-index),
+                ListenedSeconds = 10,
+                DurationSeconds = 240,
+                CompletionRatio = 0.04,
+                EventType = ListeningEventTypes.EarlySkip,
+                HourOfDay = 20,
+                DayOfWeek = 5,
+                Source = "session_live",
+            });
+        }
+
+        using var lease = _store.Acquire();
+        var summary = _history.GetTasteSummary(lease.Snapshot);
+
+        Assert.Equal(1001, summary.TotalEvents);
+        Assert.Equal(1001, summary.EarlySkips);
+    }
+
+    [Fact]
     public void PruneRemovesOldEventsOnly()
     {
         _config.AddListeningEvent(new ListeningEventRecord

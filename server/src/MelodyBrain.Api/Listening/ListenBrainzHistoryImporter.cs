@@ -55,8 +55,6 @@ public sealed class ListenBrainzHistoryImporter
         var matched = 0;
         var skipped = 0;
         long? maxTimestamp = null;
-        using var lease = _store.Acquire();
-        var snapshot = lease.Snapshot;
         while (imported + skipped < limit)
         {
             var count = Math.Min(100, limit - imported - skipped);
@@ -91,25 +89,29 @@ public sealed class ListenBrainzHistoryImporter
             }
             var pageCount = 0;
             long? pageMin = null;
-            foreach (var listen in listens.EnumerateArray())
+            using (var lease = _store.Acquire())
             {
-                pageCount++;
-                if (!TryReadListenBrainzListen(listen, out var play))
+                var snapshot = lease.Snapshot;
+                foreach (var listen in listens.EnumerateArray())
                 {
-                    skipped++;
-                    continue;
-                }
-                pageMin = pageMin is null || play.PlayedAt.ToUnixTimeSeconds() < pageMin
-                    ? play.PlayedAt.ToUnixTimeSeconds()
-                    : pageMin;
-                if (RecordPlay(snapshot, play, user, null))
-                {
-                    imported++;
-                    matched++;
-                }
-                else
-                {
-                    skipped++;
+                    pageCount++;
+                    if (!TryReadListenBrainzListen(listen, out var play))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    pageMin = pageMin is null || play.PlayedAt.ToUnixTimeSeconds() < pageMin
+                        ? play.PlayedAt.ToUnixTimeSeconds()
+                        : pageMin;
+                    if (RecordPlay(snapshot, play, user, null))
+                    {
+                        imported++;
+                        matched++;
+                    }
+                    else
+                    {
+                        skipped++;
+                    }
                 }
             }
             if (pageCount == 0 || pageMin is null)

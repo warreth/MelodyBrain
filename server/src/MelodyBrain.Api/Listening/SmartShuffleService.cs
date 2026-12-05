@@ -68,7 +68,7 @@ public sealed class SmartShuffleService
             var response = _recommendations.PlaylistExtend(new PlaylistExtendRequest
             {
                 Seeds = originalIds.Select(id => new SeedInput { TrackId = id }).ToList(),
-                Limit = Math.Min(50, Math.Max(2, (int)Math.Ceiling(original.Count / (double)insertEvery) + 2)),
+                Limit = Math.Min(500, Math.Max(2, (int)Math.Ceiling(original.Count / (double)insertEvery) + 2)),
                 Clusters = 3,
                 Adventure = 0.5,
                 FamiliarityMix = familiarity,
@@ -120,8 +120,12 @@ public sealed class SmartShuffleService
         var server = _servers.Create()
                      ?? throw new InvalidOperationException("Configure a music server first.");
         var existing = await server.GetPlaylistsAsync(cancellationToken);
-        var match = existing.FirstOrDefault(item =>
-            string.Equals(item.Name, preview.PlaylistName, StringComparison.OrdinalIgnoreCase));
+        var originalId = preview.OriginalPlaylistId ?? string.Empty;
+        var storedId = _config.GetSmartShufflePlaylistId(originalId);
+        var match = !string.IsNullOrWhiteSpace(storedId)
+            ? existing.FirstOrDefault(item =>
+                string.Equals(item.Id, storedId, StringComparison.Ordinal))
+            : null;
         var trackIds = preview.Tracks
             .Where(track => track.ServerId is not null)
             .Select(track => track.ServerId!)
@@ -133,6 +137,7 @@ public sealed class SmartShuffleService
         {
             playlist = await server.CreatePlaylistAsync(
                 preview.PlaylistName, trackIds, cancellationToken);
+            _config.SaveSmartShufflePlaylistId(originalId, playlist.Id);
             created = true;
         }
         else
@@ -231,23 +236,32 @@ public sealed class SmartShuffleService
         var every = Math.Clamp(insertEvery, 1, 20);
         var result = new List<SmartShuffleTrack>(original.Count + recommendations.Count);
         var used = new HashSet<string>(StringComparer.Ordinal);
+        var deferred = new List<SmartShuffleTrack>();
         var recIndex = 0;
         string previous = string.Empty;
         for (var index = 0; index < original.Count; index++)
         {
             var track = original[index];
-            if (track.ServerId is not null && !used.Add(track.ServerId))
+            if (track.ServerId is not null && used.Contains(track.ServerId))
             {
                 continue;
             }
-            if (ArtistKey(track.Artist) == previous && result.Count > 1)
+            if (ArtistKey(track.Artist) == previous && result.Count > 0)
             {
                 var replacement = original.Skip(index + 1)
-                    .FirstOrDefault(item => ArtistKey(item.Artist) != previous);
+                    .FirstOrDefault(item =>
+                        item.ServerId is not null
+                        && !used.Contains(item.ServerId)
+                        && ArtistKey(item.Artist) != previous);
                 if (replacement is not null)
                 {
+                    deferred.Add(track);
                     track = replacement;
                 }
+            }
+            if (track.ServerId is not null && !used.Add(track.ServerId))
+            {
+                continue;
             }
             result.Add(track);
             previous = ArtistKey(track.Artist);
@@ -274,6 +288,14 @@ public sealed class SmartShuffleService
                     previous = ArtistKey(inserted.Artist);
                 }
             }
+        }
+        foreach (var track in deferred)
+        {
+            if (track.ServerId is not null && !used.Add(track.ServerId))
+            {
+                continue;
+            }
+            result.Add(track);
         }
         foreach (var recommendation in recommendations.Skip(recIndex))
         {

@@ -20,6 +20,10 @@ public sealed record RerankResult(
 
 public sealed class RerankRequest
 {
+    /// <summary>
+    /// Number of slots used to compute the known/new mix. The reranker may
+    /// return more candidates so the caller can backfill after diversity.
+    /// </summary>
     public int Limit { get; init; } = 25;
     public int FamiliarityMix { get; init; } = 60;
     public bool UsePersonalization { get; init; } = true;
@@ -56,7 +60,9 @@ public sealed class PersonalReranker
         var profile = request.UsePersonalization
             ? _history.GetTasteProfile(snapshot, request.Now)
             : new TasteProfile { BuiltAt = request.Now };
-        var preset = _config.GetSettings().RerankerPreset;
+        var settings = _config.GetSettings();
+        var preset = settings.RerankerPreset;
+        var timeOfDayAwareness = request.TimeOfDayAwareness && settings.TimeOfDayAwareness;
         var affinityScale = preset switch
         {
             "comfort" => 1.25,
@@ -112,7 +118,7 @@ public sealed class PersonalReranker
                     {
                         score += Math.Tanh(artistWeight / 3.0) * 0.12 * affinityScale;
                     }
-                    if (request.TimeOfDayAwareness
+                    if (timeOfDayAwareness
                         && profile.SlotVector is not null
                         && profile.SlotEventCount >= 5)
                     {
@@ -208,6 +214,8 @@ public sealed class PersonalReranker
                 break;
             }
         }
+        // Keep the remaining pool for artist diversity backfill. The caller
+        // still enforces the final response limit.
         mixed.AddRange(known.Skip(knownTaken));
         mixed.AddRange(fresh.Skip(freshTaken));
         _logger.LogDebug(

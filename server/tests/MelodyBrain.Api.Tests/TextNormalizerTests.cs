@@ -18,6 +18,8 @@ public sealed class TextNormalizerTests
     [InlineData("Earth, Wind & Fire", "earth wind and fire")]
     [InlineData("Crosby, Stills & Nash", "crosby stills and nash")]
     [InlineData("Tyler, The Creator", "tyler the creator")]
+    [InlineData("Hootie & the Blowfish", "hootie and the blowfish")]
+    [InlineData("With Confidence", "with confidence")]
     public void PrimaryArtistKeyCollapsesFeaturedCredits(string value, string expected)
     {
         Assert.Equal(expected, TextNormalizer.PrimaryArtistKey(value));

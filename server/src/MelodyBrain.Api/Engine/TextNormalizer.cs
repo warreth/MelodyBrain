@@ -19,7 +19,7 @@ public static class TextNormalizer
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex ArtistFeaturingRegex = new(
-        @"\b(feat|featuring|ft|with)\b\.?\s+.*$",
+        @"(?<=\S)\s+\b(feat|featuring|ft|with)\b\.?\s+.*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> MultiArtistNames = new(StringComparer.Ordinal)
@@ -33,6 +33,7 @@ public static class TextNormalizer
         "echo and the bunnymen",
         "florence and the machine",
         "hall and oates",
+        "hootie and the blowfish",
         "kc and the sunshine band",
         "marky mark and the funky bunch",
         "mumford and sons",

@@ -214,7 +214,8 @@ public sealed class AppConfigStore
                 hour_of_day INTEGER NOT NULL,
                 day_of_week INTEGER NOT NULL,
                 source TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_listening_events_started
                 ON listening_events(started_at);
@@ -228,6 +229,7 @@ public sealed class AppConfigStore
                 artist_id INTEGER,
                 recording_mbid TEXT,
                 action TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'user',
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_track_feedback_track
@@ -271,6 +273,48 @@ public sealed class AppConfigStore
             {
                 // The column already exists on a current database.
             }
+        }
+
+        var addedFeedbackSource = false;
+        using (var alter = connection.CreateCommand())
+        {
+            alter.CommandText =
+                "ALTER TABLE track_feedback ADD COLUMN source TEXT NOT NULL DEFAULT 'user'";
+            try
+            {
+                alter.ExecuteNonQuery();
+                addedFeedbackSource = true;
+            }
+            catch (SqliteException)
+            {
+                // The column already exists on a current database.
+            }
+        }
+        if (addedFeedbackSource)
+        {
+            using var legacy = connection.CreateCommand();
+            legacy.CommandText =
+                "UPDATE track_feedback SET source = 'favorite' WHERE action = 'liked'";
+            legacy.ExecuteNonQuery();
+        }
+
+        using (var alter = connection.CreateCommand())
+        {
+            alter.CommandText = "ALTER TABLE listening_events ADD COLUMN updated_at TEXT";
+            try
+            {
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+                // The column already exists on a current database.
+            }
+        }
+        using (var backfill = connection.CreateCommand())
+        {
+            backfill.CommandText =
+                "UPDATE listening_events SET updated_at = created_at WHERE updated_at IS NULL";
+            backfill.ExecuteNonQuery();
         }
     }
 
@@ -321,6 +365,31 @@ public sealed class AppConfigStore
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """;
             command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings, JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public string? GetSmartShufflePlaylistId(string sourcePlaylistId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = $key";
+        command.Parameters.AddWithValue("$key", $"smart_shuffle.playlist.{sourcePlaylistId}");
+        return command.ExecuteScalar() as string;
+    }
+
+    public void SaveSmartShufflePlaylistId(string sourcePlaylistId, string playlistId)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ($key, $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$key", $"smart_shuffle.playlist.{sourcePlaylistId}");
+            command.Parameters.AddWithValue("$value", playlistId);
             command.ExecuteNonQuery();
         }
     }
@@ -649,11 +718,11 @@ public sealed class AppConfigStore
                     server_user_id, track_id, track_mbid, server_item_id, artist, title,
                     started_at, ended_at, listened_seconds, duration_seconds,
                     completion_ratio, event_type, hour_of_day, day_of_week, source,
-                    created_at)
+                    created_at, updated_at)
                 VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
                     $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
                     $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
-                    $createdAt);
+                    $createdAt, $createdAt);
                 SELECT last_insert_rowid();
                 """;
             command.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
@@ -692,7 +761,8 @@ public sealed class AppConfigStore
                 SET ended_at = $endedAt,
                     listened_seconds = $listenedSeconds,
                     completion_ratio = $completionRatio,
-                    event_type = $eventType
+                    event_type = $eventType,
+                    updated_at = $updatedAt
                 WHERE id = $id
                 """;
             command.Parameters.AddWithValue("$id", id);
@@ -700,6 +770,7 @@ public sealed class AppConfigStore
             command.Parameters.AddWithValue("$listenedSeconds", Math.Max(0, listenedSeconds));
             command.Parameters.AddWithValue("$completionRatio", Math.Clamp(completionRatio, 0, 1));
             command.Parameters.AddWithValue("$eventType", eventType);
+            command.Parameters.AddWithValue("$updatedAt", DateTimeOffset.UtcNow.ToString("O"));
             command.ExecuteNonQuery();
         }
     }
@@ -820,14 +891,15 @@ public sealed class AppConfigStore
             using var command = connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO track_feedback(
-                    track_id, artist_id, recording_mbid, action, created_at)
-                VALUES ($trackId, $artistId, $recordingMbid, $action, $createdAt);
+                    track_id, artist_id, recording_mbid, action, source, created_at)
+                VALUES ($trackId, $artistId, $recordingMbid, $action, $source, $createdAt);
                 SELECT last_insert_rowid();
                 """;
             command.Parameters.AddWithValue("$trackId", (object?)feedback.TrackId ?? DBNull.Value);
             command.Parameters.AddWithValue("$artistId", (object?)feedback.ArtistId ?? DBNull.Value);
             command.Parameters.AddWithValue("$recordingMbid", (object?)feedback.RecordingMbid ?? DBNull.Value);
             command.Parameters.AddWithValue("$action", feedback.Action);
+            command.Parameters.AddWithValue("$source", feedback.Source);
             command.Parameters.AddWithValue("$createdAt", feedback.CreatedAt.ToString("O"));
             return Convert.ToInt64(command.ExecuteScalar());
         }
@@ -838,7 +910,7 @@ public sealed class AppConfigStore
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id, track_id, artist_id, recording_mbid, action, created_at
+            SELECT id, track_id, artist_id, recording_mbid, action, source, created_at
             FROM track_feedback
             ORDER BY created_at DESC
             LIMIT $limit
@@ -855,7 +927,8 @@ public sealed class AppConfigStore
                 ArtistId = reader.IsDBNull(2) ? null : reader.GetInt64(2),
                 RecordingMbid = reader.IsDBNull(3) ? null : reader.GetString(3),
                 Action = reader.GetString(4),
-                CreatedAt = ParseTime(reader.GetString(5)),
+                Source = reader.GetString(5),
+                CreatedAt = ParseTime(reader.GetString(6)),
             });
         }
         return rows;
@@ -870,6 +943,83 @@ public sealed class AppConfigStore
             command.CommandText = "DELETE FROM track_feedback WHERE id = $id";
             command.Parameters.AddWithValue("$id", id);
             return command.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public int ReplaceFavoriteFeedback(IReadOnlyList<TrackFeedbackRecord> favorites)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var transaction = connection.BeginTransaction();
+            var previous = new HashSet<long>();
+            using (var read = connection.CreateCommand())
+            {
+                read.Transaction = transaction;
+                read.CommandText = """
+                    SELECT track_id FROM track_feedback
+                    WHERE source = 'favorite' AND track_id IS NOT NULL
+                    """;
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    previous.Add(reader.GetInt64(0));
+                }
+            }
+
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM track_feedback WHERE source = 'favorite'";
+                delete.ExecuteNonQuery();
+            }
+
+            var positive = new HashSet<long>();
+            using (var read = connection.CreateCommand())
+            {
+                read.Transaction = transaction;
+                read.CommandText = """
+                    SELECT DISTINCT track_id FROM track_feedback
+                    WHERE track_id IS NOT NULL AND action IN ('liked', 'boost')
+                    """;
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    positive.Add(reader.GetInt64(0));
+                }
+            }
+
+            var added = 0;
+            foreach (var item in favorites
+                         .Where(item => item.TrackId is not null)
+                         .GroupBy(item => item.TrackId!.Value)
+                         .Select(group => group.First()))
+            {
+                if (!positive.Add(item.TrackId!.Value))
+                {
+                    continue;
+                }
+                using var insert = connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT INTO track_feedback(
+                        track_id, artist_id, recording_mbid, action, source, created_at)
+                    VALUES ($trackId, $artistId, $recordingMbid, $action, $source, $createdAt)
+                    """;
+                insert.Parameters.AddWithValue("$trackId", item.TrackId);
+                insert.Parameters.AddWithValue("$artistId", (object?)item.ArtistId ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$recordingMbid", (object?)item.RecordingMbid ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$action", FeedbackActions.Liked);
+                insert.Parameters.AddWithValue("$source", FeedbackSources.Favorite);
+                insert.Parameters.AddWithValue("$createdAt", item.CreatedAt.ToString("O"));
+                insert.ExecuteNonQuery();
+                if (!previous.Contains(item.TrackId!.Value))
+                {
+                    added++;
+                }
+            }
+            transaction.Commit();
+            return added;
         }
     }
 
@@ -1005,12 +1155,48 @@ public sealed class AppConfigStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT
-                (SELECT count(*) || ':' || coalesce(max(id), 0) FROM listening_events),
+                (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' ||
+                        coalesce(max(updated_at), '') FROM listening_events),
                 (SELECT count(*) || ':' || coalesce(max(id), 0) FROM track_feedback)
             """;
         using var reader = command.ExecuteReader();
         reader.Read();
         return $"{reader.GetString(0)}:{reader.GetString(1)}";
+    }
+
+    public (int Total, int Live, IReadOnlyDictionary<string, int> ByType) GetListeningCounts()
+    {
+        using var connection = Open();
+        var total = 0;
+        var live = 0;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT count(*),
+                       coalesce(sum(CASE WHEN source = 'session_live' THEN 1 ELSE 0 END), 0)
+                FROM listening_events
+                """;
+            using var reader = command.ExecuteReader();
+            if (reader.Read())
+            {
+                total = reader.GetInt32(0);
+                live = reader.GetInt32(1);
+            }
+        }
+
+        var byType = new Dictionary<string, int>(StringComparer.Ordinal);
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT event_type, count(*) FROM listening_events GROUP BY event_type
+                """;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                byType[reader.GetString(0)] = reader.GetInt32(1);
+            }
+        }
+        return (total, live, byType);
     }
 
     public IReadOnlyList<TasteArtist> GetTopListeningArtists(int limit = 8)

@@ -14,6 +14,12 @@ public static class ListeningEventTypes
         value is Completed or EarlySkip or MidSkip or Replayed or SyncedPlay;
 }
 
+public static class FeedbackSources
+{
+    public const string User = "user";
+    public const string Favorite = "favorite";
+}
+
 public static class FeedbackActions
 {
     public const string LessLike = "less_like_this";
@@ -62,6 +68,7 @@ public sealed class TrackFeedbackRecord
     public string ArtistName { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Action { get; set; } = FeedbackActions.LessLike;
+    public string Source { get; set; } = FeedbackSources.User;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

@@ -147,6 +147,7 @@ public sealed class PersonalRerankerTests : IDisposable
             });
 
         var firstTen = results.Take(10).ToList();
+        Assert.True(results.Count > 10);
         Assert.Equal(10, firstTen.Count);
         Assert.Equal(6, firstTen.Count(item => item.IsKnown));
         Assert.Equal(4, firstTen.Count(item => !item.IsKnown));
@@ -173,6 +174,32 @@ public sealed class PersonalRerankerTests : IDisposable
 
         Assert.True(results[94].Score >= results[14].Score);
         Assert.Contains("mood", results[94].Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TimeOfDaySettingDisablesTheSlotBoost()
+    {
+        var settings = _config.GetSettings();
+        settings.TimeOfDayAwareness = false;
+        _config.SaveSettings(settings);
+        var now = DateTimeOffset.UtcNow;
+        AddCompleted(94, 10, now.AddHours(-1));
+        using var lease = _store.Acquire();
+        var results = _reranker.Rerank(
+            lease.Snapshot,
+            Candidates(lease.Snapshot, [94, 14]),
+            new RerankRequest
+            {
+                Limit = 2,
+                FamiliarityMix = 0,
+                UsePersonalization = true,
+                TimeOfDayAwareness = true,
+                Now = now,
+            });
+
+        Assert.DoesNotContain(
+            results,
+            item => item.Reason.Contains("mood", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

@@ -247,16 +247,11 @@ public sealed class ListeningHistoryService
         }
         if (favorites.Count == 0)
         {
-            return 0;
+            return _config.ReplaceFavoriteFeedback(Array.Empty<TrackFeedbackRecord>());
         }
         using var lease = _store.Acquire();
         var map = _config.GetLibraryMap(server.Provider);
-        var existing = _config.ListFeedback(500)
-            .Where(item => item.TrackId is not null
-                           && (item.Action == FeedbackActions.Liked || item.Action == FeedbackActions.Boost))
-            .Select(item => item.TrackId!.Value)
-            .ToHashSet();
-        var added = 0;
+        var resolvedFavorites = new List<TrackFeedbackRecord>();
         foreach (var favorite in favorites)
         {
             map.TryGetValue(favorite.ServerId, out var match);
@@ -272,20 +267,21 @@ public sealed class ListeningHistoryService
                 });
                 track = resolved?.Track;
             }
-            if (track is null || !existing.Add(track.TrackId))
+            if (track is null)
             {
                 continue;
             }
-            _config.AddFeedback(new TrackFeedbackRecord
+            resolvedFavorites.Add(new TrackFeedbackRecord
             {
                 TrackId = track.TrackId,
                 ArtistId = track.ArtistId,
                 RecordingMbid = track.RecordingMbid,
                 Action = FeedbackActions.Liked,
+                Source = FeedbackSources.Favorite,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
-            added++;
         }
+        var added = _config.ReplaceFavoriteFeedback(resolvedFavorites);
         if (added > 0)
         {
             _logger.LogInformation("Synced {Count} server favorites into taste feedback", added);
@@ -436,8 +432,7 @@ public sealed class ListeningHistoryService
         var settings = _config.GetSettings();
         var events = _config.ListListeningEvents(1000);
         var feedback = _config.GetFeedbackResponses(200);
-        var counts = events.GroupBy(item => item.EventType)
-            .ToDictionary(group => group.Key, group => group.Count());
+        var listeningCounts = _config.GetListeningCounts();
         var hourCounts = events.GroupBy(item => ListeningEventClassifier.DayPart(item.HourOfDay))
             .OrderByDescending(group => group.Count())
             .FirstOrDefault();
@@ -479,13 +474,13 @@ public sealed class ListeningHistoryService
 
         return new TasteSummary
         {
-            TotalEvents = events.Count,
-            Completed = counts.GetValueOrDefault(ListeningEventTypes.Completed),
-            EarlySkips = counts.GetValueOrDefault(ListeningEventTypes.EarlySkip),
-            MidSkips = counts.GetValueOrDefault(ListeningEventTypes.MidSkip),
-            Replayed = counts.GetValueOrDefault(ListeningEventTypes.Replayed),
-            SyncedPlays = events.Count(item => item.EventType == ListeningEventTypes.SyncedPlay),
-            LivePlays = events.Count(item => item.Source == "session_live"),
+            TotalEvents = listeningCounts.Total,
+            Completed = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.Completed),
+            EarlySkips = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.EarlySkip),
+            MidSkips = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.MidSkip),
+            Replayed = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.Replayed),
+            SyncedPlays = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.SyncedPlay),
+            LivePlays = listeningCounts.Live,
             ActiveTimeSlot = hourCounts?.Key ?? "unknown",
             ActiveDayPart = hourCounts?.Key ?? "unknown",
             TopArtists = _config.GetTopListeningArtists(8),
@@ -552,6 +547,7 @@ public sealed class ListeningHistoryService
             ArtistId = artist?.ArtistId ?? track?.ArtistId,
             RecordingMbid = track?.RecordingMbid ?? request.RecordingMbid,
             Action = request.Action,
+            Source = FeedbackSources.User,
             CreatedAt = DateTimeOffset.UtcNow,
         };
         record.Id = _config.AddFeedback(record);

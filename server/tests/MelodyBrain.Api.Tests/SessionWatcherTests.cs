@@ -152,8 +152,37 @@ public sealed class SessionWatcherTests : IDisposable
         _server.Favorites.Add(Track(94));
         Assert.Equal(1, await _history.SyncFavoritesAsync(_server));
         Assert.Equal(0, await _history.SyncFavoritesAsync(_server));
-        Assert.Contains(
+        var feedback = Assert.Single(
             _config.ListFeedback(10),
+            item => item.TrackId == 94 && item.Action == FeedbackActions.Liked);
+        Assert.Equal(FeedbackSources.Favorite, feedback.Source);
+    }
+
+    [Fact]
+    public async Task FavoriteFeedbackIsReconciledBeyondTheOldWindow()
+    {
+        _server.Favorites.Add(Track(94));
+        Assert.Equal(1, await _history.SyncFavoritesAsync(_server));
+        for (var index = 0; index < 501; index++)
+        {
+            _config.AddFeedback(new TrackFeedbackRecord
+            {
+                Action = FeedbackActions.LessLike,
+                CreatedAt = DateTimeOffset.UtcNow.AddSeconds(index),
+            });
+        }
+
+        Assert.Equal(0, await _history.SyncFavoritesAsync(_server));
+        var rows = _config.ListFeedback(1000)
+            .Where(item => item.TrackId == 94 && item.Action == FeedbackActions.Liked)
+            .ToList();
+        Assert.Single(rows);
+        Assert.Equal(FeedbackSources.Favorite, rows[0].Source);
+
+        _server.Favorites.Clear();
+        Assert.Equal(0, await _history.SyncFavoritesAsync(_server));
+        Assert.DoesNotContain(
+            _config.ListFeedback(1000),
             item => item.TrackId == 94 && item.Action == FeedbackActions.Liked);
     }
 

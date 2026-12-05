@@ -374,18 +374,32 @@ async function loadModel() {
   try {
     state.model = await api.model();
     const model = state.model;
-    $("#sidebar-model").textContent = `${model.tier} / ${formatNumber(model.tracks)} tracks`;
-    $("#model-version").textContent = model.version;
-    $("#model-tier-label").textContent = model.tier;
-    $("#model-state-badge").textContent = "ready";
-    $("#model-facts").innerHTML = `
-      <dt>Tracks</dt><dd>${formatNumber(model.tracks)}</dd>
-      <dt>Artists</dt><dd>${formatNumber(model.artists)}</dd>
-      <dt>Vectors</dt><dd>${formatNumber(model.dims)} dims</dd>
-      <dt>Bundle</dt><dd>${esc(formatBytes(model.bundleBytes))}</dd>
-      <dt>Checksum</dt><dd title="${esc(model.sha256 || "")}">${esc(shortSha(model.sha256))}</dd>`;
-    $("#connection-status").innerHTML =
-      '<span class="status-dot" aria-hidden="true"></span><span>Local engine ready</span>';
+    const installed = model.tracks > 0 && model.version !== "not installed";
+    $("#sidebar-model").textContent = installed
+      ? `${model.tier} / ${formatNumber(model.tracks)} tracks`
+      : "No model installed";
+    $("#model-version").textContent = installed ? model.version : "No model installed";
+    $("#model-tier-label").textContent = installed ? model.tier : "";
+    $("#model-state-badge").textContent = installed ? "ready" : "not installed";
+    $("#model-facts").innerHTML = installed
+      ? `
+        <dt>Tracks</dt><dd>${formatNumber(model.tracks)}</dd>
+        <dt>Artists</dt><dd>${formatNumber(model.artists)}</dd>
+        <dt>Vectors</dt><dd>${formatNumber(model.dims)} dims</dd>
+        <dt>Bundle</dt><dd>${esc(formatBytes(model.bundleBytes))}</dd>
+        <dt>Checksum</dt><dd title="${esc(model.sha256 || "")}">${esc(shortSha(model.sha256))}</dd>`
+      : '<dt>Status</dt><dd>Install a model to start discovery</dd>';
+    $("#connection-status").innerHTML = installed
+      ? '<span class="status-dot" aria-hidden="true"></span><span>Local engine ready</span>'
+      : '<span class="status-dot status-dot--error" aria-hidden="true"></span><span>No model installed. Open Settings, Model to install one.</span>';
+    const applyButton = $("#apply-update-button");
+    if (applyButton) {
+      applyButton.textContent = installed ? "Install update" : "Install model";
+    }
+    const checkButton = $("#check-update-button");
+    if (checkButton) {
+      checkButton.textContent = installed ? "Check for update" : "Find model";
+    }
   } catch (error) {
     $("#sidebar-model").textContent = "Model unavailable";
     $("#model-state-badge").textContent = "unavailable";
@@ -1271,12 +1285,18 @@ async function checkUpdate() {
   const button = $("#check-update-button");
   const tier = $("#model-tier").value;
   const channel = $("#update-channel").value;
+  const installed = Boolean(state.model?.tracks);
   setBusy(button, true, "Checking");
-  setStatus($("#update-status"), `Checking the ${channel} channel.`, "loading");
+  setStatus($("#update-status"), installed
+    ? `Checking the ${channel} channel.`
+    : `Finding the ${channel} model bundle.`, "loading");
   try {
     const result = await api.updateCheck(tier, channel);
     state.updateAvailable = result.updateAvailable;
     $("#apply-update-button").disabled = !result.updateAvailable;
+    if (result.updateAvailable) {
+      $("#apply-update-button").textContent = installed ? "Install update" : "Install model";
+    }
     setStatus($("#update-status"), result.updateAvailable
       ? `Version ${result.remote?.version} is available on ${result.channel}.`
       : `The ${result.channel} channel is already current.`, result.updateAvailable ? "success" : "neutral");
@@ -1306,9 +1326,12 @@ async function applyUpdate() {
   const checkButton = $("#check-update-button");
   const tier = $("#model-tier").value;
   const channel = $("#update-channel").value;
-  setBusy(button, true, "Installing");
+  const installed = Boolean(state.model?.tracks);
+  setBusy(button, true, installed ? "Installing" : "Downloading");
   if (checkButton) checkButton.disabled = true;
-  setStatus($("#update-status"), `Downloading the ${channel} bundle.`, "loading");
+  setStatus($("#update-status"), installed
+    ? `Downloading the ${channel} bundle.`
+    : `Downloading the ${channel} model. This can take a while.`, "loading");
   setProgress("starting", 2, true);
   state.updateTimer = setInterval(async () => {
     try {
@@ -1390,6 +1413,10 @@ function setSettingsTab(tab) {
 }
 
 async function loadTaste() {
+  if (!state.model?.tracks) {
+    setStatus($("#taste-slot"), "Install a model to build a taste profile.", "neutral");
+    return;
+  }
   try {
     state.taste = await api.taste();
     renderTaste(state.taste);
@@ -1829,8 +1856,8 @@ function bindEvents() {
 async function init() {
   bindEvents();
   setView(location.hash.slice(1) || "discover");
+  await loadModel();
   await Promise.all([
-    loadModel(),
     loadSettings(),
     loadDownloads(),
     loadAutomation(),

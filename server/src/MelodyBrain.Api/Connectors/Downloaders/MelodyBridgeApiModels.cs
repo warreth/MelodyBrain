@@ -40,6 +40,9 @@ public sealed class MelodyBridgeHealth
     [JsonPropertyName("downloads_playlist_id")]
     public string? DownloadsPlaylistId { get; set; }
 
+    [JsonPropertyName("liked_playlist_id")]
+    public string? LikedPlaylistId { get; set; }
+
     [JsonPropertyName("features")]
     public List<string> Features { get; set; } = new();
 }
@@ -54,6 +57,9 @@ public sealed class MelodyBridgePlaylist
 
     [JsonPropertyName("is_system_downloads")]
     public bool IsSystemDownloads { get; set; }
+
+    [JsonPropertyName("is_system_liked")]
+    public bool IsSystemLiked { get; set; }
 
     [JsonPropertyName("quality")]
     public string? Quality { get; set; }
@@ -127,6 +133,12 @@ public sealed class MelodyBridgeConnection
     [JsonPropertyName("token")]
     public string? Token { get; set; }
 
+    [JsonPropertyName("has_api_key")]
+    public bool HasApiKey { get; set; }
+
+    [JsonPropertyName("has_token")]
+    public bool HasToken { get; set; }
+
     [JsonPropertyName("user_id")]
     public string? UserId { get; set; }
 
@@ -176,5 +188,5 @@ public sealed class MelodyBridgeConnectionRequest
     public bool AllowCopies { get; set; }
 
     [JsonPropertyName("update_existing")]
-    public bool UpdateExisting { get; set; } = true;
+    public bool UpdateExisting { get; set; }
 }

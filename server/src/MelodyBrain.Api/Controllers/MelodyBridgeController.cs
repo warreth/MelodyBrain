@@ -1,3 +1,4 @@
+using System.Net;
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
@@ -10,6 +11,12 @@ namespace MelodyBrain.Api.Controllers;
 [Produces("application/json")]
 public sealed class MelodyBridgeController : ControllerBase
 {
+    private const string SecretExportMessage =
+        "MelodyBridge did not export the media server credentials. Turn on "
+        + "'Allow trusted API clients to read the media connection credentials' in "
+        + "MelodyBridge Advanced settings, or set "
+        + "MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true and restart it.";
+
     private readonly AppConfigStore _config;
     private readonly DownloaderFactory _downloaders;
 
@@ -28,11 +35,27 @@ public sealed class MelodyBridgeController : ControllerBase
     {
         try
         {
-            var playlists = await GetClient().GetPlaylistsAsync(cancellationToken);
+            var client = GetClient();
+            var playlists = await client.GetPlaylistsAsync(cancellationToken);
+            string? likedPlaylistId = null;
+            try
+            {
+                likedPlaylistId = (await client.GetHealthAsync(cancellationToken))?.LikedPlaylistId;
+            }
+            catch (HttpRequestException)
+            {
+                // Older MelodyBridge versions do not expose the liked id.
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Older MelodyBridge versions do not expose the liked id.
+            }
             return Ok(playlists.Select(playlist => new MelodyBridgePlaylistDto(
                 playlist.Id,
                 playlist.Name,
                 playlist.IsSystemDownloads,
+                playlist.IsSystemLiked
+                    || string.Equals(playlist.Id, likedPlaylistId, StringComparison.Ordinal),
                 playlist.Quality)).ToList());
         }
         catch (InvalidOperationException exception)
@@ -105,10 +128,21 @@ public sealed class MelodyBridgeController : ControllerBase
     {
         try
         {
-            var connection = await GetClient().GetDefaultConnectionAsync(cancellationToken);
+            var connection = await GetClient().GetDefaultConnectionAsync(
+                includeSecrets: true,
+                cancellationToken);
             if (connection is null)
             {
                 return NotFound(new { message = "MelodyBridge has no default media connection." });
+            }
+            if ((connection.HasApiKey || connection.HasToken)
+                && string.IsNullOrWhiteSpace(connection.ApiKey)
+                && string.IsNullOrWhiteSpace(connection.Token))
+            {
+                return BadRequest(new
+                {
+                    message = SecretExportMessage,
+                });
             }
             var provider = NormalizeProvider(connection.Kind);
             if (provider is null)
@@ -141,6 +175,10 @@ public sealed class MelodyBridgeController : ControllerBase
             _config.SaveSettings(settings);
             return Ok(SettingsResponse.From(settings));
         }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Forbidden)
+        {
+            return BadRequest(new { message = SecretExportMessage });
+        }
         catch (InvalidOperationException exception)
         {
             return BadRequest(new { message = exception.Message });
@@ -151,6 +189,7 @@ public sealed class MelodyBridgeController : ControllerBase
     [ProducesResponseType(typeof(MelodyBridgeSyncResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<MelodyBridgeSyncResult>> SyncConnection(
+        [FromBody] MelodyBridgeSyncRequest? request,
         CancellationToken cancellationToken)
     {
         var settings = _config.GetSettings();
@@ -178,7 +217,7 @@ public sealed class MelodyBridgeController : ControllerBase
                         ? settings.MusicServerApiKey
                         : settings.MusicServerPassword,
                     UserId = settings.MusicServerUserId,
-                    UpdateExisting = true,
+                    UpdateExisting = request?.UpdateExisting ?? false,
                 },
                 cancellationToken);
             if (saved is null)
@@ -236,10 +275,16 @@ public sealed class MelodyBridgeDownloadsUpdateRequest
     public double? MaxGb { get; set; }
 }
 
+public sealed class MelodyBridgeSyncRequest
+{
+    public bool UpdateExisting { get; set; }
+}
+
 public sealed record MelodyBridgePlaylistDto(
     string Id,
     string Name,
     bool IsSystemDownloads,
+    bool IsSystemLiked,
     string? Quality);
 
 public sealed record MelodyBridgeDownloadsSettingsDto(

@@ -295,12 +295,15 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            var health = await GetJsonAsync<MelodyBridgeHealth>("/api/v1/health", timeout.Token);
+            var health = await GetHealthAsync(timeout.Token);
             var healthy = string.Equals(health?.Status, "ok", StringComparison.OrdinalIgnoreCase);
+            var liked = string.IsNullOrWhiteSpace(health?.LikedPlaylistId)
+                ? string.Empty
+                : $" Liked Songs is available as {health.LikedPlaylistId}.";
             return new ConnectionTestResult(
                 healthy,
                 Provider,
-                healthy ? "MelodyBridge reached." : "MelodyBridge health check failed.",
+                healthy ? $"MelodyBridge reached.{liked}" : "MelodyBridge health check failed.",
                 health?.Version);
         }
         catch (HttpRequestException exception)
@@ -316,6 +319,10 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             return new ConnectionTestResult(false, Provider, "MelodyBridge did not respond within 10 seconds.");
         }
     }
+
+    public Task<MelodyBridgeHealth?> GetHealthAsync(
+        CancellationToken cancellationToken = default) =>
+        GetJsonAsync<MelodyBridgeHealth>("/api/v1/health", cancellationToken);
 
     public async Task<IReadOnlyList<MelodyBridgePlaylist>> GetPlaylistsAsync(
         CancellationToken cancellationToken = default)
@@ -340,10 +347,14 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             cancellationToken);
 
     public async Task<MelodyBridgeConnection?> GetDefaultConnectionAsync(
+        bool includeSecrets = false,
         CancellationToken cancellationToken = default)
     {
+        var path = includeSecrets
+            ? "/api/v1/connections/default?include_secrets=true"
+            : "/api/v1/connections/default";
         using var response = await SendWithRetryAsync(
-            () => CreateRequest(HttpMethod.Get, "/api/v1/connections/default"),
+            () => CreateRequest(HttpMethod.Get, path),
             cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {

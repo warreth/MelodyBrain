@@ -400,7 +400,9 @@ public sealed class ConnectorTests
     {
         var handler = new MockHandler(request =>
             request.RequestUri!.AbsolutePath == "/api/v1/health"
-                ? MockHandler.Json("{\"status\":\"ok\",\"version\":\"1.4.0\"}")
+                ? MockHandler.Json("""
+                    {"status":"ok","version":"1.4.0","liked_playlist_id":"system-liked"}
+                    """)
                 : MockHandler.Empty(HttpStatusCode.NotFound));
         var downloader = new MelodyBridgeDownloader(
             new HttpClient(handler), "http://melodybridge:3333", "key-1");
@@ -409,6 +411,7 @@ public sealed class ConnectorTests
 
         Assert.True(result.Ok);
         Assert.Equal("1.4.0", result.Version);
+        Assert.Contains("system-liked", result.Message, StringComparison.Ordinal);
         Assert.Contains(handler.Requests, request =>
             request.RequestUri!.AbsolutePath == "/api/v1/health"
             && request.Headers.TryGetValues("X-Api-Key", out var values)
@@ -484,6 +487,157 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task MelodyBridgeDownloader_RequestsConnectionSecretsWhenAsked()
+    {
+        string? query = null;
+        var handler = new MockHandler(request =>
+        {
+            query = request.RequestUri!.Query;
+            return MockHandler.Json("""
+                {"id":"conn-1","name":"Jellyfin","kind":"jellyfin",
+                 "url":"http://jellyfin.local","has_api_key":true,"has_token":true,
+                 "api_key":"plain-key","token":"plain-key"}
+                """);
+        });
+        var downloader = new MelodyBridgeDownloader(
+            new HttpClient(handler), "http://melodybridge:3333", "key-1");
+
+        var connection = await downloader.GetDefaultConnectionAsync(includeSecrets: true);
+
+        Assert.NotNull(connection);
+        Assert.Equal("plain-key", connection.ApiKey);
+        Assert.Contains("include_secrets=true", query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MelodyBridgeController_UsesLikedPlaylistIdFromHealth()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodybrain-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "melodybridge",
+                DownloaderUrl = "http://melodybridge.local",
+            });
+            var handler = new MockHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                return path switch
+                {
+                    "/api/v1/playlists" => MockHandler.Json("""
+                        [{"id":"system-liked","name":"Liked Songs",
+                          "is_system_downloads":false,"is_system_liked":false}]
+                        """),
+                    "/api/v1/health" => MockHandler.Json("""
+                        {"status":"ok","liked_playlist_id":"system-liked"}
+                        """),
+                    _ => MockHandler.Empty(HttpStatusCode.NotFound),
+                };
+            });
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+            var controller = new MelodyBridgeController(config, factory);
+
+            var result = await controller.Playlists(CancellationToken.None);
+
+            var ok = Assert.IsType<OkObjectResult>(result.Result);
+            var playlists = Assert.IsAssignableFrom<IEnumerable<MelodyBridgePlaylistDto>>(ok.Value);
+            var liked = Assert.Single(playlists);
+            Assert.True(liked.IsSystemLiked);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MelodyBridgeController_ExplainsMaskedCredentialExport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodybrain-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "melodybridge",
+                DownloaderUrl = "http://melodybridge.local",
+            });
+            var handler = new MockHandler(request =>
+                request.RequestUri!.AbsolutePath == "/api/v1/connections/default"
+                    ? MockHandler.Json("""
+                        {"id":"conn-1","name":"Jellyfin","kind":"jellyfin",
+                         "url":"http://jellyfin.local","has_api_key":true,"has_token":true,
+                         "api_key":null,"token":null}
+                        """)
+                    : MockHandler.Empty(HttpStatusCode.NotFound));
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+            var controller = new MelodyBridgeController(config, factory);
+
+            var result = await controller.ImportConnection(CancellationToken.None);
+
+            var bad = Assert.IsType<BadRequestObjectResult>(result.Result);
+            var message = JsonSerializer.Serialize(bad.Value);
+            Assert.Contains("MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT", message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MelodyBridgeController_ExplainsForbiddenCredentialExport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodybrain-config-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "melodybridge",
+                DownloaderUrl = "http://melodybridge.local",
+            });
+            var handler = new MockHandler(_ =>
+                MockHandler.Json("""{"error":"credential export is disabled"}""", HttpStatusCode.Forbidden));
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(handler)));
+            var controller = new MelodyBridgeController(config, factory);
+
+            var result = await controller.ImportConnection(CancellationToken.None);
+
+            var bad = Assert.IsType<BadRequestObjectResult>(result.Result);
+            var message = JsonSerializer.Serialize(bad.Value);
+            Assert.Contains("MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT", message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A pooled SQLite handle may outlive the test briefly.
+            }
+        }
+    }
+
+    [Fact]
     public async Task MelodyBridgeController_ImportsAndSyncsDefaultConnection()
     {
         var root = Path.Combine(Path.GetTempPath(), $"melodybrain-config-{Guid.NewGuid():N}");
@@ -528,12 +682,24 @@ public sealed class ConnectorTests
             Assert.Equal("http://jellyfin.local", importedSettings.MusicServerUrl);
             Assert.True(importedSettings.MusicServerApiKeyConfigured);
 
-            var synced = await controller.SyncConnection(CancellationToken.None);
+            var synced = await controller.SyncConnection(
+                new MelodyBridgeSyncRequest { UpdateExisting = true },
+                CancellationToken.None);
             var syncedOk = Assert.IsType<OkObjectResult>(synced.Result);
             var syncResult = Assert.IsType<MelodyBridgeSyncResult>(syncedOk.Value);
             Assert.Equal("conn-1", syncResult.Id);
             Assert.True(syncResult.HasManagedLibrary);
             Assert.Contains(handler.Bodies, body => body.Contains("\"kind\":\"jellyfin\"", StringComparison.Ordinal));
+            Assert.Contains(
+                handler.Bodies,
+                body => body.Contains("\"update_existing\":true", StringComparison.Ordinal));
+
+            await controller.SyncConnection(
+                new MelodyBridgeSyncRequest { UpdateExisting = false },
+                CancellationToken.None);
+            Assert.Contains(
+                handler.Bodies,
+                body => body.Contains("\"update_existing\":false", StringComparison.Ordinal));
         }
         finally
         {

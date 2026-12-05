@@ -223,7 +223,7 @@ public sealed class ListenBrainzHistoryImporter
         {
             return new HistoryImportResult { Ok = false, Message = "The JSON file could not be parsed." };
         }
-        return ImportPlays(plays, safeName);
+        return ImportPlays(plays, safeName, limits);
     }
 
     private async Task<HistoryImportResult> ImportZipAsync(
@@ -360,17 +360,21 @@ public sealed class ListenBrainzHistoryImporter
             }
             return ImportPlays(
                 plays,
-                textFiles == 1 ? fileName : $"{textFiles} files in {fileName}");
+                textFiles == 1 ? fileName : $"{textFiles} files in {fileName}",
+                limits);
         }
     }
 
-    private HistoryImportResult ImportPlays(IEnumerable<ImportedPlay> plays, string source)
+    private HistoryImportResult ImportPlays(
+        IEnumerable<ImportedPlay> plays,
+        string source,
+        HistoryImportLimits limits)
     {
         using var lease = _store.Acquire();
         var snapshot = lease.Snapshot;
         var imported = 0;
         var skipped = 0;
-        foreach (var play in plays.Take(10_000))
+        foreach (var play in plays.Take(limits.MaxPlays))
         {
             if (RecordPlay(snapshot, play, null, "history_upload"))
             {

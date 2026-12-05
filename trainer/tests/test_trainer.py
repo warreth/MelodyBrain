@@ -363,7 +363,12 @@ def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
             )
         }
         assert {"meta", "artists", "tracks", "tracks_fts"} <= names
-        assert {"idx_artists_mbid", "idx_artists_norm", "idx_tracks_mbid"} <= names
+        assert {
+            "idx_artists_mbid",
+            "idx_artists_norm",
+            "idx_tracks_mbid",
+            "idx_tracks_norm_key",
+        } <= names
         assert con.execute(
             "SELECT count(*) FROM tracks_fts WHERE tracks_fts MATCH 'alpha'"
         ).fetchone()[0] == 2

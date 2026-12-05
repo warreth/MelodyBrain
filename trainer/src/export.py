@@ -89,6 +89,7 @@ def _sqlite_schema(con: sqlite3.Connection) -> None:
         CREATE INDEX idx_tracks_mbid ON tracks(recording_mbid);
         CREATE INDEX idx_tracks_isrc ON tracks(isrc);
         CREATE INDEX idx_tracks_artist ON tracks(artist_id);
+        CREATE INDEX idx_tracks_norm_key ON tracks(norm_key);
 
         CREATE VIRTUAL TABLE tracks_fts USING fts5(
             norm_key,

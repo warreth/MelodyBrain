@@ -50,6 +50,10 @@ public sealed class MelodyBridgeController : ControllerBase
             {
                 // Older MelodyBridge versions do not expose the liked id.
             }
+            catch (TaskCanceledException)
+            {
+                // Health is optional for the target picker.
+            }
             return Ok(playlists.Select(playlist => new MelodyBridgePlaylistDto(
                 playlist.Id,
                 playlist.Name,

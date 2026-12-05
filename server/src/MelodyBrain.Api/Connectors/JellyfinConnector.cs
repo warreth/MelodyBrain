@@ -84,6 +84,26 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
         return tracks;
     }
 
+    public async Task<IReadOnlyList<MusicTrack>> GetFavoriteTracksAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var document = await GetJsonAsync(
+            "/Items",
+            cancellationToken,
+            ("Recursive", "true"),
+            ("IncludeItemTypes", "Audio"),
+            ("Filters", "IsFavorite"),
+            ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,AlbumArtist"),
+            ("EnableImages", "false"),
+            ("Limit", "500"));
+        if (!document.RootElement.TryGetProperty("Items", out var items)
+            || items.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<MusicTrack>();
+        }
+        return items.EnumerateArray().Select(MapTrack).ToList();
+    }
+
     public async Task<IReadOnlyList<RecentPlay>> GetRecentPlaysAsync(
         int limit = 50,
         CancellationToken cancellationToken = default)

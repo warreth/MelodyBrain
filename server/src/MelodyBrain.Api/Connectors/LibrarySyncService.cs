@@ -141,6 +141,7 @@ public sealed class LibrarySyncService
         if (_history is not null)
         {
             await _history.SyncRecentPlaysAsync(server, cancellationToken);
+            await _history.SyncFavoritesAsync(server, cancellationToken);
         }
         _logger.LogInformation(
             "Library sync {Provider}: {Matched}/{Total} tracks matched",

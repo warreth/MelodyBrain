@@ -59,6 +59,10 @@ public interface IMusicServer
 
     Task<IReadOnlyList<MusicTrack>> GetLibraryAsync(CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<MusicTrack>> GetFavoriteTracksAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<MusicTrack>>(Array.Empty<MusicTrack>());
+
     Task<IReadOnlyList<RecentPlay>> GetRecentPlaysAsync(
         int limit = 50,
         CancellationToken cancellationToken = default);

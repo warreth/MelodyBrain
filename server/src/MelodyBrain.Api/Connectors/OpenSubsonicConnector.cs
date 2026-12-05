@@ -91,6 +91,15 @@ public sealed class OpenSubsonicConnector : IMusicServer, ILiveSessionSource
         return tracks;
     }
 
+    public async Task<IReadOnlyList<MusicTrack>> GetFavoriteTracksAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var document = await GetAsync("getStarred2", cancellationToken);
+        var songs = ReadArray(
+            document.RootElement, "subsonic-response", "starred2", "song");
+        return songs.Select(MapSong).ToList();
+    }
+
     public async Task<IReadOnlyList<RecentPlay>> GetRecentPlaysAsync(
         int limit = 50,
         CancellationToken cancellationToken = default)

@@ -146,6 +146,26 @@ public sealed class SessionWatcherTests : IDisposable
         Assert.Single(_config.ListListeningEvents(10), item => item.TrackId == 94);
     }
 
+    [Fact]
+    public async Task JellyfinFavoritesBecomeLikedFeedbackOnce()
+    {
+        _server.Favorites.Add(Track(94));
+        Assert.Equal(1, await _history.SyncFavoritesAsync(_server));
+        Assert.Equal(0, await _history.SyncFavoritesAsync(_server));
+        Assert.Contains(
+            _config.ListFeedback(10),
+            item => item.TrackId == 94 && item.Action == FeedbackActions.Liked);
+    }
+
+    private MusicTrack Track(long trackId)
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(trackId)!;
+        return new MusicTrack(
+            $"srv-{trackId}", track.Title, track.ArtistName, string.Empty,
+            track.Isrc, track.RecordingMbid, null, 300000, track.ArtistName);
+    }
+
     private async Task Poll(long trackId, double position)
     {
         _server.Sessions.Clear();

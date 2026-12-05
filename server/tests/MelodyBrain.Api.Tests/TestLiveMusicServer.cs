@@ -9,6 +9,7 @@ internal sealed class TestLiveMusicServer : IMusicServer, ILiveSessionSource, IL
     public string Provider => "jellyfin";
     public List<MusicTrack> Library { get; } = new();
     public List<RecentPlay> Recent { get; } = new();
+    public List<MusicTrack> Favorites { get; } = new();
     public Dictionary<string, MusicPlaylist> Playlists { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, List<string>> PlaylistTrackIds { get; } = new(StringComparer.Ordinal);
     public List<LiveSessionSnapshot> Sessions { get; } = new();
@@ -28,6 +29,10 @@ internal sealed class TestLiveMusicServer : IMusicServer, ILiveSessionSource, IL
         int limit = 50,
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<RecentPlay>>(Recent.Take(limit).ToList());
+
+    public Task<IReadOnlyList<MusicTrack>> GetFavoriteTracksAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<MusicTrack>>(Favorites.ToList());
 
     public Task<IReadOnlyList<MusicPlaylist>> GetPlaylistsAsync(
         CancellationToken cancellationToken = default) =>

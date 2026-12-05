@@ -227,6 +227,72 @@ public sealed class ListeningHistoryService
         return added;
     }
 
+    public async Task<int> SyncFavoritesAsync(
+        IMusicServer server,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_config.GetSettings().TrackingEnabled)
+        {
+            return 0;
+        }
+        IReadOnlyList<MusicTrack> favorites;
+        try
+        {
+            favorites = await server.GetFavoriteTracksAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            _logger.LogDebug(exception, "Favorite sync skipped");
+            return 0;
+        }
+        if (favorites.Count == 0)
+        {
+            return 0;
+        }
+        using var lease = _store.Acquire();
+        var map = _config.GetLibraryMap(server.Provider);
+        var existing = _config.ListFeedback(500)
+            .Where(item => item.TrackId is not null
+                           && (item.Action == FeedbackActions.Liked || item.Action == FeedbackActions.Boost))
+            .Select(item => item.TrackId!.Value)
+            .ToHashSet();
+        var added = 0;
+        foreach (var favorite in favorites)
+        {
+            map.TryGetValue(favorite.ServerId, out var match);
+            var track = match?.TrackId is { } id ? lease.Snapshot.GetTrack(id) : null;
+            if (track is null)
+            {
+                var resolved = _resolver.Resolve(lease.Snapshot, new SeedInput
+                {
+                    Mbid = favorite.RecordingMbid,
+                    Isrc = favorite.Isrc,
+                    Artist = favorite.Artist,
+                    Title = favorite.Title,
+                });
+                track = resolved?.Track;
+            }
+            if (track is null || !existing.Add(track.TrackId))
+            {
+                continue;
+            }
+            _config.AddFeedback(new TrackFeedbackRecord
+            {
+                TrackId = track.TrackId,
+                ArtistId = track.ArtistId,
+                RecordingMbid = track.RecordingMbid,
+                Action = FeedbackActions.Liked,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+            added++;
+        }
+        if (added > 0)
+        {
+            _logger.LogInformation("Synced {Count} server favorites into taste feedback", added);
+        }
+        return added;
+    }
+
     public TasteProfile GetTasteProfile(
         BrainSnapshot snapshot,
         DateTimeOffset now,

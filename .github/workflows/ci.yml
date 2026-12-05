@@ -105,3 +105,6 @@ jobs:
       - name: Test
         working-directory: trainer
         run: uv run pytest
+
+      - name: Check public site links
+        run: python3 scripts/check_family_bar.py

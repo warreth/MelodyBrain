@@ -897,6 +897,111 @@ code {
   font-size: 0.72rem;
 }
 
+
+.family-bar {
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-soft);
+}
+
+.family-inner {
+  display: flex;
+  width: min(100%, var(--max-width));
+  min-height: 38px;
+  margin: 0 auto;
+  padding: 0 var(--page-pad);
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.family-label {
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.family-inner nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.family-inner a {
+  color: var(--ink-dim);
+  font-size: 0.72rem;
+  text-decoration: none;
+}
+
+.family-inner a:hover,
+.family-inner a.is-active {
+  color: var(--amber-bright);
+}
+
+.family-inner a.is-active {
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.shot {
+  min-width: 0;
+  margin: 0;
+}
+
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-lift);
+}
+
+.shot figcaption {
+  margin-top: 0.75rem;
+  color: var(--ink-faint);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.shot--hero {
+  width: 100%;
+}
+
+.shot-grid {
+  display: grid;
+  width: min(100%, var(--max-width));
+  margin: 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.2rem;
+}
+
+.feature-grid {
+  display: grid;
+  width: min(100%, var(--max-width));
+  margin: 0 auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.feature {
+  padding: 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.feature h3 {
+  color: var(--ink);
+}
+
+.feature p {
+  margin-bottom: 0;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
 @media (max-width: 980px) {
   .hero {
     grid-template-columns: 1fr;
@@ -907,8 +1012,8 @@ code {
     max-width: 14ch;
   }
 
-  .preview {
-    width: min(100%, 620px);
+  .shot--hero {
+    width: min(100%, 720px);
     justify-self: start;
   }
 
@@ -919,7 +1024,9 @@ code {
 
   .section-grid,
   .quick-grid,
-  .privacy-grid {
+  .privacy-grid,
+  .feature-grid,
+  .shot-grid {
     grid-template-columns: 1fr;
     gap: 2.2rem;
   }

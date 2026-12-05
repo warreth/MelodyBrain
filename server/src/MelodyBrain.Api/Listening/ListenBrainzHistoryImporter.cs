@@ -166,7 +166,7 @@ public sealed class ListenBrainzHistoryImporter
         using var buffer = new MemoryStream();
         var copied = await CopyWithLimitAsync(
             stream, buffer, limits.MaxInputBytes, cancellationToken);
-        if (!copied)
+        if (copied is null)
         {
             return new HistoryImportResult
             {
@@ -260,6 +260,7 @@ public sealed class ListenBrainzHistoryImporter
             var plays = new List<ImportedPlay>();
             var textFiles = 0;
             long declaredBytes = 0;
+            long expandedBytes = 0;
             foreach (var entry in archive.Entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -299,13 +300,24 @@ public sealed class ListenBrainzHistoryImporter
                     entryBuffer,
                     limits.MaxEntryUncompressedBytes,
                     cancellationToken);
-                if (!copied)
+                if (copied is null)
                 {
                     return new HistoryImportResult
                     {
                         Ok = false,
                         Message = $"{entry.FullName} is larger than "
                                   + $"{FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
+                    };
+                }
+                expandedBytes += copied.Value;
+                if (expandedBytes > limits.MaxTotalUncompressedBytes)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = "The zip expands beyond the "
+                                  + $"{FormatMegabytes(limits.MaxTotalUncompressedBytes)} "
+                                  + "safety limit.",
                     };
                 }
                 textFiles++;
@@ -381,7 +393,7 @@ public sealed class ListenBrainzHistoryImporter
         };
     }
 
-    private static async Task<bool> CopyWithLimitAsync(
+    private static async Task<long?> CopyWithLimitAsync(
         Stream source,
         Stream destination,
         long limit,
@@ -394,12 +406,12 @@ public sealed class ListenBrainzHistoryImporter
             var read = await source.ReadAsync(buffer, cancellationToken);
             if (read == 0)
             {
-                return true;
+                return total;
             }
             total += read;
             if (total > limit)
             {
-                return false;
+                return null;
             }
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }

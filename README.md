@@ -15,9 +15,8 @@ MelodyBrain is that piece. It runs an offline 1M or 5M track model, ranks the re
 - Local personalization from plays, early skips, favorites, `Less like this` and optional ListenBrainz or Spotify history. A Spotify history zip can be uploaded as downloaded.
 - Smart Shuffle for Jellyfin, Finamp, Symfonium and Navidrome, with optional Live Autoplay on compatible Jellyfin clients.
 - Missing tracks can be cached, queued and downloaded through MelodyBridge. Favorites and playlist tracks stay; previews are cleaned up. Any downloader that implements the open webhook contract works too.
-- Light and dark themes. Dark is the default.
+- Light and dark themes. The UI follows your system preference and remembers your choice.
 
-![Taste and activity in the local web UI](site/assets/screenshots/taste-activity.png)
 
 ## Models
 
@@ -45,12 +44,7 @@ wget https://brain.melodybridge.app/compose.yml
 docker compose up -d
 ```
 
-Open <http://localhost:8080>. The compose file uses `ghcr.io/warreth/melodybrain:latest`; switch to `:beta` for the beta channel. It keeps state in `./data` and models in `./models`, both next to the compose file. Create them first and give the container user access:
-
-```bash
-mkdir -p data models
-sudo chown -R 1654:1654 data models
-```
+Open <http://localhost:8080>. The compose file uses `ghcr.io/warreth/melodybrain:latest`; switch to `:beta` for the beta channel. It keeps state in `./data` and models in `./models`, both next to the compose file. The entrypoint creates them and gives them to `PUID:PGID`, 1000 by default, so no manual `mkdir` or `chown` is needed.
 
 For a complete stack with MelodyBridge and FlareSolverr on one network:
 
@@ -59,7 +53,7 @@ wget https://brain.melodybridge.app/compose-stack.yml
 docker compose -f compose-stack.yml up -d
 ```
 
-MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3333>. Open MelodyBridge once, create an API key in Advanced, API access, then choose MelodyBridge as the downloader in MelodyBrain Settings, Connections and paste the key. The endpoint is `http://melodybridge:3333`. The Import from MelodyBridge button can copy the shared media connection. The stack enables credential export for that flow.
+MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3333>. The stack sets a local API key for both containers and points MelodyBrain at `http://melodybridge:3333`, so the downloader works without pasting a key. Change `MELODYBRIDGE_API_KEY` in the compose file before you expose either port. The Import from MelodyBridge button can copy the shared media connection. The stack enables credential export for that flow.
 
 If you already run MelodyBridge, or use your own downloader, use the standalone file. For another downloader, choose `Custom webhook` in Settings and point it at that service.
 

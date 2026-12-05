@@ -423,9 +423,11 @@ public sealed class RecommendationService
             return selected;
         }
 
-        var perArtist = new Dictionary<string, int>(StringComparer.Ordinal);
+        var perArtistKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var perArtistId = new Dictionary<long, int>();
         var selectedIds = new HashSet<long>();
-        string previousArtist = string.Empty;
+        string previousArtistKey = string.Empty;
+        long previousArtistId = -1;
         var remaining = candidates
             .OrderByDescending(candidate => candidate.Score)
             .ThenByDescending(candidate => candidate.Track.Popularity)
@@ -441,17 +443,22 @@ public sealed class RecommendationService
             {
                 var candidate = remaining[index];
                 var artistKey = DiversityKey(candidate.Track);
+                var artistId = candidate.Track.ArtistId;
                 if (selectedIds.Contains(candidate.Track.TrackId)
-                    || perArtist.GetValueOrDefault(artistKey) >= 2
-                    || artistKey == previousArtist)
+                    || perArtistKey.GetValueOrDefault(artistKey) >= 2
+                    || perArtistId.GetValueOrDefault(artistId) >= 2
+                    || artistKey == previousArtistKey
+                    || artistId == previousArtistId)
                 {
                     index++;
                     continue;
                 }
                 selected.Add(ToItem(candidate));
                 selectedIds.Add(candidate.Track.TrackId);
-                perArtist[artistKey] = perArtist.GetValueOrDefault(artistKey) + 1;
-                previousArtist = artistKey;
+                perArtistKey[artistKey] = perArtistKey.GetValueOrDefault(artistKey) + 1;
+                perArtistId[artistId] = perArtistId.GetValueOrDefault(artistId) + 1;
+                previousArtistKey = artistKey;
+                previousArtistId = artistId;
                 remaining.RemoveAt(index);
                 added = true;
             }
@@ -469,9 +476,11 @@ public sealed class RecommendationService
         int limit)
     {
         var result = new List<RecommendationItem>();
-        var perArtist = new Dictionary<string, int>(StringComparer.Ordinal);
+        var perArtistKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var perArtistId = new Dictionary<long, int>();
         var seen = new HashSet<long>();
-        string previousArtist = string.Empty;
+        string previousArtistKey = string.Empty;
+        long previousArtistId = -1;
         foreach (var item in known.Concat(newItems))
         {
             if (result.Count >= limit)
@@ -480,14 +489,18 @@ public sealed class RecommendationService
             }
             var artistKey = DiversityKey(item.ArtistName, item.ArtistId);
             if (!seen.Add(item.TrackId)
-                || perArtist.GetValueOrDefault(artistKey) >= 2
-                || artistKey == previousArtist)
+                || perArtistKey.GetValueOrDefault(artistKey) >= 2
+                || perArtistId.GetValueOrDefault(item.ArtistId) >= 2
+                || artistKey == previousArtistKey
+                || item.ArtistId == previousArtistId)
             {
                 continue;
             }
             result.Add(item);
-            perArtist[artistKey] = perArtist.GetValueOrDefault(artistKey) + 1;
-            previousArtist = artistKey;
+            perArtistKey[artistKey] = perArtistKey.GetValueOrDefault(artistKey) + 1;
+            perArtistId[item.ArtistId] = perArtistId.GetValueOrDefault(item.ArtistId) + 1;
+            previousArtistKey = artistKey;
+            previousArtistId = item.ArtistId;
         }
         return result;
     }

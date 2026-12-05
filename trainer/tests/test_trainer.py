@@ -325,6 +325,31 @@ def test_query_resolves_prefix_and_one_character_typo(tmp_path: Path) -> None:
         bundle.close()
 
 
+def test_recommend_blocks_adjacent_same_artist_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _write_mini_bundle(tmp_path)
+    bundle = Bundle(out)
+    try:
+        def fake_search(vector, limit):
+            return [
+                {"track_id": 10, "artist_id": 1, "artist_name": "Daft Punk", "popularity": 1.0},
+                {
+                    "track_id": 11,
+                    "artist_id": 1,
+                    "artist_name": "Daft Punk feat. Guest",
+                    "popularity": 0.9,
+                },
+                {"track_id": 12, "artist_id": 2, "artist_name": "Other", "popularity": 0.8},
+            ]
+
+        monkeypatch.setattr(bundle, "search", fake_search)
+        rows = bundle.recommend(None, vector=np.zeros(64, dtype=np.float32), limit=3)
+        assert [row["track_id"] for row in rows] == [10, 12]
+    finally:
+        bundle.close()
+
+
 def test_export_schema_has_required_indexes(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path)
     import sqlite3

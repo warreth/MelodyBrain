@@ -285,19 +285,26 @@ class Bundle:
             candidate_limit = max(limit * 12, 100)
         candidates = self.search(vector, min(candidate_limit, 500))
         chosen: list[dict[str, Any]] = []
-        per_artist: dict[str, int] = {}
-        previous_artist = ""
+        per_artist_key: dict[str, int] = {}
+        per_artist_id: dict[int, int] = {}
+        previous_key = ""
+        previous_id: int | None = None
         for row in candidates:
             if exclude_seed and seed and int(row["track_id"]) == int(seed["track_id"]):
                 continue
-            artist_key = primary_artist_key(row["artist_name"]) or f"id:{row['artist_id']}"
-            if per_artist.get(artist_key, 0) >= max_per_artist:
+            artist_id = int(row["artist_id"])
+            artist_key = primary_artist_key(row["artist_name"]) or f"id:{artist_id}"
+            if per_artist_key.get(artist_key, 0) >= max_per_artist:
                 continue
-            if artist_key == previous_artist:
+            if per_artist_id.get(artist_id, 0) >= max_per_artist:
+                continue
+            if artist_key == previous_key or artist_id == previous_id:
                 continue
             chosen.append(row)
-            per_artist[artist_key] = per_artist.get(artist_key, 0) + 1
-            previous_artist = artist_key
+            per_artist_key[artist_key] = per_artist_key.get(artist_key, 0) + 1
+            per_artist_id[artist_id] = per_artist_id.get(artist_id, 0) + 1
+            previous_key = artist_key
+            previous_id = artist_id
             if len(chosen) >= limit:
                 break
         return chosen

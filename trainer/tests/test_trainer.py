@@ -410,12 +410,15 @@ def test_load_mb_metadata_joins_isrc_tags_and_redirects(tmp_path: Path) -> None:
         _write_mb_table(
             archive,
             "mbdump/recording_tag",
-            ["1\t10\t100\t2", "2\t11\t101\t1"],
+            [
+                "10\t100\t2\t2024-01-01",
+                "11\t101\t1\t2024-01-01",
+            ],
         )
         _write_mb_table(
             archive,
             "mbdump/artist_tag",
-            ["1\t1\t102\t3"],
+            ["1\t102\t3\t2024-01-01"],
         )
         _write_mb_table(
             archive,

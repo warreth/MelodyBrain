@@ -419,18 +419,15 @@ def load_mb_metadata(
         wanted_artist_ids = set(artist_ids)
 
         def tag_fields(parts: list[str]) -> tuple[int, int] | None:
+            # The derived dump writes <entity>, <tag>, <count>, <last_updated>
+            # without the serial id column that the live database has.
             if len(parts) < 3:
                 return None
             try:
-                tag_id = int(parts[2])
+                tag_id = int(parts[1])
+                count = max(int(parts[2]), 1)
             except ValueError:
                 return None
-            count = 1
-            if len(parts) >= 5:
-                try:
-                    count = max(int(parts[3]), 1)
-                except ValueError:
-                    count = 1
             return tag_id, count
 
         def read_recording_tag(handle: Any) -> None:
@@ -439,7 +436,7 @@ def load_mb_metadata(
                 if len(parts) < 4:
                     continue
                 try:
-                    recording_id = int(parts[1])
+                    recording_id = int(parts[0])
                 except ValueError:
                     continue
                 if recording_id not in wanted_ids:
@@ -454,7 +451,7 @@ def load_mb_metadata(
                 if len(parts) < 4:
                     continue
                 try:
-                    artist_id = int(parts[1])
+                    artist_id = int(parts[0])
                 except ValueError:
                     continue
                 if artist_id not in wanted_artist_ids:
@@ -1496,7 +1493,7 @@ def prepare(
                 "months": months,
                 "limit": 0 if dev else candidate_limit,
                 "candidates": real.height,
-                "metadata_version": 2,
+                "metadata_version": 3,
             }
             if metadata_path.exists() and metadata_meta_path.exists():
                 cached_meta = json.loads(

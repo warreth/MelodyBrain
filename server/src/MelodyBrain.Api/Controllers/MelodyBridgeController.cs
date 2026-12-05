@@ -50,7 +50,7 @@ public sealed class MelodyBridgeController : ControllerBase
             {
                 // Older MelodyBridge versions do not expose the liked id.
             }
-            catch (TaskCanceledException)
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 // Health is optional for the target picker.
             }

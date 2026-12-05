@@ -904,6 +904,10 @@ main {
   gap: 1.1rem;
 }
 
+.extender-layout > * {
+  min-width: 0;
+}
+
 .controls-row {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
@@ -1319,7 +1323,7 @@ output {
 
   .dashboard-grid,
   .extender-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .track-row,

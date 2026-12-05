@@ -25,11 +25,16 @@ public static class TextNormalizer
     private static readonly HashSet<string> MultiArtistNames = new(StringComparer.Ordinal)
     {
         "above and beyond",
+        "blood sweat and tears",
+        "bob marley and the wailers",
+        "chase and status",
         "crosby stills and nash",
         "earth wind and fire",
         "echo and the bunnymen",
         "florence and the machine",
         "hall and oates",
+        "kc and the sunshine band",
+        "marky mark and the funky bunch",
         "mumford and sons",
         "simon and garfunkel",
         "sly and the family stone",
@@ -113,9 +118,24 @@ public static class TextNormalizer
         {
             return normalized;
         }
-        if (text.Contains(',') && (text.Contains('&') || text.Count(character => character == ',') >= 2))
+        if (text.Contains(','))
         {
             text = text.Split(',')[0];
+        }
+        else if (text.Contains(" & ", StringComparison.Ordinal))
+        {
+            text = text.Split(" & ", 2, StringSplitOptions.None)[0];
+        }
+        else
+        {
+            var collaboration = Regex.Match(
+                text,
+                @"\s+[xX]\s+",
+                RegexOptions.CultureInvariant);
+            if (collaboration.Success)
+            {
+                text = text[..collaboration.Index];
+            }
         }
         return Normalize(text);
     }

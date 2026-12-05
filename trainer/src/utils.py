@@ -119,11 +119,16 @@ _ARTIST_FEAT_RE = re.compile(
 # Names where the separator is part of the act, not a list of collaborators.
 _MULTI_ARTIST_NAMES = {
     "above and beyond",
+    "blood sweat and tears",
+    "bob marley and the wailers",
+    "chase and status",
     "crosby stills and nash",
     "earth wind and fire",
     "echo and the bunnymen",
     "florence and the machine",
     "hall and oates",
+    "kc and the sunshine band",
+    "marky mark and the funky bunch",
     "mumford and sons",
     "simon and garfunkel",
     "sly and the family stone",
@@ -136,10 +141,9 @@ _MULTI_ARTIST_NAMES = {
 def primary_artist_key(value: str | None) -> str:
     """Return the normalized lead artist for diversity checks.
 
-    Explicit featuring and with credits are removed. A comma separated list is
-    collapsed to its first act only when an ampersand or a second comma shows
-    that it is a collaboration. Known band names that contain those separators
-    are kept whole.
+    Explicit featuring and with credits are removed. Comma, ampersand and the
+    collaboration x separator collapse to the first act, while known band names
+    that contain those separators are kept whole.
     """
     if not value:
         return ""
@@ -148,8 +152,12 @@ def primary_artist_key(value: str | None) -> str:
     normalized = normalize_text(text)
     if normalized in _MULTI_ARTIST_NAMES:
         return normalized
-    if "," in text and ("&" in text or text.count(",") >= 2):
+    if "," in text:
         text = text.split(",", 1)[0]
+    elif re.search(r"\s+&\s+", text):
+        text = re.split(r"\s+&\s+", text, maxsplit=1)[0]
+    elif re.search(r"\s+[xX]\s+", text):
+        text = re.split(r"\s+[xX]\s+", text, maxsplit=1)[0]
     return normalize_text(text)
 
 

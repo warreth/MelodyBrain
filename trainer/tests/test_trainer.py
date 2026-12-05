@@ -381,10 +381,16 @@ def test_primary_artist_key_collapses_featured_credits() -> None:
 
     assert primary_artist_key("Daft Punk feat. Pharrell Williams") == "daft punk"
     assert primary_artist_key("Daft Punk, Pharrell Williams & Nile Rodgers") == "daft punk"
+    assert primary_artist_key("Daft Punk, Pharrell Williams") == "daft punk"
+    assert primary_artist_key("Daft Punk & Pharrell Williams") == "daft punk"
+    assert primary_artist_key("Daft Punk x Pharrell Williams") == "daft punk"
+    assert primary_artist_key("Bazart & Pommelien Thijs") == "bazart"
     assert primary_artist_key("The Weeknd featuring Daft Punk") == "the weeknd"
     assert primary_artist_key("Simon & Garfunkel") == "simon and garfunkel"
     assert primary_artist_key("Above & Beyond") == "above and beyond"
+    assert primary_artist_key("Chase & Status") == "chase and status"
     assert primary_artist_key("Earth, Wind & Fire") == "earth wind and fire"
+    assert primary_artist_key("Crosby, Stills & Nash") == "crosby stills and nash"
     assert primary_artist_key("Tyler, The Creator") == "tyler the creator"
 
 

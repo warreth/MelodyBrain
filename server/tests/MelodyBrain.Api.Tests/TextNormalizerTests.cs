@@ -7,10 +7,16 @@ public sealed class TextNormalizerTests
     [Theory]
     [InlineData("Daft Punk feat. Pharrell Williams", "daft punk")]
     [InlineData("Daft Punk, Pharrell Williams & Nile Rodgers", "daft punk")]
+    [InlineData("Daft Punk, Pharrell Williams", "daft punk")]
+    [InlineData("Daft Punk & Pharrell Williams", "daft punk")]
+    [InlineData("Daft Punk x Pharrell Williams", "daft punk")]
+    [InlineData("Bazart & Pommelien Thijs", "bazart")]
     [InlineData("The Weeknd featuring Daft Punk", "the weeknd")]
     [InlineData("Simon & Garfunkel", "simon and garfunkel")]
     [InlineData("Above & Beyond", "above and beyond")]
+    [InlineData("Chase & Status", "chase and status")]
     [InlineData("Earth, Wind & Fire", "earth wind and fire")]
+    [InlineData("Crosby, Stills & Nash", "crosby stills and nash")]
     [InlineData("Tyler, The Creator", "tyler the creator")]
     public void PrimaryArtistKeyCollapsesFeaturedCredits(string value, string expected)
     {

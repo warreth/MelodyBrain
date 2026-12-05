@@ -16,6 +16,25 @@ using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Resolve and create the state folders before DI starts. The native model
+// library cannot be disposed cleanly when the config store fails during
+// container construction, so a missing bind mount must stop here with a
+// readable message and a normal exit code.
+var startupConfigPath = PathHelpers.ResolvePath(
+    Environment.GetEnvironmentVariable("MELODYBRAIN_APP_CONFIG_PATH")
+    ?? builder.Configuration["Config:Path"]
+    ?? "data/app_config.sqlite",
+    builder.Environment.ContentRootPath);
+var startupModelsRoot = PathHelpers.ResolvePath(
+    builder.Configuration["Updater:ModelsRoot"] ?? "models",
+    builder.Environment.ContentRootPath);
+var startupError = StartupPaths.EnsureWritable(startupConfigPath, startupModelsRoot);
+if (startupError is not null)
+{
+    Console.Error.WriteLine(startupError);
+    return 1;
+}
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
@@ -265,5 +284,6 @@ app.MapGet("/health", (BrainStore store, IHostEnvironment environment) =>
 });
 
 app.Run();
+return 0;
 
 public partial class Program;

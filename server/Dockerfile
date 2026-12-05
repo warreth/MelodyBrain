@@ -22,15 +22,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        gosu \
         libgomp1 \
         libicu72 \
         libstdc++6 \
         tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/data /app/models /app/model \
+    && mkdir -p /app/data /app/models \
     && chown -R app:app /app
 
 COPY --from=build --chown=app:app /app/publish ./
+COPY --chown=root:root docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
@@ -38,10 +41,9 @@ ENV ASPNETCORE_URLS=http://+:8080 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_EnableDiagnostics=0
 
-USER app
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl --fail --silent --show-error http://127.0.0.1:8080/health || exit 1
 
-ENTRYPOINT ["dotnet", "MelodyBrain.Api.dll"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

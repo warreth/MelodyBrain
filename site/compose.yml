@@ -1,21 +1,27 @@
 # MelodyBrain only. Download this file and start with:  docker compose up -d
 # Then open http://localhost:8080 and install a model in Settings, Model.
 
+# PUID=1000 and PGID=1000 by default. Override both in .env for another host user.
 services:
   melodybrain:
     image: ghcr.io/warreth/melodybrain:latest
-    # Use :beta for the beta channel.
     container_name: melodybrain
     restart: unless-stopped
     environment:
-      # Any IANA zone works. Set this to where you listen.
       - TZ=Europe/Brussels
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/app/data
       - ./models:/app/models
-
-# The container user is uid 1654. Create the folders once and give it access:
-#   mkdir -p data models
-#   sudo chown -R 1654:1654 data models
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE

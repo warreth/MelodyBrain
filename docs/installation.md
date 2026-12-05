@@ -11,15 +11,17 @@ MelodyBrain runs in one container. It needs a Jellyfin or Navidrome server for t
 
 ## Standalone
 
-Download the compose file and create the host folders. The container user is uid `1654`:
+Download the compose file and start it. The entrypoint creates the data and
+model folders and gives them to `PUID:PGID`, 1000 by default. No manual
+`mkdir` or `chown` is needed.
 
 ```bash
 mkdir melodybrain && cd melodybrain
 wget https://brain.melodybridge.app/compose.yml
-mkdir -p data models
-sudo chown -R 1654:1654 data models
 docker compose up -d
 ```
+
+Set `PUID` and `PGID` in a `.env` file when your host user has different ids.
 
 Open <http://localhost:8080>. A fresh install starts without a model. Open Settings, Model and press Find model. The manager downloads the Lite beta bundle and installs it without a restart. After that, add your Jellyfin or Navidrome server in Settings, Connections and run Sync library.
 
@@ -32,13 +34,16 @@ The full stack adds MelodyBridge for downloads and FlareSolverr for the Lucida p
 ```bash
 mkdir melodybrain && cd melodybrain
 wget https://brain.melodybridge.app/compose-stack.yml
-mkdir -p melodybrain/data melodybrain/models \
-  melodybridge/data/music melodybridge/data/playlists melodybridge/data/app
-sudo chown -R 1654:1654 melodybrain/data melodybrain/models
 docker compose -f compose-stack.yml up -d
 ```
 
-Open MelodyBridge on <http://localhost:3333>, create an API key in Advanced, API access, then open MelodyBrain on <http://localhost:8080> and enter the key under Settings, Connections, Downloader. The endpoint is `http://melodybridge:3333`. The stack sets `MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true`, so Import from MelodyBridge can copy the shared media connection.
+Open MelodyBrain on <http://localhost:8080> and MelodyBridge on
+<http://localhost:3333>. The stack sets a local API key for both containers and
+points MelodyBrain at `http://melodybridge:3333`, so the downloader works
+without pasting a key. Change `MELODYBRIDGE_API_KEY` in the compose file before
+you expose either port. The stack also sets
+`MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true`, so Import from MelodyBridge can
+copy the shared media connection.
 
 Point `./melodybridge/data/music` at the folder Jellyfin or Navidrome reads. The container sees that folder as `/music`. MelodyBridge fixes ownership of its own data folders on start.
 

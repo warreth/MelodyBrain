@@ -1,24 +1,38 @@
-# Full stack: MelodyBrain + MelodyBridge + FlareSolverr on one network.
-# Download this file and start with:  docker compose -f compose-stack.yml up -d
-# Then open MelodyBrain on http://localhost:8080 and MelodyBridge on
-# http://localhost:3333. Both keep their state in local folders next to this
-# file, so backup and moves are a plain copy.
+# Full stack: MelodyBridge + FlareSolverr + MelodyBrain on one network.
+# Download this file and start with:
+#   docker compose -f compose-stack.yml up -d
+# MelodyBridge: http://localhost:3333
+# MelodyBrain:  http://localhost:8080
 
+# PUID=1000 and PGID=1000 by default. Override both in .env for another host user.
 services:
   melodybrain:
     image: ghcr.io/warreth/melodybrain:latest
-    # Use :beta for the beta channel.
     container_name: melodybrain
     restart: unless-stopped
     environment:
       - TZ=Europe/Brussels
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - DOWNLOADER_URL=http://melodybridge:3333
+      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./melodybrain/data:/app/data
       - ./melodybrain/models:/app/models
     depends_on:
-      - melodybridge
+      melodybridge:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     networks:
       - melody
 
@@ -28,28 +42,24 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Europe/Brussels
-      # Keep the bridge on the same port inside the network as on the host,
-      # so MelodyBrain can use http://melodybridge:3333.
       - ASPNETCORE_URLS=http://+:3333
       - FlareSolverr__Url=auto
       - MELODYBRIDGE_DB=/app/state/melodybridge.db
-      # Let MelodyBrain read the shared Jellyfin or Navidrome connection.
       - MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true
+      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
     ports:
       - "127.0.0.1:3333:3333"
     volumes:
-      # Point the music folder at the library Jellyfin or Navidrome reads.
       - ./melodybridge/data/music:/music
       - ./melodybridge/data/playlists:/app/playlists
       - ./melodybridge/data/app:/app/state
-    # Reaches a Jellyfin or Navidrome on the host through this name.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       flaresolverr:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3333/api/v1/health >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3333/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -59,8 +69,6 @@ services:
     networks:
       - melody
 
-  # Cloudflare solver for the Lucida download plugin. It is only reachable
-  # on the compose network.
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
     container_name: mb_flaresolverr
@@ -81,13 +89,6 @@ services:
         aliases:
           - flaresolverr
 
-# One explicit network so every service resolves the others by name.
 networks:
   melody:
     name: melody
-
-# The MelodyBrain container user is uid 1654. Create its folders once:
-#   mkdir -p melodybrain/data melodybrain/models melodybridge/data/music \
-#     melodybridge/data/playlists melodybridge/data/app
-#   sudo chown -R 1654:1654 melodybrain/data melodybrain/models
-# MelodyBridge fixes ownership of its own folders on start.

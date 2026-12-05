@@ -137,6 +137,17 @@ public sealed class DownloadJobRecord
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
+public sealed class AppConfigUnavailableException : Exception
+{
+    public AppConfigUnavailableException(string path, string reason, Exception? inner = null)
+        : base($"MelodyBrain cannot open its settings database at '{path}'. {reason}", inner)
+    {
+        DatabasePath = path;
+    }
+
+    public string DatabasePath { get; }
+}
+
 public sealed class AppConfigStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -146,10 +157,31 @@ public sealed class AppConfigStore
     public AppConfigStore(string path)
     {
         var fullPath = System.IO.Path.GetFullPath(path);
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(fullPath) ?? ".");
+        var directory = System.IO.Path.GetDirectoryName(fullPath) ?? ".";
+        try
+        {
+            Directory.CreateDirectory(directory);
+        }
+        catch (Exception exception) when (exception is IOException
+                                          or UnauthorizedAccessException
+                                          or NotSupportedException
+                                          or ArgumentException)
+        {
+            throw new AppConfigUnavailableException(fullPath,
+                $"The data folder '{directory}' is not writable. Check its owner and permissions.", exception);
+        }
+
         _connectionString =
             $"Data Source={fullPath};Cache=Shared;Pooling=True;Default Timeout=30";
-        Initialize();
+        try
+        {
+            Initialize();
+        }
+        catch (SqliteException exception) when (exception.SqliteErrorCode == 14)
+        {
+            throw new AppConfigUnavailableException(fullPath,
+                "SQLite could not open the file. The data folder is not writable by the container user.", exception);
+        }
     }
 
     public string DatabasePath => new SqliteConnectionStringBuilder(_connectionString).DataSource;
@@ -371,7 +403,16 @@ public sealed class AppConfigStore
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connectionString);
-        connection.Open();
+        try
+        {
+            connection.Open();
+        }
+        catch (SqliteException exception) when (exception.SqliteErrorCode == 14)
+        {
+            connection.Dispose();
+            throw new AppConfigUnavailableException(DatabasePath,
+                "SQLite could not open the file. The data folder is not writable by the container user.", exception);
+        }
         using var command = connection.CreateCommand();
         // WAL lets readers proceed during writes. The timeout handles the
         // remaining writer collisions from the queue and library sync.

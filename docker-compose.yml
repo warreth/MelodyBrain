@@ -1,3 +1,6 @@
+# MelodyBrain only. Start with:  docker compose up -d
+# Then open http://localhost:8080 and install a model in Settings, Model.
+
 services:
   melodybrain:
     image: ghcr.io/warreth/melodybrain:latest
@@ -5,34 +8,14 @@ services:
     container_name: melodybrain
     restart: unless-stopped
     environment:
-      # UTC is the default. Set TZ in .env, for example Europe/Brussels.
-      TZ: ${TZ:-UTC}
+      # Any IANA zone works. Set this to where you listen.
+      TZ: Europe/Brussels
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - melodybrain_data:/app/data
-      - melodybrain_models:/app/models
-    # Prefer host folders for models and settings? Create ./data and ./models,
-    # make them writable by uid 1654, and replace the two lines above with:
-    # - ./data:/app/data
-    # - ./models:/app/models
+      - ./data:/app/data
+      - ./models:/app/models
 
-  # MelodyBridge downloads missing tracks and keeps the media server connection
-  # in sync. Remove this service if you already run it or use your own downloader.
-  melodybridge:
-    image: ghcr.io/warreth/melodybridge:latest
-    container_name: melodybridge
-    restart: unless-stopped
-    volumes:
-      # Point this at the music library Jellyfin or Navidrome reads.
-      - ./music:/music
-      # Default M3U8 output folder for publish jobs.
-      - ./melodybridge-data/playlists:/app/playlists
-      - melodybridge_state:/app/state
-    ports:
-      - "127.0.0.1:3333:3333"
-
-volumes:
-  melodybrain_data:
-  melodybrain_models:
-  melodybridge_state:
+# The container user is uid 1654. Create the folders once and give it access:
+#   mkdir -p data models
+#   sudo chown -R 1654:1654 data models

@@ -27,6 +27,23 @@ MelodyBrain connects to:
 Add the server URL and credentials in Settings. A library sync marks each
 recommendation as `In library` or `New`.
 
+## Personal listening
+
+MelodyBrain can watch Jellyfin and OpenSubsonic sessions and keep a compact
+local listening history. The reranker uses recent plays, skips and explicit
+feedback to make song radio and mixes feel personal without sending data
+anywhere. Live session watching and Jellyfin autoplay are off by default.
+
+- Less like this on any recommendation, with an undo path in Taste.
+- Import a ListenBrainz username or a Spotify JSON or CSV history file.
+- Smart Shuffle for every server: a separate playlist with artist spacing and
+  a known versus new discovery mix.
+- Jellyfin autoplay can add available tracks to a supported session and
+  prefetch missing discoveries through MelodyBridge Downloads with a daily
+  limit.
+- The original playlist is never changed and audio files stay under
+  MelodyBridge control.
+
 ## Models
 
 | Tier | Tracks | Vector size | Use case |

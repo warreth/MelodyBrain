@@ -43,6 +43,7 @@ const state = {
   queueActions: [],
   settingsTab: "connections",
   smartShufflePreview: null,
+  smartShuffleReturnFocus: null,
   hiddenTracks: new Map(),
 };
 
@@ -896,7 +897,7 @@ function renderMixCards(mixes) {
         <div class="mix-heading">
           <div>
             <h3>${esc(mix.name)}</h3>
-            <p class="mix-meta">${esc(mix.count)} tracks / ${esc(mix.items.filter((item) => item.reason === "known").length)} known</p>
+            <p class="mix-meta">${esc(mix.count)} tracks / ${esc(mix.items.filter((item) => item.inLibrary).length)} known</p>
           </div>
           <button class="button button--quiet button--small" type="button" data-action="push-mix" data-mix-index="${index}">Save to server</button>
         </div>
@@ -1335,6 +1336,12 @@ async function applyUpdate() {
 async function lessLikeTrack(trackId) {
   const item = state.trackCache.get(Number(trackId));
   if (!item) return;
+  const previous = {
+    radioItems: state.radioItems,
+    discoverItems: state.discoverItems,
+    suggestions: state.suggestions,
+    mixes: state.mixes,
+  };
   const snapshots = hideTrackRows(trackId);
   state.radioItems = state.radioItems.filter((row) => Number(row.trackId) !== Number(trackId));
   state.discoverItems = state.discoverItems.filter((row) => Number(row.trackId) !== Number(trackId));
@@ -1347,15 +1354,17 @@ async function lessLikeTrack(trackId) {
   try {
     feedback = await api.feedback({ trackId: Number(trackId), action: "less_like_this" });
   } catch (error) {
+    Object.assign(state, previous);
     restoreTrackRows(snapshots);
     showToast(error.message, "error");
     return;
   }
-  state.hiddenTracks.set(Number(trackId), { item, snapshots, feedbackId: feedback?.id });
+  state.hiddenTracks.set(Number(trackId), { item, snapshots, previous, feedbackId: feedback?.id });
   showUndoToast(`${item.title} will appear less often.`, async () => {
     if (feedback?.id) {
       await api.deleteFeedback(feedback.id);
     }
+    Object.assign(state, previous);
     restoreTrackRows(snapshots);
     state.hiddenTracks.delete(Number(trackId));
     showToast("Feedback removed.", "success");
@@ -1455,6 +1464,7 @@ function openSmartShuffle() {
     return;
   }
   const modal = $("#smart-shuffle-modal");
+  state.smartShuffleReturnFocus = document.activeElement;
   modal.hidden = false;
   $("#smart-shuffle-name").value = `${state.playlist.name} (Smart Shuffle)`;
   $("#smart-insert-every").value = state.settings?.smartShuffleInsertEvery || 3;
@@ -1471,6 +1481,29 @@ function openSmartShuffle() {
 function closeSmartShuffle() {
   $("#smart-shuffle-modal").hidden = true;
   state.smartShufflePreview = null;
+  if (state.smartShuffleReturnFocus instanceof HTMLElement) {
+    state.smartShuffleReturnFocus.focus();
+  }
+  state.smartShuffleReturnFocus = null;
+}
+
+function trapSmartShuffleFocus(event) {
+  if (event.key !== "Tab") return;
+  const focusable = $$(
+    "#smart-shuffle-modal button, #smart-shuffle-modal input, " +
+    "#smart-shuffle-modal select, #smart-shuffle-modal textarea, " +
+    "#smart-shuffle-modal [tabindex]:not([tabindex='-1'])"
+  ).filter((element) => !element.disabled && element.offsetParent !== null);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 function smartShufflePayload(previewOnly) {
@@ -1631,6 +1664,7 @@ function bindEvents() {
   $("#smart-shuffle-modal").addEventListener("click", (event) => {
     if (event.target === $("#smart-shuffle-modal")) closeSmartShuffle();
   });
+  $("#smart-shuffle-modal").addEventListener("keydown", trapSmartShuffleFocus);
   ["familiarity-mix", "smart-shuffle-mix", "smart-familiarity", "familiarity"]
     .forEach((id) => $(`#${id}`)?.addEventListener("input", updateFamiliarityLabels));
   $("#tracking-enabled").addEventListener("change", updateProviderBadges);

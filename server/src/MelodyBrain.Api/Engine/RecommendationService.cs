@@ -338,7 +338,7 @@ public sealed class RecommendationService
         IReadOnlySet<long>? extraExcluded = null,
         int minPerVector = 0)
     {
-        var perVector = Math.Clamp(Math.Max(options.Limit * 5, minPerVector), 50, 500);
+        var perVector = Math.Clamp(Math.Max(options.Limit * 10, minPerVector), 100, 500);
         var accumulator = new Dictionary<long, Accumulator>();
         foreach (var vector in vectors)
         {

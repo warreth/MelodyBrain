@@ -18,7 +18,7 @@
         <span class="brand-mark" aria-hidden="true"><span></span></span>
         <span>
           <strong>MelodyBrain</strong>
-          <small>private listening room</small>
+          <small>local discovery</small>
         </span>
       </a>
 
@@ -50,8 +50,8 @@
     <div class="workspace">
       <header class="topbar">
         <div>
-          <p class="eyebrow">Listening room</p>
-          <h1 id="view-title">A better next track.</h1>
+          <p class="eyebrow">Discover</p>
+          <h1 id="view-title">Find your next track.</h1>
         </div>
         <div class="topbar-status" id="connection-status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
@@ -65,7 +65,7 @@
             <div>
               <p class="section-kicker">Start with a track</p>
               <h2 id="search-heading">What should come next?</h2>
-              <p class="section-intro">Search the model, pick a seed, and let the room answer.</p>
+              <p class="section-intro">Search the model, pick a seed, then start a radio.</p>
             </div>
             <form id="search-form" class="search-form" role="search">
               <label class="sr-only" for="search-input">Search for a track</label>
@@ -202,7 +202,7 @@
         <section class="view" id="view-taste" data-view="taste" aria-labelledby="taste-title" hidden>
           <div class="section-heading section-heading--wide">
             <div>
-              <p class="section-kicker">What the room learned</p>
+              <p class="section-kicker">Your listening profile</p>
               <h2 id="taste-title">Taste &amp; activity</h2>
               <p>Your recent plays, skips and feedback stay in the local SQLite file. Nothing leaves this machine.</p>
             </div>
@@ -297,7 +297,7 @@
           <div class="section-heading section-heading--wide">
             <div>
               <p class="section-kicker">Make it yours</p>
-              <h2 id="settings-title">Settings and model manager</h2>
+              <h2 id="settings-title">Settings</h2>
               <p>Connection details and library matching stay in a local SQLite file.</p>
             </div>
           </div>
@@ -421,6 +421,11 @@
                     <button class="button button--quiet" type="button" id="melodybridge-import-button">Import from MelodyBridge</button>
                     <button class="button button--quiet" type="button" id="melodybridge-sync-button">Sync to MelodyBridge</button>
                   </div>
+                  <label class="switch-row">
+                    <input type="checkbox" id="melodybridge-update-existing">
+                    <span>Replace the existing MelodyBridge default connection</span>
+                  </label>
+                  <p class="field-hint">Leave this off to keep the current MelodyBridge connection. Turn it on only when you want MelodyBridge to use this server instead.</p>
                   <div class="result-state" id="melodybridge-connection-status" aria-live="polite"></div>
                 </section>
 
@@ -610,7 +615,7 @@
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">Scheduled playlists</div>
-                  <h3 id="automation-title">Automation &amp; Schedules</h3>
+                  <h3 id="automation-title">Automation</h3>
                 </div>
                 <span class="badge badge--quiet" id="automation-timezone">server time</span>
               </div>

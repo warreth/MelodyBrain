@@ -508,7 +508,9 @@ function renderMelodyBridgePlaylists(playlists) {
   for (const playlist of items) {
     const option = document.createElement("option");
     option.value = playlist.isSystemDownloads ? "downloads" : playlist.id;
-    option.textContent = playlist.name;
+    option.textContent = playlist.isSystemLiked
+      ? `${playlist.name} (Liked)`
+      : playlist.name;
     select.appendChild(option);
   }
   if (items.length === 0) {
@@ -576,7 +578,9 @@ async function syncMelodyBridgeConnection() {
     state.settings = await api.saveSettings(collectSettings());
     updateProviderBadges();
     updateSecretPlaceholders();
-    const result = await api.syncMelodyBridgeConnection();
+    const result = await api.syncMelodyBridgeConnection(
+      $("#melodybridge-update-existing").checked
+    );
     const warning = result.warning ? ` ${result.warning}` : "";
     setStatus(
       $("#melodybridge-connection-status"),
@@ -790,10 +794,10 @@ function setView(view) {
     else link.removeAttribute("aria-current");
   });
   const titles = {
-    discover: "A better next track.",
-    extender: "Make the room longer.",
-    taste: "What the room learned.",
-    settings: "The room, tuned.",
+    discover: "Find your next track.",
+    extender: "Extend a playlist.",
+    taste: "Taste and activity.",
+    settings: "Settings.",
   };
   $("#view-title").textContent = titles[view];
   document.title = `MelodyBrain | ${view[0].toUpperCase()}${view.slice(1)}`;

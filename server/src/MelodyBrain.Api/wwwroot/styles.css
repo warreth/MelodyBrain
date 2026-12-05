@@ -1312,6 +1312,12 @@ output {
   display: none;
 }
 
+@media (max-width: 1320px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1040px) {
   .app-shell {
     grid-template-columns: 216px minmax(0, 1fr);

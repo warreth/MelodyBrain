@@ -64,8 +64,12 @@ export const api = {
     }),
   importMelodyBridgeConnection: () =>
     request("/api/settings/melodybridge/import-connection", { method: "POST" }),
-  syncMelodyBridgeConnection: () =>
-    request("/api/settings/melodybridge/sync-connection", { method: "POST" }),
+  syncMelodyBridgeConnection: (updateExisting = false) =>
+    request("/api/settings/melodybridge/sync-connection", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ updateExisting }),
+    }),
   resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
   search: (query) =>
     request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),

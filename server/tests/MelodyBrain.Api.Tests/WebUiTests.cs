@@ -28,8 +28,8 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         var html = await index.Content.ReadAsStringAsync();
         Assert.Contains("MelodyBrain", html);
         Assert.Contains("Playlist extender", html);
-        Assert.Contains("Settings and model manager", html);
-        Assert.Contains("Automation &amp; Schedules", html);
+        Assert.Contains("<h2 id=\"settings-title\">Settings</h2>", html);
+        Assert.Contains("<h3 id=\"automation-title\">Automation</h3>", html);
         Assert.Contains("MelodyBridge integration", html);
         Assert.Contains("Downloads cleanup", html);
         Assert.Contains("download-target-playlist", html);

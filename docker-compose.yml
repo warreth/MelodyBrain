@@ -25,9 +25,10 @@ services:
       MODEL_TIER: ${MODEL_TIER:-lite}
       MODEL_CHANNEL: ${MODEL_CHANNEL:-stable}
       Config__Path: /app/data/app_config.sqlite
-      # Downloader. Remove these two lines if you do not use MelodyBridge.
+      # Downloader. Generate the key with: openssl rand -hex 32
+      # Remove these two lines if you do not use MelodyBridge.
       DOWNLOADER_URL: ${DOWNLOADER_URL:-http://melodybridge:3333}
-      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env, for example with openssl rand -hex 32}"
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?set in .env}"
     ports:
       - "${MELODYBRAIN_BIND:-127.0.0.1}:${MELODYBRAIN_PORT:-8080}:8080"
     volumes:
@@ -50,7 +51,7 @@ services:
       - no-new-privileges:true
     environment:
       ASPNETCORE_URLS: http://+:3333
-      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env, for example with openssl rand -hex 32}"
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?set in .env}"
       MELODYBRIDGE_DB: /app/state/melodybridge.db
     extra_hosts:
       - "host.docker.internal:host-gateway"

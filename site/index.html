@@ -282,14 +282,13 @@
     restart: unless-stopped
     environment:
       TZ: Europe/Brussels
-      ASPNETCORE_URLS: http://+:8080
       Model__Path: /app/model
       Updater__ManifestUrl: /app/updater/manifest.json
       Updater__ModelsRoot: /app/models
       Updater__Tier: lite
       Config__Path: /app/data/app_config.sqlite
       DOWNLOADER_URL: http://melodybridge:3333
-      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env}"
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?set in .env}"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -298,15 +297,15 @@
       - melodybrain_data:/app/data
       - melodybrain_models:/app/models
 
-  # Already run MelodyBridge or use your own downloader? Remove this service
-  # and the two downloader variables above.
+  # Included by default. Remove this service, DOWNLOADER_URL and
+  # MELODYBRIDGE_API_KEY above if you already run MelodyBridge or use
+  # your own downloader.
   melodybridge:
     image: ghcr.io/warreth/melodybridge:latest
     container_name: melodybridge
     restart: unless-stopped
     environment:
-      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env}"
-      MELODYBRIDGE_DB: /app/state/melodybridge.db
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?set in .env}"
     volumes:
       - ./melodybridge-data/music:/music
       - ./melodybridge-data/playlists:/app/playlists

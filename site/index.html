@@ -283,7 +283,10 @@
       TZ: Europe/Brussels
       ASPNETCORE_URLS: http://+:8080
       Model__Path: /app/model
+      Updater__ManifestUrl: /app/updater/manifest.json
+      Updater__ModelsRoot: /app/models
       Updater__Tier: lite
+      Config__Path: /app/data/app_config.sqlite
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

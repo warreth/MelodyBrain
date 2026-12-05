@@ -60,36 +60,42 @@ The Modal app is split into four resumable stages on the persistent
    downloads only missing shards. Complete files are skipped, partial files
    resume with HTTP ranges, and the volume is committed during the download.
 2. `stage_prepare` supports `mini`, `lite` and `deep`. Mini is 100,000 tracks,
-   64 dimensions and a 6 month listen window. Lite and Deep use a 24 month
-   window. Lite is derived from the Deep prepared parquet files. Raw dumps stay
-   on the volume until the requested prepared tiers exist.
+   64 dimensions and a 6 month listen window. Lite is 1,000,000 tracks and 24
+   months; it can be prepared directly from the raw dump or derived from Deep.
+   Deep uses 24 months. Raw dumps stay on the volume until the requested
+   prepared tiers exist.
 3. `stage_train_eval` runs on an L4 GPU, writes `bundle/`, the tar,
    `evaluate.json` and reports under `artifacts/{dump_id}/{tier}/`.
 4. `stage_publish` refuses to upload unless `evaluate.json` says PASS, then
    publishes to `beta/` or stable and verifies the uploaded object.
 
-A remote orchestrator calls all four stages inside Modal, so a local client
-disconnect cannot stop a run. The monthly cron uses the same stages and cleans
-raw dumps after prepare.
+The beta run calls `stage_prepare`, `stage_train_eval` and `stage_publish`
+directly, so no idle orchestrator container is billed. The monthly cron still
+uses the resumable wrapper.
 
 Memory and disk are bounded at every stage:
 
 - Prepare uses DuckDB `memory_limit=36GB` plus `temp_directory=/tmp/duckdb_tmp`
   on the local 512 GiB ephemeral disk, never on the network volume.
-- Prepare checkpoints `candidates.parquet`, `tracks.parquet`, `indexed.parquet`,
-  `interactions.parquet`, `sessions.parquet` and `sessions.txt`, and commits the
-  volume after each completed substep. A preempted or restarted stage skips
-  checkpoints that already exist.
+- Prepare checkpoints `candidates.parquet`, `metadata.parquet`,
+  `tracks.parquet`, `indexed.parquet`, `interactions.parquet`,
+  `sessions.parquet` and `sessions.txt`, and commits the volume after each
+  completed substep. A preempted or restarted stage skips checkpoints that
+  already exist. `stage_prepare` is preemptible and retries from the last
+  checkpoint.
 - The listens ranking keeps a bounded candidate pool inside DuckDB before the
   result is materialized in Python.
-- Recording metadata is filtered to the candidate MBIDs before it is stored.
+- Recording ISRCs, redirects and tags are streamed from the MusicBrainz
+  `mbdump` and `mbdump-derived` tables and filtered to the candidate MBIDs.
+  Production prepare logs ISRC and tag coverage and refuses a bundle with zero
+  ISRC coverage.
 - Sessions are written to a disk-backed `sessions.txt` corpus. Gensim streams
   one line per session instead of loading every session into a Python list.
   Mini and Lite cap the number of sessions used by Item2Vec so the L4 is not
   idle for long CPU-only periods.
-- Lite is derived from Deep by selecting the top tracks and filtering the
-  interactions and sessions with DuckDB. The recommendation algorithm itself
-  is unchanged.
+- Lite can be derived from Deep by selecting the top tracks and filtering the
+  interactions and sessions with DuckDB. A direct Lite prepare uses the same
+  bounded ranking path. The recommendation algorithm itself is unchanged.
 
 Stable publishes write to the repository root. Beta publishes write
 `beta/melodybrain-mini.tar.zst`, `beta/melodybrain-lite.tar.zst`,
@@ -98,6 +104,14 @@ replace a stable release. Both
 channels upload the dataset card and squash the Git LFS history after a
 confirmed upload. Smoke publishes use `beta/smoke/` and never overwrite the
 real beta artifacts.
+
+## Measured on Lite beta
+
+The published Lite beta uses 1,000,000 tracks and 64 dimensions. It has 62.1%
+ISRC coverage and 78.2% tag coverage. The tar is 266,942,171 bytes, the
+unpacked bundle is 568,377,368 bytes, and the local API measured 3.4 ms p50
+and 9.1 ms p95 with about 410 MB peak RSS. See the private beta report for the
+full comparison with Mini.
 
 ## Bundle contract
 

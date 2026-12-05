@@ -281,11 +281,10 @@ public sealed class ListeningHistoryService
                 CreatedAt = DateTimeOffset.UtcNow,
             });
         }
-        if (resolvedFavorites.Count < favorites.Count)
+        if (favorites.Count > 0 && resolvedFavorites.Count == 0)
         {
             _logger.LogWarning(
-                "Favorite sync resolved {Resolved}/{Total} tracks; keeping existing feedback",
-                resolvedFavorites.Count,
+                "Favorite sync resolved none of {Total} tracks; keeping existing feedback",
                 favorites.Count);
             return 0;
         }

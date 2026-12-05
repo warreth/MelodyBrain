@@ -181,7 +181,7 @@ def load_recording_metadata(
                 "year": None,
             }
             if artist_name and tags:
-                key = normalize_text(artist_name)
+                key = f"name:{normalize_text(artist_name)}"
                 artist_tags.setdefault(key, tags)
     if wanted_mbids and total:
         coverage = len(by_mbid) / max(len(wanted_mbids), 1)
@@ -418,6 +418,21 @@ def load_mb_metadata(
     if derived_tar.exists():
         wanted_artist_ids = set(artist_ids)
 
+        def tag_fields(parts: list[str]) -> tuple[int, int] | None:
+            if len(parts) < 3:
+                return None
+            try:
+                tag_id = int(parts[2])
+            except ValueError:
+                return None
+            count = 1
+            if len(parts) >= 5:
+                try:
+                    count = max(int(parts[3]), 1)
+                except ValueError:
+                    count = 1
+            return tag_id, count
+
         def read_recording_tag(handle: Any) -> None:
             for raw in _iter_tar_text(handle):
                 parts = raw.split("\t")
@@ -429,12 +444,9 @@ def load_mb_metadata(
                     continue
                 if recording_id not in wanted_ids:
                     continue
-                try:
-                    recording_tags.setdefault(recording_id, []).append(
-                        (int(parts[2]), int(parts[3]))
-                    )
-                except ValueError:
-                    continue
+                fields = tag_fields(parts)
+                if fields is not None:
+                    recording_tags.setdefault(recording_id, []).append(fields)
 
         def read_artist_tag(handle: Any) -> None:
             for raw in _iter_tar_text(handle):
@@ -447,12 +459,9 @@ def load_mb_metadata(
                     continue
                 if artist_id not in wanted_artist_ids:
                     continue
-                try:
-                    artist_tags.setdefault(artist_id, []).append(
-                        (int(parts[2]), int(parts[3]))
-                    )
-                except ValueError:
-                    continue
+                fields = tag_fields(parts)
+                if fields is not None:
+                    artist_tags.setdefault(artist_id, []).append(fields)
 
         def read_tag(handle: Any) -> None:
             for raw in _iter_tar_text(handle):
@@ -1487,6 +1496,7 @@ def prepare(
                 "months": months,
                 "limit": 0 if dev else candidate_limit,
                 "candidates": real.height,
+                "metadata_version": 2,
             }
             if metadata_path.exists() and metadata_meta_path.exists():
                 cached_meta = json.loads(
@@ -1499,6 +1509,10 @@ def prepare(
                 metadata_stats = {"reused": True}
                 log.info("metadata checkpoint: reusing %s rows", f"{real.height:,}")
             else:
+                canonical_path = raw_dir / "mb" / "canonical.csv"
+                if not canonical_path.exists():
+                    canonical_path = raw_dir / "mb" / "canonical_sample.csv"
+                canonical = load_canonical_metadata(con, canonical_path, wanted)
                 artist_mbids = {
                     value
                     for value in (
@@ -1506,6 +1520,14 @@ def prepare(
                     )
                     if value
                 }
+                artist_mbids.update(
+                    value
+                    for value in (
+                        _first_artist_mbid(item.get("artist_mbid"))
+                        for item in canonical.values()
+                    )
+                    if value
+                )
                 metadata, artist_tags, metadata_stats = load_mb_metadata(
                     raw_dir / "mb" / "mbdump.tar.bz2",
                     raw_dir / "mb" / "mbdump-derived.tar.bz2",
@@ -1529,10 +1551,6 @@ def prepare(
                             1 for item in metadata.values() if item.get("tags")
                         ),
                     }
-                canonical_path = raw_dir / "mb" / "canonical.csv"
-                if not canonical_path.exists():
-                    canonical_path = raw_dir / "mb" / "canonical_sample.csv"
-                canonical = load_canonical_metadata(con, canonical_path, wanted)
 
                 real = _merge_track_metadata(real, metadata, canonical, artist_tags)
                 real.write_parquet(metadata_path, compression="zstd")

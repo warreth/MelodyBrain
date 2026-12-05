@@ -112,7 +112,7 @@ def test_recording_metadata_filters_to_candidate_mbids(tmp_path: Path) -> None:
 
     assert set(metadata) == {"rec-2"}
     assert metadata["rec-2"]["title"] == "Two"
-    assert "artist two" in artists
+    assert "name:artist two" in artists
 
 
 def test_session_corpus_orders_tracks_and_drops_singletons(tmp_path: Path) -> None:

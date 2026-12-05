@@ -57,12 +57,13 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
             using var document = await GetJsonAsync(
                 "/Items",
                 cancellationToken,
-                ("Recursive", "true"),
-                ("IncludeItemTypes", "Audio"),
-                ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,AlbumArtist"),
-                ("EnableImages", "false"),
-                ("StartIndex", start.ToString(CultureInfo.InvariantCulture)),
-                ("Limit", pageSize.ToString(CultureInfo.InvariantCulture)));
+                ScopeToUser(
+                    ("Recursive", "true"),
+                    ("IncludeItemTypes", "Audio"),
+                    ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,AlbumArtist"),
+                    ("EnableImages", "false"),
+                    ("StartIndex", start.ToString(CultureInfo.InvariantCulture)),
+                    ("Limit", pageSize.ToString(CultureInfo.InvariantCulture))));
             if (!document.RootElement.TryGetProperty("Items", out var items)
                 || items.ValueKind != JsonValueKind.Array)
             {
@@ -87,21 +88,40 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
     public async Task<IReadOnlyList<MusicTrack>> GetFavoriteTracksAsync(
         CancellationToken cancellationToken = default)
     {
-        using var document = await GetJsonAsync(
-            "/Items",
-            cancellationToken,
-            ("Recursive", "true"),
-            ("IncludeItemTypes", "Audio"),
-            ("Filters", "IsFavorite"),
-            ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,AlbumArtist"),
-            ("EnableImages", "false"),
-            ("Limit", "500"));
-        if (!document.RootElement.TryGetProperty("Items", out var items)
-            || items.ValueKind != JsonValueKind.Array)
+        const int pageSize = 500;
+        var favorites = new List<MusicTrack>();
+        var start = 0;
+        while (true)
         {
-            return Array.Empty<MusicTrack>();
+            using var document = await GetJsonAsync(
+                "/Items",
+                cancellationToken,
+                ScopeToUser(
+                    ("Recursive", "true"),
+                    ("IncludeItemTypes", "Audio"),
+                    ("Filters", "IsFavorite"),
+                    ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,AlbumArtist"),
+                    ("EnableImages", "false"),
+                    ("StartIndex", start.ToString(CultureInfo.InvariantCulture)),
+                    ("Limit", pageSize.ToString(CultureInfo.InvariantCulture))));
+            if (!document.RootElement.TryGetProperty("Items", out var items)
+                || items.ValueKind != JsonValueKind.Array)
+            {
+                break;
+            }
+            var count = 0;
+            foreach (var item in items.EnumerateArray())
+            {
+                count++;
+                favorites.Add(MapTrack(item));
+            }
+            if (count < pageSize)
+            {
+                break;
+            }
+            start += pageSize;
         }
-        return items.EnumerateArray().Select(MapTrack).ToList();
+        return favorites;
     }
 
     public async Task<IReadOnlyList<RecentPlay>> GetRecentPlaysAsync(
@@ -111,14 +131,15 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
         using var document = await GetJsonAsync(
             "/Items",
             cancellationToken,
-            ("Recursive", "true"),
-            ("IncludeItemTypes", "Audio"),
-            ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,UserData"),
-            ("EnableImages", "false"),
-            ("SortBy", "DatePlayed"),
-            ("SortOrder", "Descending"),
-            ("Filters", "IsPlayed"),
-            ("Limit", Math.Clamp(limit, 1, 200).ToString(CultureInfo.InvariantCulture)));
+            ScopeToUser(
+                ("Recursive", "true"),
+                ("IncludeItemTypes", "Audio"),
+                ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists,UserData"),
+                ("EnableImages", "false"),
+                ("SortBy", "DatePlayed"),
+                ("SortOrder", "Descending"),
+                ("Filters", "IsPlayed"),
+                ("Limit", Math.Clamp(limit, 1, 200).ToString(CultureInfo.InvariantCulture))));
         if (!document.RootElement.TryGetProperty("Items", out var items)
             || items.ValueKind != JsonValueKind.Array)
         {
@@ -151,67 +172,60 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
 
     public async Task<IReadOnlyList<MusicPlaylist>> GetPlaylistsAsync(CancellationToken cancellationToken = default)
     {
-        using var document = await GetJsonAsync(
-            "/Playlists",
-            cancellationToken,
-            ("Recursive", "true"),
-            ("IncludeItemTypes", "Playlist"),
-            ("Fields", "ChildCount"),
-            ("EnableImages", "false"));
-        if (!document.RootElement.TryGetProperty("Items", out var items)
-            || items.ValueKind != JsonValueKind.Array)
+        const int pageSize = 500;
+        var playlists = new List<MusicPlaylist>();
+        var start = 0;
+        while (true)
         {
-            return Array.Empty<MusicPlaylist>();
+            using var document = await GetJsonAsync(
+                "/Playlists",
+                cancellationToken,
+                ScopeToUser(
+                    ("Recursive", "true"),
+                    ("IncludeItemTypes", "Playlist"),
+                    ("Fields", "ChildCount"),
+                    ("EnableImages", "false"),
+                    ("StartIndex", start.ToString(CultureInfo.InvariantCulture)),
+                    ("Limit", pageSize.ToString(CultureInfo.InvariantCulture))));
+            if (!document.RootElement.TryGetProperty("Items", out var items)
+                || items.ValueKind != JsonValueKind.Array)
+            {
+                break;
+            }
+            var count = 0;
+            foreach (var item in items.EnumerateArray())
+            {
+                count++;
+                playlists.Add(new MusicPlaylist(
+                    item.GetProperty("Id").GetString() ?? string.Empty,
+                    item.TryGetProperty("Name", out var name) ? name.GetString() ?? "Playlist" : "Playlist",
+                    item.TryGetProperty("ChildCount", out var childCount)
+                    && childCount.TryGetInt32(out var childCountValue)
+                        ? childCountValue
+                        : 0,
+                    Provider));
+            }
+            if (count < pageSize)
+            {
+                break;
+            }
+            start += pageSize;
         }
-
-        return items.EnumerateArray().Select(item => new MusicPlaylist(
-            item.GetProperty("Id").GetString() ?? string.Empty,
-            item.TryGetProperty("Name", out var name) ? name.GetString() ?? "Playlist" : "Playlist",
-            item.TryGetProperty("ChildCount", out var childCount) && childCount.TryGetInt32(out var count) ? count : 0,
-            Provider)).ToList();
+        return playlists;
     }
 
     public async Task<PlaylistDetail> GetPlaylistAsync(
         string playlistId,
         CancellationToken cancellationToken = default)
     {
-        using var listDocument = await GetJsonAsync(
-            "/Playlists",
-            cancellationToken,
-            ("Recursive", "true"),
-            ("IncludeItemTypes", "Playlist"),
-            ("Fields", "ChildCount"),
-            ("EnableImages", "false"));
-        var playlist = new MusicPlaylist(playlistId, playlistId, 0, Provider);
-        if (listDocument.RootElement.TryGetProperty("Items", out var items))
-        {
-            var match = items.EnumerateArray().FirstOrDefault(item =>
-                string.Equals(item.GetProperty("Id").GetString(), playlistId, StringComparison.Ordinal));
-            if (match.ValueKind != JsonValueKind.Undefined)
-            {
-                playlist = new MusicPlaylist(
-                    playlistId,
-                    match.TryGetProperty("Name", out var name) ? name.GetString() ?? playlistId : playlistId,
-                    match.TryGetProperty("ChildCount", out var childCount) && childCount.TryGetInt32(out var count)
-                        ? count
-                        : 0,
-                    Provider);
-            }
-        }
-
-        using var document = await GetJsonAsync(
-            $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items",
-            cancellationToken,
-            ("Fields", "Path,ProviderIds,RunTimeTicks,Album,Artists"),
-            ("EnableImages", "false"),
-            ("Limit", "1000"));
-        var tracks = new List<MusicTrack>();
-        if (document.RootElement.TryGetProperty("Items", out var trackItems)
-            && trackItems.ValueKind == JsonValueKind.Array)
-        {
-            tracks.AddRange(trackItems.EnumerateArray().Select(MapTrack));
-        }
-        return new PlaylistDetail(playlist, tracks);
+        var playlist = (await GetPlaylistsAsync(cancellationToken))
+            .FirstOrDefault(item => string.Equals(item.Id, playlistId, StringComparison.Ordinal))
+            ?? new MusicPlaylist(playlistId, playlistId, 0, Provider);
+        var items = await GetPlaylistItemsAsync(
+            playlistId,
+            "Path,ProviderIds,RunTimeTicks,Album,Artists",
+            cancellationToken);
+        return new PlaylistDetail(playlist, items.Select(item => item.Track).ToList());
     }
 
     public async Task<MusicPlaylist> CreatePlaylistAsync(
@@ -246,24 +260,14 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
         IReadOnlyList<string> trackIds,
         CancellationToken cancellationToken = default)
     {
-        using var currentDocument = await GetJsonAsync(
-            $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items",
-            cancellationToken,
-            ("Fields", "Path"),
-            ("Limit", "1000"));
-        var current = new List<(string ItemId, string TrackId)>();
-        if (currentDocument.RootElement.TryGetProperty("Items", out var items))
-        {
-            foreach (var item in items.EnumerateArray())
-            {
-                var itemId = item.TryGetProperty("PlaylistItemId", out var id) ? id.GetString() : null;
-                var trackId = item.TryGetProperty("Id", out var track) ? track.GetString() : null;
-                if (!string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(trackId))
-                {
-                    current.Add((itemId, trackId));
-                }
-            }
-        }
+        var currentItems = await GetPlaylistItemsAsync(
+            playlistId,
+            "Path",
+            cancellationToken);
+        var current = currentItems
+            .Where(item => !string.IsNullOrWhiteSpace(item.PlaylistItemId))
+            .Select(item => (ItemId: item.PlaylistItemId!, TrackId: item.Track.ServerId))
+            .ToList();
 
         var wanted = trackIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
         var remove = current.Where(item => !wanted.Contains(item.TrackId))
@@ -315,6 +319,21 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
             {
                 continue;
             }
+            var sessionUserId = ReadString(session, "UserId");
+            if (!string.IsNullOrWhiteSpace(_connection.UserId)
+                && !string.Equals(
+                    sessionUserId,
+                    _connection.UserId,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (nowPlaying.TryGetProperty("MediaType", out var mediaType)
+                && mediaType.ValueKind == JsonValueKind.String
+                && !string.Equals(mediaType.GetString(), "Audio", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             var playState = session.TryGetProperty("PlayState", out var state)
                             && state.ValueKind == JsonValueKind.Object
                 ? state
@@ -363,6 +382,59 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
             ("ids", string.Join(',', trackIds)));
         using var response = await _http.SendAsync(request, cancellationToken);
         return response.IsSuccessStatusCode;
+    }
+
+    private async Task<List<(string? PlaylistItemId, MusicTrack Track)>> GetPlaylistItemsAsync(
+        string playlistId,
+        string fields,
+        CancellationToken cancellationToken)
+    {
+        const int pageSize = 1000;
+        var items = new List<(string? PlaylistItemId, MusicTrack Track)>();
+        var start = 0;
+        while (true)
+        {
+            using var document = await GetJsonAsync(
+                $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items",
+                cancellationToken,
+                ScopeToUser(
+                    ("Fields", fields),
+                    ("EnableImages", "false"),
+                    ("StartIndex", start.ToString(CultureInfo.InvariantCulture)),
+                    ("Limit", pageSize.ToString(CultureInfo.InvariantCulture))));
+            if (!document.RootElement.TryGetProperty("Items", out var page)
+                || page.ValueKind != JsonValueKind.Array)
+            {
+                break;
+            }
+            var count = 0;
+            foreach (var item in page.EnumerateArray())
+            {
+                count++;
+                var playlistItemId = item.TryGetProperty("PlaylistItemId", out var id)
+                    ? id.GetString()
+                    : null;
+                items.Add((playlistItemId, MapTrack(item)));
+            }
+            if (count < pageSize)
+            {
+                break;
+            }
+            start += pageSize;
+        }
+        return items;
+    }
+
+    private (string Key, string Value)[] ScopeToUser(
+        params (string Key, string Value)[] query)
+    {
+        if (string.IsNullOrWhiteSpace(_connection.UserId))
+        {
+            return query;
+        }
+        return query
+            .Append(("UserId", _connection.UserId))
+            .ToArray();
     }
 
     private MusicTrack MapTrack(JsonElement item)

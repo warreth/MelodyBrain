@@ -18,6 +18,12 @@ public sealed class SessionWatcherWorker : BackgroundService
         _logger = logger;
     }
 
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        _watcher.FinishOpenEvents();
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try

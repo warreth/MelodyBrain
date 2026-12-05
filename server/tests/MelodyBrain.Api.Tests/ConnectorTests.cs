@@ -122,6 +122,140 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task JellyfinScopesItemsAndSessionsToTheConfiguredUser()
+    {
+        var sessions = new object[]
+        {
+            new
+            {
+                Id = "s1",
+                UserId = "user1",
+                DeviceName = "Living Room",
+                SupportsMediaControl = true,
+                NowPlayingItem = new
+                {
+                    Id = "audio-1",
+                    Name = "One More Time",
+                    MediaType = "Audio",
+                    AlbumArtist = "Daft Punk",
+                    RunTimeTicks = 3200000000L,
+                },
+                PlayState = new { PositionTicks = 1000000000L },
+            },
+            new
+            {
+                Id = "s2",
+                UserId = "user2",
+                DeviceName = "Kitchen",
+                SupportsMediaControl = true,
+                NowPlayingItem = new
+                {
+                    Id = "audio-2",
+                    Name = "Other user",
+                    MediaType = "Audio",
+                    AlbumArtist = "Other",
+                    RunTimeTicks = 2000000000L,
+                },
+                PlayState = new { PositionTicks = 500000000L },
+            },
+            new
+            {
+                Id = "s3",
+                UserId = "user1",
+                DeviceName = "TV",
+                SupportsMediaControl = true,
+                NowPlayingItem = new
+                {
+                    Id = "video-1",
+                    Name = "A video",
+                    MediaType = "Video",
+                    AlbumArtist = "Studio",
+                    RunTimeTicks = 6000000000L,
+                },
+                PlayState = new { PositionTicks = 100000000L },
+            },
+        };
+        var handler = new MockHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/Items" => MockHandler.Json("""{"Items":[]}"""),
+                "/Sessions" => MockHandler.Json(JsonSerializer.Serialize(sessions)),
+                _ => MockHandler.Empty(HttpStatusCode.OK),
+            };
+        });
+        var connector = new JellyfinConnector(new HttpClient(handler), JellyfinConnection);
+
+        await connector.GetLibraryAsync();
+        await connector.GetFavoriteTracksAsync();
+        await connector.GetRecentPlaysAsync();
+        var itemRequests = handler.Requests
+            .Where(request => request.RequestUri!.AbsolutePath == "/Items")
+            .ToList();
+        Assert.Equal(3, itemRequests.Count);
+        Assert.All(itemRequests, request =>
+            Assert.Equal("user1", ParseQuery(request.RequestUri!)["UserId"]));
+
+        var live = await connector.GetLiveSessionsAsync();
+        Assert.Single(live);
+        Assert.Equal("s1", live[0].SessionId);
+    }
+
+    [Fact]
+    public async Task JellyfinPlaylistItemsArePaged()
+    {
+        var firstPage = Enumerable.Range(0, 1000)
+            .Select(index => new
+            {
+                Id = $"track-{index}",
+                PlaylistItemId = $"entry-{index}",
+                Name = $"Track {index}",
+                MediaType = "Audio",
+                AlbumArtist = "Artist",
+                RunTimeTicks = 1000000000L,
+            })
+            .ToArray();
+        var handler = new MockHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/Playlists")
+            {
+                return MockHandler.Json("""
+                    {"Items":[{"Id":"p1","Name":"Long list","ChildCount":1001}]}
+                    """);
+            }
+            if (path == "/Playlists/p1/Items")
+            {
+                var query = ParseQuery(request.RequestUri!);
+                var start = int.Parse(query.GetValueOrDefault("StartIndex", "0"));
+                object[] items = start == 0
+                    ? firstPage.Cast<object>().ToArray()
+                    : new object[]
+                    {
+                        new
+                        {
+                            Id = "track-1000",
+                            PlaylistItemId = "entry-1000",
+                            Name = "Track 1000",
+                            MediaType = "Audio",
+                            AlbumArtist = "Artist",
+                            RunTimeTicks = 1000000000L,
+                        },
+                    };
+                return MockHandler.Json(JsonSerializer.Serialize(new { Items = items }));
+            }
+            return MockHandler.Empty(HttpStatusCode.OK);
+        });
+        var connector = new JellyfinConnector(new HttpClient(handler), JellyfinConnection);
+
+        var playlist = await connector.GetPlaylistAsync("p1");
+
+        Assert.Equal(1001, playlist.Tracks.Count);
+        Assert.Equal("track-1000", playlist.Tracks[^1].ServerId);
+    }
+
+    [Fact]
     public async Task OpenSubsonicConnector_UsesSaltAndMd5Token()
     {
         string? expectedToken = null;

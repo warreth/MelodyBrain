@@ -18,6 +18,7 @@ public sealed class SmartQueueTests : IDisposable
     private readonly DownloadQueue _downloads;
     private readonly ListeningHistoryService _history;
     private readonly SmartQueueService _queue;
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
     public SmartQueueTests()
     {
@@ -39,7 +40,8 @@ public sealed class SmartQueueTests : IDisposable
             recommendations,
             _history,
             _downloads,
-            NullLogger<SmartQueueService>.Instance);
+            NullLogger<SmartQueueService>.Instance,
+            () => _now);
     }
 
     public void Dispose()
@@ -125,6 +127,54 @@ public sealed class SmartQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedQueueIsRetriedOnTheNextPass()
+    {
+        SetupSettings();
+        MapPopularTracks(400);
+        _server.QueueResult = false;
+        var session = Session(94, 170, true);
+
+        var first = await _queue.MaybeAutoplayAsync(session);
+        Assert.NotNull(first);
+        Assert.False(first!.Queued);
+        Assert.Single(_server.QueueCalls);
+
+        _server.QueueResult = true;
+        _now = _now.AddSeconds(121);
+        var second = await _queue.MaybeAutoplayAsync(session);
+        Assert.NotNull(second);
+        Assert.True(second!.Queued);
+        Assert.Equal(2, _server.QueueCalls.Count);
+    }
+
+    [Fact]
+    public async Task PrefetchedTrackCanBeQueuedOnTheNextPass()
+    {
+        SetupSettings(autoPrefetch: true, dailyLimit: 20);
+        MapTrack(94);
+        var session = Session(94, 170, true);
+
+        var first = await _queue.MaybeAutoplayAsync(session);
+        Assert.NotNull(first);
+        Assert.False(first!.Queued);
+        var job = _config.ListDownloadJobs(20)
+            .First(item => item.Source == "autoplay" && item.TrackId is not null);
+        var prefetchedId = job.TrackId!.Value;
+        Assert.DoesNotContain(
+            _server.QueueCalls.SelectMany(call => call.TrackIds),
+            id => id == $"srv-{prefetchedId}");
+
+        MapTracks([94, prefetchedId]);
+        _now = _now.AddSeconds(121);
+        var second = await _queue.MaybeAutoplayAsync(session);
+        Assert.NotNull(second);
+        Assert.True(second!.Queued);
+        Assert.Contains(
+            _server.QueueCalls.SelectMany(call => call.TrackIds),
+            id => id == $"srv-{prefetchedId}");
+    }
+
+    [Fact]
     public async Task DeviceFilterBlocksOtherDevices()
     {
         SetupSettings(deviceFilter: "Living Room");
@@ -169,11 +219,15 @@ public sealed class SmartQueueTests : IDisposable
         _config.ReplaceLibrary("jellyfin", matches);
     }
 
-    private void MapTrack(long trackId)
+    private void MapTrack(long trackId) => MapTracks([trackId]);
+
+    private void MapTracks(IReadOnlyList<long> trackIds)
     {
         using var lease = _store.Acquire();
-        var track = lease.Snapshot.GetTrack(trackId)!;
-        _config.ReplaceLibrary("jellyfin", [Match(track, $"srv-{trackId}")]);
+        var matches = trackIds
+            .Select(id => Match(lease.Snapshot.GetTrack(id)!, $"srv-{id}"))
+            .ToList();
+        _config.ReplaceLibrary("jellyfin", matches);
     }
 
     private static LibraryMatch Match(TrackRecord track, string serverId) =>

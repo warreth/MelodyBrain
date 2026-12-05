@@ -18,6 +18,7 @@ public sealed class SmartQueueService
     private readonly ListeningHistoryService _history;
     private readonly DownloadQueue _downloads;
     private readonly ILogger<SmartQueueService> _logger;
+    private readonly Func<DateTimeOffset> _now;
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
 
     public SmartQueueService(
@@ -28,7 +29,8 @@ public sealed class SmartQueueService
         RecommendationService recommendations,
         ListeningHistoryService history,
         DownloadQueue downloads,
-        ILogger<SmartQueueService> logger)
+        ILogger<SmartQueueService> logger,
+        Func<DateTimeOffset>? now = null)
     {
         _config = config;
         _servers = servers;
@@ -38,6 +40,7 @@ public sealed class SmartQueueService
         _history = history;
         _downloads = downloads;
         _logger = logger;
+        _now = now ?? (() => DateTimeOffset.UtcNow);
     }
 
     public async Task<QueueActionResult?> MaybeAutoplayAsync(
@@ -68,7 +71,7 @@ public sealed class SmartQueueService
             return null;
         }
         var state = _sessions.GetOrAdd(session.SessionId, _ => new SessionState());
-        var now = DateTimeOffset.UtcNow;
+        var now = _now();
         if (state.LastItemId == session.NowPlaying.ServerId
             && state.LastActionAt is { } last
             && now - last < TimeSpan.FromMinutes(2))
@@ -114,22 +117,26 @@ public sealed class SmartQueueService
             .GroupBy(item => item.TrackId!.Value)
             .ToDictionary(group => group.Key, group => group.First().ServerTrackId);
         var queueIds = new List<string>();
-        var queued = new HashSet<long>(state.QueuedTrackIds);
+        var queuedTrackIds = new List<long>();
+        var seen = new HashSet<long>();
         var prefetched = 0;
         var dailyLimit = Math.Max(0, settings.AutoPrefetchDailyLimit);
         var usedToday = _config.CountPrefetchJobsSince(StartOfTodayUtc());
         foreach (var item in response.Items)
         {
-            if (!queued.Add(item.TrackId))
+            if (!seen.Add(item.TrackId) || state.QueuedTrackIds.Contains(item.TrackId))
             {
                 continue;
             }
             if (byTrack.TryGetValue(item.TrackId, out var serverId))
             {
                 queueIds.Add(serverId);
+                queuedTrackIds.Add(item.TrackId);
                 continue;
             }
-            if (!settings.AutoPrefetchMissing || usedToday + prefetched >= dailyLimit)
+            if (state.PrefetchedTrackIds.Contains(item.TrackId)
+                || !settings.AutoPrefetchMissing
+                || usedToday + prefetched >= dailyLimit)
             {
                 continue;
             }
@@ -143,15 +150,12 @@ public sealed class SmartQueueService
                 Target = "library",
                 TargetPlaylist = "downloads",
             }, item.TrackId, "autoplay");
+            state.PrefetchedTrackIds.Add(item.TrackId);
             prefetched++;
         }
 
         state.LastItemId = session.NowPlaying.ServerId;
         state.LastActionAt = now;
-        foreach (var id in queued)
-        {
-            state.QueuedTrackIds.Add(id);
-        }
 
         if (queueIds.Count == 0)
         {
@@ -177,6 +181,10 @@ public sealed class SmartQueueService
         }
 
         var success = await controller.QueueLastAsync(session.SessionId, queueIds, cancellationToken);
+        if (success)
+        {
+            state.QueuedTrackIds.UnionWith(queuedTrackIds);
+        }
         var status = success ? "ok" : "failed";
         var resultMessage = success
             ? $"Queued {queueIds.Count} tracks after the current song."
@@ -229,9 +237,9 @@ public sealed class SmartQueueService
         return resolved?.Track?.TrackId;
     }
 
-    private static DateTimeOffset StartOfTodayUtc()
+    private DateTimeOffset StartOfTodayUtc()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _now();
         return new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
     }
 
@@ -240,5 +248,6 @@ public sealed class SmartQueueService
         public string? LastItemId { get; set; }
         public DateTimeOffset? LastActionAt { get; set; }
         public HashSet<long> QueuedTrackIds { get; } = new();
+        public HashSet<long> PrefetchedTrackIds { get; } = new();
     }
 }

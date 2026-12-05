@@ -72,6 +72,15 @@ public sealed class SessionWatcherService
             {
                 continue;
             }
+            if (!string.IsNullOrWhiteSpace(settings.MusicServerUserId)
+                && !string.IsNullOrWhiteSpace(snapshot.UserId)
+                && !string.Equals(
+                    settings.MusicServerUserId,
+                    snapshot.UserId,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             seen.Add(snapshot.SessionId);
             var state = _active.GetOrAdd(snapshot.SessionId, _ => new ActivePlayback());
             if (state.EventId == 0)
@@ -132,6 +141,16 @@ public sealed class SessionWatcherService
             _history.Prune();
             _lastPrune = now;
         }
+    }
+
+    public void FinishOpenEvents()
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var state in _active.Values.ToList())
+        {
+            Finish(state, now, trackChanged: false);
+        }
+        _active.Clear();
     }
 
     private void Start(

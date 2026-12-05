@@ -1,7 +1,9 @@
 # Installation
 
-MelodyBrain runs as one container. You need Docker, a music server and an
-unpacked model bundle.
+MelodyBrain runs as a small two-container stack. MelodyBridge handles downloads
+and starts by default. You need Docker, a music server and an unpacked model
+bundle. MelodyBridge can be removed if you already run it or use your own
+downloader.
 
 ## 1. Get a model
 
@@ -33,35 +35,47 @@ TZ=Europe/Brussels
 `UTC` is used when the variable is unset. The image includes `tzdata`, so the
 usual IANA names work.
 
-## 4. Start MelodyBrain
+## 4. Set the shared API key
+
+MelodyBrain and MelodyBridge use the same key. Generate one and put it in
+`.env`:
 
 ```bash
 cp .env.example .env
+openssl rand -hex 32
+```
+
+Set the output as `MELODYBRIDGE_API_KEY` in `.env`. MelodyBridge refuses API
+calls when the key is empty.
+
+## 5. Start the stack
+
+```bash
 docker compose up -d
 ```
 
-Open <http://localhost:8080>. The default bind is `127.0.0.1:8080`. If you
-expose the API to a network, put it behind a reverse proxy with authentication
-and TLS. MelodyBrain has no user accounts of its own.
+Open <http://localhost:8080>. MelodyBridge runs on
+<http://localhost:3333>. Both default to a localhost bind. If you expose the
+API to a network, put it behind a reverse proxy with authentication and TLS.
+MelodyBrain has no user accounts of its own.
 
-## 5. Connect a music server
+## 6. Connect a music server
 
 Open Settings, Connections. Add the Jellyfin or Navidrome URL and credentials,
 save, then run a library sync. The sync matches your server items to the local
 model and fills the `In library` badges.
 
-## Optional: MelodyBridge
+## MelodyBridge
 
 MelodyBridge handles downloads, playlist sync and the managed Jellyfin library.
-It is not required. If you use it, start the bridge profile:
-
-```bash
-docker compose --profile bridge up -d
-```
-
-Set `MELODYBRIDGE_API_KEY` first. The profile uses the published
+It starts with the stack by default and uses the published
 `ghcr.io/warreth/melodybridge:latest` image. Point `MELODYBRIDGE_MUSIC_PATH` at
 the folder Jellyfin or Navidrome reads.
+
+If you already run MelodyBridge elsewhere, or use your own downloader, remove
+the `melodybridge` service and the `DOWNLOADER_URL` and `MELODYBRIDGE_API_KEY`
+lines from the `melodybrain` service in `docker-compose.yml`. For your own
+downloader, choose `Custom webhook` in Settings and point it at that service.
 
 In MelodyBrain Settings, choose MelodyBridge as the downloader and use
 `http://melodybridge:3333` as the endpoint. The `Import from MelodyBridge`

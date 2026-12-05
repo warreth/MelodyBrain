@@ -32,8 +32,14 @@ The result is a short reason on each row, such as `Familiar favorite`,
 
 Song Radio, Discover Weekly and Daily Mixes can return tracks that are not in
 your library. The `In library` and `Missing` badges show which is which.
-Missing tracks can be sent to MelodyBridge Downloads, or to your own downloader
-through the open webhook contract.
+
+Add a missing track to a playlist and the downloader is asked for it in the
+quality you chose. MelodyBridge writes the file to a temporary Downloads
+playlist and adds it to the managed library. Tracks you favorite or add to a
+playlist are kept and upgraded once; the rest are removed by the retention and
+size rules. Live Autoplay can also prefetch a few missing tracks so a later
+queue pass has something new to play. A custom downloader can use the same open
+webhook contract instead.
 
 ## Smart Shuffle and autoplay
 

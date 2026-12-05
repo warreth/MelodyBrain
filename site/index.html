@@ -94,7 +94,7 @@
       <div class="hero-copy">
         <p class="hero-note">Self-hosted discovery for Jellyfin and Navidrome</p>
         <h1 id="hero-title">Find the next track outside your library.</h1>
-        <p class="hero-lede">AudioMuse-AI is good at finding music you already own. MelodyBrain goes one step further with an offline model of 1M or 5M tracks, ranked by your own plays, skips and feedback. No cloud account, no GPU at runtime.</p>
+        <p class="hero-lede">AudioMuse-AI is good at finding music you already own. MelodyBrain goes one step further with an offline model of 1M or 5M tracks, ranked by your own plays, skips and feedback. Missing tracks are marked, can be cached and queued, and become library tracks when you add them to a playlist. No cloud account, no GPU at runtime.</p>
         <div class="hero-actions">
           <a class="button button--primary" href="https://github.com/warreth/MelodyBrain">View the source</a>
           <a class="button button--secondary" href="#quick-start">Start with Docker</a>
@@ -148,7 +148,7 @@
           <p class="section-note">What you get</p>
           <h2 id="features-title">A complete local listening loop.</h2>
         </div>
-        <p class="section-aside">Discovery, ranking, queueing and downloads stay on your hardware. MelodyBridge is optional.</p>
+        <p class="section-aside">Discovery, ranking, queueing and downloads stay on your hardware. MelodyBridge handles downloads and can be removed.</p>
       </div>
 
       <div class="feature-grid">
@@ -169,8 +169,8 @@
           <p>Smart Shuffle works with Jellyfin, Finamp, Symfonium and Navidrome. Live autoplay is optional and only touches Jellyfin sessions that support media control.</p>
         </article>
         <article class="feature">
-          <h3>Optional downloads</h3>
-          <p>Send missing tracks to MelodyBridge or any downloader that implements the open webhook contract. MelodyBridge owns the Download playlist and library lifecycle.</p>
+          <h3>Downloads that clean up</h3>
+          <p>Missing tracks can be cached, queued and downloaded through MelodyBridge in your chosen quality. Playlist additions and favorites stay; previews are removed by the retention rule.</p>
         </article>
         <article class="feature">
           <h3>Timezone aware</h3>
@@ -258,14 +258,15 @@
       <div class="quick-grid">
         <div>
           <p class="section-note">Quick start</p>
-          <h2 id="quick-title">One service, one model, one port.</h2>
-          <p>You need Docker, a music server and an unpacked Lite or Deep bundle. Put the bundle in <code>./model</code>, then start the stack. Use <code>:latest</code> for stable or <code>:beta</code> for the beta channel.</p>
+          <h2 id="quick-title">One stack, one model, one port.</h2>
+          <p>You need Docker, a music server and an unpacked Lite or Deep bundle. Put the bundle in <code>./model</code>, set a shared API key, then start the stack. MelodyBridge is included for downloads. Use <code>:latest</code> for stable or <code>:beta</code> for the beta channel.</p>
           <ol class="quick-list">
             <li>Set <code>TZ</code> to your zone, for example <code>Europe/Brussels</code>.</li>
+            <li>Set <code>MELODYBRIDGE_API_KEY</code> to one long random value for both services.</li>
             <li>Open <code>http://localhost:8080</code> and add your Jellyfin or Navidrome server.</li>
             <li>Pick a track, start a radio, or extend a playlist.</li>
           </ol>
-          <p class="quick-links"><a href="https://github.com/warreth/MelodyBrain/blob/main/docker-compose.yml">Full compose file and MelodyBridge profile</a></p>
+          <p class="quick-links"><a href="https://github.com/warreth/MelodyBrain/blob/main/docker-compose.yml">Full compose file and security options</a></p>
         </div>
 
         <div class="code-panel">
@@ -287,6 +288,8 @@
       Updater__ModelsRoot: /app/models
       Updater__Tier: lite
       Config__Path: /app/data/app_config.sqlite
+      DOWNLOADER_URL: http://melodybridge:3333
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env}"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -295,10 +298,26 @@
       - melodybrain_data:/app/data
       - melodybrain_models:/app/models
 
+  # Already run MelodyBridge or use your own downloader? Remove this service
+  # and the two downloader variables above.
+  melodybridge:
+    image: ghcr.io/warreth/melodybridge:latest
+    container_name: melodybridge
+    restart: unless-stopped
+    environment:
+      MELODYBRIDGE_API_KEY: "${MELODYBRIDGE_API_KEY:?Set MELODYBRIDGE_API_KEY in .env}"
+      MELODYBRIDGE_DB: /app/state/melodybridge.db
+    volumes:
+      - ./melodybridge-data/music:/music
+      - ./melodybridge-data/playlists:/app/playlists
+      - ./melodybridge-data/app:/app/state
+    ports:
+      - "127.0.0.1:3333:3333"
+
 volumes:
   melodybrain_data:
   melodybrain_models:</code></pre>
-          <p class="code-note">The full compose file adds an optional MelodyBridge profile on port 3333. It uses the published image, not a local build path.</p>
+          <p class="code-note">MelodyBridge is included by default and uses the same key. Remove its service and the two downloader variables if you already run it or use your own downloader.</p>
           <noscript><p class="code-note">JavaScript is off. Select the snippet to copy it.</p></noscript>
           <span class="sr-only" id="copy-status" aria-live="polite"></span>
         </div>

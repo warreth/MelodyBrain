@@ -116,9 +116,9 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          node --check server/src/MelodyBrain.Api/wwwroot/js/app.js
-          node --check server/src/MelodyBrain.Api/wwwroot/js/api.js
-          node --check server/src/MelodyBrain.Api/wwwroot/js/theme.js
+          node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/app.js
+          node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/api.js
+          node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/theme.js
           node --check site/app.js
 
       - name: Check public site links

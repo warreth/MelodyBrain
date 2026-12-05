@@ -1,88 +1,103 @@
 # Installation
 
-MelodyBrain runs as two containers: the discovery API and MelodyBridge for
-downloads. You need Docker and a music server. The first model is installed from
-the web UI, so there is no model file to download by hand.
+MelodyBrain runs in one container. It needs a Jellyfin or Navidrome server for the library and can use MelodyBridge for downloads. Everything else stays local.
 
-## 1. Start the stack
+## Before you start
+
+- Docker with the Compose plugin.
+- A Jellyfin or Navidrome server reachable from the container.
+- About 1 GB of free disk for the Lite model, or more for Deep.
+- A free port. The compose files use `8080` for MelodyBrain and `3333` for MelodyBridge.
+
+## Standalone
+
+Download the compose file and create the host folders. The container user is uid `1654`:
 
 ```bash
+mkdir melodybrain && cd melodybrain
+wget https://brain.melodybridge.app/compose.yml
+mkdir -p data models
+sudo chown -R 1654:1654 data models
 docker compose up -d
 ```
 
-The compose file starts both services. MelodyBrain listens on
-<http://localhost:8080> and MelodyBridge on <http://localhost:3333>. Both bind to
-127.0.0.1 by default. If you expose them, put them behind a reverse proxy with
-authentication and TLS. MelodyBrain has no user accounts of its own.
+Open <http://localhost:8080>. A fresh install starts without a model. Open Settings, Model and press Find model. The manager downloads the Lite beta bundle and installs it without a restart. After that, add your Jellyfin or Navidrome server in Settings, Connections and run Sync library.
 
-## 2. Install a model
+The compose file tags the image as `:latest`. Change it to `:beta` if you want the beta channel. The exact version tags, such as `0.1.0-beta.1`, are also published.
 
-Open <http://localhost:8080>, go to Settings, Model and pick Lite or Deep.
-Press `Find model`, then `Install model`. The manager downloads the bundle from
-Hugging Face, verifies its checksum, unpacks it and hot-swaps it without a
-restart.
+## Full stack
 
-The public dataset currently carries the Lite beta bundle, so the model manager
-starts on the beta channel. Deep uses the same manager when its manifest is
-published. Switch to stable after a stable manifest exists.
-
-Lite is about 255 MB compressed and needs about 421 MB of API memory. Deep is
-about 2.6 GB and needs about 4 GB. Models and settings live in Docker volumes by
-default. To use host folders instead, create `./data` and `./models`, make them
-writable by uid 1654, and replace the volume lines in the compose file with bind
-mounts:
+The full stack adds MelodyBridge for downloads and FlareSolverr for the Lucida plugin:
 
 ```bash
-mkdir -p data models
-sudo chown -R 1654:1654 data models
+mkdir melodybrain && cd melodybrain
+wget https://brain.melodybridge.app/compose-stack.yml
+mkdir -p melodybrain/data melodybrain/models \
+  melodybridge/data/music melodybridge/data/playlists melodybridge/data/app
+sudo chown -R 1654:1654 melodybrain/data melodybrain/models
+docker compose -f compose-stack.yml up -d
 ```
 
-## 3. Connect a music server
+Open MelodyBridge on <http://localhost:3333>, create an API key in Advanced, API access, then open MelodyBrain on <http://localhost:8080> and enter the key under Settings, Connections, Downloader. The endpoint is `http://melodybridge:3333`. The stack sets `MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true`, so Import from MelodyBridge can copy the shared media connection.
 
-Open Settings, Connections. Add the Jellyfin or Navidrome URL and credentials,
-save, then run a library sync. The sync matches your server items to the local
-model and fills the `In library` badges.
-
-## 4. Connect MelodyBridge
-
-MelodyBridge handles downloads, playlist sync and the managed Jellyfin library.
-It starts with the stack. In MelodyBridge, open Advanced, API access and create
-an API key. In MelodyBrain Settings, choose MelodyBridge as the downloader and
-paste the key. The endpoint is prefilled with `http://melodybridge:3333`.
-
-The `Import from MelodyBridge` button asks for the shared media connection with
-`include_secrets=true`. MelodyBridge only returns those credentials when its
-Advanced setting allows credential export, or when
-`MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true` is set. The UI explains this when
-the request is refused.
-
-`Sync to MelodyBridge` does not replace an existing MelodyBridge connection
-unless you enable `Replace the existing MelodyBridge default connection`.
+Point `./melodybridge/data/music` at the folder Jellyfin or Navidrome reads. The container sees that folder as `/music`. MelodyBridge fixes ownership of its own data folders on start.
 
 ## Timezone
 
-The scheduler and the day-part reranker use the container timezone. Set `TZ` in
-`.env`:
+Set `TZ` in the compose file or in a local `.env` file:
 
-```dotenv
+```bash
 TZ=Europe/Brussels
 ```
 
-The compose file uses UTC when the variable is unset. The image includes
-`tzdata`, so the usual IANA names work.
+Any IANA zone works. The scheduler, Daily Mix times and the time-of-day reranker use it. UTC is the fallback. The runtime image includes `tzdata`, so .NET reads the zone correctly on Debian slim.
 
-## Stable or beta image
+## Music server
 
-The compose file defaults to `ghcr.io/warreth/melodybrain:latest`.
+Jellyfin: enter the server URL, an API key and optionally a user id. The user id is used for playlists and favorites. A normal API key is enough for library reads.
 
-- `latest` follows stable releases.
-- `beta` follows prerelease builds.
+Navidrome: enter the server URL, a username and password. MelodyBrain uses the OpenSubsonic API read only.
 
-Change the image tag in `docker-compose.yml`. The beta image and the beta model
-are separate choices.
+From inside Docker, use a hostname the container can resolve. A Jellyfin on the same host is reachable through `host.docker.internal` in the full stack, or through the host IP in the standalone file. A Jellyfin in another container should share a Docker network with MelodyBrain.
 
-## Remove MelodyBridge
+## MelodyBridge
 
-If you already run MelodyBridge elsewhere, or use your own downloader, remove the
-`melodybridge` service from `docker-compose.yml`. For another downloader, choose
-`Custom webhook` in Settings and point it at that service.
+MelodyBridge owns downloads, the `Downloads` playlist, the managed Jellyfin library and cleanup. MelodyBrain only asks it for tracks.
+
+1. Create an API key in MelodyBridge Advanced, API access.
+2. In MelodyBrain Settings, Connections, choose MelodyBridge.
+3. Use `http://melodybridge:3333` in the full stack, or the host address when MelodyBridge runs elsewhere.
+4. Paste the key and press Test connection.
+
+Optional: turn on Send connection to MelodyBridge to copy the MelodyBrain media connection the other way. Leave Replace existing off unless you want to overwrite the bridge default.
+
+## Reverse proxy
+
+Both compose files bind to `127.0.0.1` only. To reach MelodyBrain from another machine, put Caddy, nginx or Traefik in front of it and add TLS. Keep the upstream on the Docker network and do not expose port `8080` directly.
+
+## Updates
+
+Pull the image and restart:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The database schema is created on start and is safe to keep. Models live in `./models` and survive image updates. Install a newer bundle from the web UI when one is available.
+
+## Backups
+
+Stop the containers and copy `./data` and `./models`. In the full stack, copy `./melodybridge/data` too. There is no external database and no cloud state.
+
+## Uninstall
+
+Stop the containers and remove the folder:
+
+```bash
+docker compose down
+cd ..
+rm -rf melodybrain
+```
+
+This deletes the database, the model and any MelodyBridge data in that folder. Move the folder somewhere else first if you want to keep it.

@@ -1,88 +1,72 @@
 # Architecture
 
-MelodyBrain is an ASP.NET Core 8 API with a static web UI. The discovery model is
-a local bundle. There is no separate database server and no Python process at
-runtime.
+MelodyBrain is one ASP.NET Core service with a static web UI. A local SQLite database holds settings and state. A model bundle supplies the vector index and track metadata.
 
-## Runtime layout
+## Components
 
-```text
-Jellyfin or Navidrome
-        |
-        | library, recent plays, favorites
-        v
-MelodyBrain.Api
-  Connectors        server adapters
-  Engine            bundle, resolver, retrieval, diversity
-  Listening         history, feedback, reranker, queue
-  Automation        scheduled playlists
-  Downloads         downloader contract
-        |
-        +--> app_config.sqlite   settings, cache, history, feedback
-        +--> brain.sqlite        model metadata and full-text index
-        +--> vectors.usearch     track vectors
-        +--> artists.usearch     artist vectors
-```
-
-## Request path
-
-1. The controller fills library track ids from the local library cache when the
-   request does not carry them.
-2. `TrackResolver` resolves a track id, MBID, ISRC or artist and title. It tries
-   exact values, a normalised key, a prefix on the last title token, then a
-   bounded edit distance over a small candidate set.
-3. `RecommendationService` performs USearch retrieval. It gathers more
-   candidates when the first diversity pass is short, then relaxes the maximum
-   per artist in steps.
-4. `PersonalReranker` applies the taste profile, skip penalties, explicit
-   feedback, cooldowns, time-of-day affinity and the known versus new mix.
-5. Diversity selection applies the cleaned primary artist key and the raw
-   artist id. Tracks are written to playlists or returned as JSON.
+- `MelodyBrain.Api` hosts the HTTP API and the web UI. The UI is plain HTML, CSS and JavaScript with no build step.
+- `BrainStore` loads a bundle, keeps immutable snapshots and swaps a new bundle in without dropping in-flight requests.
+- `RecommendationService` resolves seeds, runs USearch queries, applies diversity and returns the response.
+- `PersonalReranker` reorders candidates with local taste signals.
+- `AppConfigStore` is the only writer for `app_config.sqlite`. It uses WAL and a write gate.
+- `SessionWatcherWorker` polls Jellyfin or OpenSubsonic for live playback when tracking is enabled.
+- `SmartQueueService` appends tracks to Jellyfin sessions that support media control.
+- `SmartShuffleService` reads, previews and writes server playlists.
+- `AutomationWorker` runs the scheduled playlists.
+- `ModelUpdater` downloads and verifies a model bundle from the manifest.
 
 ## Storage
 
-`app_config.sqlite` uses WAL and a single write gate. The main tables are:
+`app_config.sqlite` lives in `./data`. It holds:
 
-- `library_tracks` for the server to model match cache.
-- `listening_events` for raw plays, skips, completions and replays.
-- `listening_aggregates` for long-term counts after the 180-day prune.
-- `track_feedback` for explicit and imported feedback.
-- `queue_actions` for live queue attempts.
-- `listening_sync_state` for play count deduplication.
+- Settings and automation schedules.
+- The library match cache.
+- Download jobs and queue actions.
+- Listening events, aggregates and sync state.
+- User feedback and feedback undo state.
 
-The model bundle is separate and read-only at runtime. `BrainStore` holds a
-reference counted snapshot so an update can swap in a new bundle while old
-requests finish. On a fresh install there is no snapshot: the API still starts,
-`/api/model` reports `not installed`, model-dependent endpoints answer `503`, and
-the model manager downloads and hot-swaps the first bundle from Settings, Model.
+A model bundle lives in `./models` and contains `brain.sqlite`, `vectors.usearch`, `artists.usearch` and metadata. `models/active.json` points at the active bundle after an install.
 
-## Integration contract
+No audio is stored by MelodyBrain. MelodyBridge owns the audio library and its cleanup.
 
-MelodyBridge v1 is optional. MelodyBrain uses `X-Api-Key` on every call. The
-default connection is read with `include_secrets=true`. MelodyBridge returns
-`403` when credential export is disabled, and MelodyBrain shows the exact
-setting or environment variable to enable. Saving a connection sends
-`update_existing` explicitly. The health response provides
-`downloads_playlist_id` and `liked_playlist_id` when the bridge supports them.
+## Request flow
 
-The downloader contract is a POST to `/api/v1/tracks/request` and a status GET
-to `/api/v1/tracks/status/{job_id}`. A generic webhook receives the same fields.
+A radio request does the following in one process:
 
-## Scheduling
+1. Resolve the seed to a track or artist vector.
+2. Query USearch for nearby tracks.
+3. Filter seeds, recent plays and the library when configured.
+4. Apply the personal reranker.
+5. Apply artist diversity and, when needed, the wider fallback pass.
+6. Return metadata, a reason and a library flag for each track.
 
-The scheduler runs in the API process. It uses `TimeZoneInfo.Local`, which reads
-the container `TZ` value. `TZ=UTC` is the default. The Docker image installs
-`tzdata` so named zones such as `Europe/Brussels` resolve in `bookworm-slim`.
+The browser never sees the model files. It receives JSON and static assets only.
+
+## Network calls
+
+MelodyBrain only calls out when a feature needs it:
+
+- The configured Jellyfin or Navidrome server.
+- MelodyBridge on the downloader endpoint.
+- ListenBrainz for a public history import.
+- Hugging Face for a model download or update check.
+
+There is no telemetry. The web UI loads no third party scripts or fonts.
+
+## Safety boundaries
+
+- CORS is not opened for arbitrary origins. The UI is served from the same origin.
+- Media server URLs are validated and local network targets are allowed only through explicit configuration.
+- Uploaded history is capped at 50 MB. Zip entries are read entry by entry with limits on entry count, expanded size and path names.
+- Model bundles are checked against the manifest hash before they are made active.
+- MelodyBrain never deletes audio, never writes to the music library and never changes files owned by MelodyBridge.
 
 ## Deployment
 
-The image is published to `ghcr.io/warreth/melodybrain`. Main branch builds use
-the `edge` tag. Stable tags publish `latest`, the exact version and the major
-and minor aliases. Prerelease tags publish `beta` and the exact prerelease
-version, never `latest`. The site is deployed to GitHub Pages with
-`site/CNAME` set to `brain.melodybridge.app`.
+The image is published to `ghcr.io/warreth/melodybrain`. Compose files use local bind mounts: `./data` and `./models`. The full stack adds MelodyBridge and FlareSolverr on one Docker network.
 
-`appsettings.Production.json` points the updater at the public model dataset and
-uses `/app/models` for installed bundles. The public dataset currently publishes
-the beta manifest, so the first-run channel is beta. The model manager can switch
-to stable once a stable manifest exists.
+The container runs as an unprivileged user. The host folders must be writable by that user. `TZ` sets the local timezone; the runtime image includes `tzdata` for IANA zone support.
+
+## Tests
+
+The xUnit project covers the API, importer, reranker, smart queue, smart shuffle, automation and web UI static checks. The Python trainer has its own pytest suite and ruff lint. CI builds and runs both. The web UI is checked with headless Chromium in local runs, not in CI.

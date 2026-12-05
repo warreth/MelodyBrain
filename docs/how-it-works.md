@@ -1,59 +1,65 @@
 # How it works
 
-MelodyBrain is a discovery layer beside Jellyfin or Navidrome. It does not host
-your files and it does not replace your music server.
+MelodyBrain is a small local service with three jobs: match your library to a track model, build recommendations, and personalize the order.
 
 ## The model
 
-MelodyBrain uses an offline vector index of tracks and artists. Lite covers
-1,000,000 tracks with 64 dimensions. Deep covers 5,000,000 tracks with 128
-dimensions. Install either one from Settings, Model; the manager downloads it,
-verifies the checksum and swaps it in without a restart. The index is read-only
-at runtime and inference runs on the CPU.
+The model is a bundle with a SQLite file of track metadata and two USearch indexes, one for tracks and one for artists. Tracks carry a vector of 64 dimensions in Lite or 128 in Deep, plus MBIDs, ISRCs, release years, popularity and tags.
 
-A seed track is resolved to a track id, then the local index returns nearby
-tracks. A second stage ranks those candidates with your own history and
-feedback.
+A bundle is built offline from public ListenBrainz listening data and MusicBrainz metadata. No audio is stored in the bundle. The browser only receives track metadata from the API.
 
-## What the ranker uses
+Lite covers 1,000,000 tracks. Deep covers 5,000,000. The same manager installs both, and switching a bundle does not change the database schema.
 
-- Recent completed plays and replays.
-- Early skips and mid skips. A single early skip is a mild signal. Repeated
-  skips on the same track or artist carry more weight.
-- Favorites and explicit `Less like this` feedback.
-- A recent-play cooldown, so the same track does not return immediately.
-- An optional time-of-day profile built from the current morning, afternoon,
-  evening or night listening.
-- Old plays and skips after the raw 180-day history is pruned. They are kept in
-  a compact aggregate table with a lower weight than recent events.
+## Seed resolution
 
-The result is a short reason on each row, such as `Familiar favorite`,
-`Matches your recent plays`, `Skipped before` or `New discovery`.
+A search or a radio request resolves to a track in this order:
 
-## Discovery outside the library
+1. Recording MBID.
+2. ISRC.
+3. A normalized title and artist lookup.
+4. An artist fallback.
 
-Song Radio, Discover Weekly and Daily Mixes can return tracks that are not in
-your library. The `In library` and `Missing` badges show which is which.
+Radio uses the seed vector to ask USearch for nearby tracks. A small K-Means step groups multiple seeds for playlist extension and Daily Mixes. The candidate set is filtered for known seeds, recently played tracks and your library when you ask for outside-library discovery.
 
-Add a missing track to a playlist and the downloader is asked for it in the
-quality you chose. MelodyBridge writes the file to a temporary Downloads
-playlist and adds it to the managed library. Tracks you favorite or add to a
-playlist are kept and upgraded once; the rest are removed by the retention and
-size rules. Live Autoplay can also prefetch a few missing tracks so a later
-queue pass has something new to play. A custom downloader can use the same open
-webhook contract instead.
+## Diversity and short results
+
+A raw USearch result can be dominated by one artist. Recommendations apply two rules: a maximum number of tracks per primary artist and per raw artist id, and no two tracks by the same artist next to each other.
+
+If the strict pass returns too few tracks, a second pass asks for 350 candidates per seed vector and relaxes the artist limit in steps: 2, then 3, then 4, then no limit while the no-adjacent rule is dropped last. Duplicates are removed at every step. A warning is returned when even the fallback cannot fill the request.
+
+## Personal ranking
+
+`PersonalReranker` runs in the same request as retrieval. It reads a cached taste profile built from:
+
+- Completed plays, replays and synced plays.
+- Early and mid skips.
+- Explicit `less_like` feedback.
+- Favorites imported from Jellyfin or OpenSubsonic.
+- The current time slot, when time awareness is enabled.
+- Long-term aggregates older than 180 days.
+
+The profile produces a weighted taste vector, per-track and per-artist affinity, skip penalties, a familiarity mix and a short reason for each result, such as "Matches your recent plays" or "New discovery". The familiarity mix decides how many known and new tracks end up in the list.
+
+## Listening history
+
+Events live in `listening_events` with the track, artist, start time, listened seconds, completion ratio and classifier result. The web UI can import a Spotify Extended Streaming History zip, a JSON file, a CSV file, or public ListenBrainz listens.
+
+The zip importer reads every `.json` and `.csv` entry, skips other files and paths that try to escape the archive, and refuses archives that are too large, contain too many entries or decompress past the safety limits.
+
+Raw events are pruned after 180 days. Before deletion they are folded into `listening_aggregates` by user, track MBID or track id and artist. The reranker reads the aggregate counts at a lower weight, so long-term taste survives the cleanup without keeping every raw event forever.
 
 ## Smart Shuffle and autoplay
 
-Smart Shuffle works with any player because it writes a separate server
-playlist. It spaces artists, inserts a discovery every few tracks, and never
-changes the source playlist. Live autoplay is a Jellyfin-only option: it waits
-until a supported session passes halfway through a track, then adds a small
-batch with `PlayLast`. Paused sessions and sessions without media control are
-left alone.
+Smart Shuffle reads a server playlist, maps its tracks to the model, shuffles with artist spacing and inserts one discovery every N tracks. It writes a separate `<name> (Smart Shuffle)` playlist and never edits the source.
 
-## Your data
+Live Autoplay only works on Jellyfin sessions with media control. Once a track passes halfway, MelodyBrain asks for a short radio, maps available tracks through the library cache and appends them to the session. Missing tracks can be prefetched through MelodyBridge within a daily limit. Paused sessions and unsupported clients are left alone.
 
-Settings, library matches, listening events, feedback and queue actions live in
-one SQLite file under `/app/data`. Raw listening events are pruned after 180
-days. The aggregate table keeps the long-term counts. Model files are read-only.
+## Downloads
+
+MelodyBrain talks to MelodyBridge through `/api/v1/*` with an `X-Api-Key` header. Missing tracks go to the `Downloads` playlist by default, or another playlist you choose. When the bridge already has a track in the requested quality it answers with `already_exists`, and MelodyBrain stops polling.
+
+Favorites and playlist additions are promoted by MelodyBridge and stay. Unused previews are removed by its retention rule. MelodyBrain never deletes audio files.
+
+## Automation
+
+The worker runs Discover Weekly and Daily Mixes on the schedule set in the web UI. It uses the same recommendation service as the manual buttons and updates the existing MelodyBrain playlist in place. Missing-track downloads are optional and capped per run.

@@ -47,6 +47,38 @@ const state = {
   hiddenTracks: new Map(),
 };
 
+const THEME_KEY = "melody-theme";
+
+function applyTheme(theme, persist = true) {
+  const dark = theme !== "light";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const toggle = $("#theme-toggle");
+  const label = $("#theme-toggle-label");
+  if (toggle) toggle.setAttribute("aria-pressed", String(dark));
+  if (label) label.textContent = dark ? "Dark mode" : "Light mode";
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+    } catch (error) {
+      // Storage can be blocked. The theme still follows this session.
+    }
+  }
+}
+
+function initTheme() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(THEME_KEY);
+  } catch (error) {
+    stored = null;
+  }
+  const dark = stored !== "light";
+  applyTheme(dark ? "dark" : "light", false);
+  $("#theme-toggle")?.addEventListener("click", () => {
+    applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  });
+}
+
 function setStatus(element, message, tone = "neutral") {
   if (!element) return;
   element.textContent = message;
@@ -200,8 +232,8 @@ function trackRow(item, index, options = {}) {
       </div>
       <div class="track-actions">
         <button class="row-action" type="button" data-action="radio" data-track-id="${Number(item.trackId)}">Radio</button>
-        <button class="row-action row-action--danger" type="button" data-action="less-like" data-track-id="${Number(item.trackId)}" aria-label="Less like this" title="Less like this">Less</button>
         ${downloadAction}
+        <button class="row-action row-action--danger" type="button" data-action="less-like" data-track-id="${Number(item.trackId)}">Less like this</button>
       </div>
     </div>`;
 }
@@ -496,7 +528,12 @@ function updateSecretPlaceholders() {
 
 function updateMelodyBridgeLink() {
   const link = $("#melodybridge-open");
+  const topLink = $("#bridge-link");
   const url = ($("#downloader-public-url").value || "").trim();
+  if (topLink) {
+    topLink.href = url || "https://melodybridge.app";
+  }
+  if (!link) return;
   if (!url) {
     link.hidden = true;
     link.removeAttribute("href");
@@ -813,7 +850,14 @@ function setView(view) {
     taste: "Taste and activity.",
     settings: "Settings.",
   };
+  const eyebrows = {
+    discover: "Discover",
+    extender: "Playlists",
+    taste: "Your profile",
+    settings: "Setup",
+  };
   $("#view-title").textContent = titles[view];
+  $("#view-eyebrow").textContent = eyebrows[view];
   document.title = `MelodyBrain | ${view[0].toUpperCase()}${view.slice(1)}`;
   if (view === "extender" && state.playlists.length === 0
       && state.settings?.musicServerProvider !== "none") {
@@ -1453,7 +1497,7 @@ function renderTaste(taste) {
           </div>
           <button class="text-button" type="button" data-feedback-undo="${Number(item.id)}">Undo</button>
         </div>`).join("")
-    : '<p class="empty-line">Nothing hidden. Use Less on a recommendation to add it here.</p>';
+    : '<p class="empty-line">Nothing hidden. Use Less like this on a recommendation to add it here.</p>';
   $("#taste-events").innerHTML = events.length
     ? events.map((event) => `
         <div class="activity-row">
@@ -1657,7 +1701,7 @@ async function uploadHistory(event) {
   const button = $("#history-upload-button");
   const file = $("#history-file").files?.[0];
   if (!file) {
-    setStatus($("#import-status"), "Choose a JSON or CSV file first.", "error");
+    setStatus($("#import-status"), "Choose a .zip, .json or .csv file first.", "error");
     return;
   }
   setBusy(button, true, "Uploading");
@@ -1854,6 +1898,7 @@ function bindEvents() {
 }
 
 async function init() {
+  initTheme();
   bindEvents();
   setView(location.hash.slice(1) || "discover");
   await loadModel();

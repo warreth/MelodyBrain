@@ -38,13 +38,31 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("Smart Shuffle", html);
         Assert.Contains("Live Jellyfin autoplay", html);
         Assert.Contains("Personalization &amp; tracking", html);
+        Assert.Contains("css/melody-tokens.css", html);
+        Assert.Contains("accept=\".zip,.json,.csv", html);
 
-        foreach (var asset in new[] { "/styles.css", "/js/app.js", "/js/api.js", "/favicon.svg" })
+        foreach (var asset in new[]
+                 {
+                     "/styles.css",
+                     "/css/melody-tokens.css",
+                     "/js/app.js",
+                     "/js/api.js",
+                     "/js/theme.js",
+                     "/favicon.svg",
+                     "/assets/melodybrain-icon.svg",
+                     "/assets/melodybridge-icon.svg",
+                 })
         {
             var response = await _client.GetAsync(asset);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.True((await response.Content.ReadAsStringAsync()).Length > 100);
         }
+
+        var tokens = await _client.GetStringAsync("/css/melody-tokens.css");
+        Assert.Contains("--bg-canvas: #F8FAFC", tokens, StringComparison.Ordinal);
+        Assert.Contains("--bg-canvas: #0C0E12", tokens, StringComparison.Ordinal);
+        Assert.Contains("--accent: #14B8A6", tokens, StringComparison.Ordinal);
+        Assert.Contains("--font-sans: system-ui", tokens, StringComparison.Ordinal);
     }
 
     [Fact]

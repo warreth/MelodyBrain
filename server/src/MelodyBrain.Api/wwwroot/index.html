@@ -1,12 +1,14 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <title>MelodyBrain | Local discovery</title>
   <meta name="description" content="MelodyBrain finds the next track from your library and the music you have not heard yet.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/theme.js"></script>
+  <link rel="stylesheet" href="/css/melody-tokens.css">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/js/app.js"></script>
 </head>
@@ -15,7 +17,15 @@
   <div class="app-shell">
     <aside class="sidebar" aria-label="Primary navigation">
       <a class="brand" href="#discover" data-view-link="discover" aria-label="MelodyBrain home">
-        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 7v10l8-5-8-5z"/>
+            <circle cx="7" cy="7" r="2" fill="currentColor" stroke="none"/>
+            <circle cx="7" cy="17" r="2" fill="currentColor" stroke="none"/>
+            <circle cx="15" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+            <path d="M18.5 8.5a5 5 0 0 1 0 7"/>
+          </svg>
+        </span>
         <span>
           <strong>MelodyBrain</strong>
           <small>local discovery</small>
@@ -23,39 +33,43 @@
       </a>
 
       <nav class="side-nav" aria-label="Sections">
-        <a class="nav-link is-active" href="#discover" data-view-link="discover">
-          <span class="nav-glyph" aria-hidden="true">01</span>
-          <span>Discover</span>
-        </a>
-        <a class="nav-link" href="#extender" data-view-link="extender">
-          <span class="nav-glyph" aria-hidden="true">02</span>
-          <span>Playlist extender</span>
-        </a>
-        <a class="nav-link" href="#taste" data-view-link="taste">
-          <span class="nav-glyph" aria-hidden="true">03</span>
-          <span>Taste &amp; activity</span>
-        </a>
-        <a class="nav-link" href="#settings" data-view-link="settings">
-          <span class="nav-glyph" aria-hidden="true">04</span>
-          <span>Settings</span>
-        </a>
+        <a class="nav-link is-active" href="#discover" data-view-link="discover">Discover</a>
+        <a class="nav-link" href="#extender" data-view-link="extender">Playlist extender</a>
+        <a class="nav-link" href="#taste" data-view-link="taste">Taste &amp; activity</a>
+        <a class="nav-link" href="#settings" data-view-link="settings">Settings</a>
       </nav>
 
       <div class="sidebar-footer">
         <div class="model-chip" id="sidebar-model" aria-live="polite">Loading model</div>
         <p>Your library and listening history stay on this machine.</p>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="true">
+          <span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-thumb"></span></span>
+          <span id="theme-toggle-label">Dark mode</span>
+        </button>
       </div>
     </aside>
 
     <div class="workspace">
       <header class="topbar">
         <div>
-          <p class="eyebrow">Discover</p>
+          <p class="eyebrow" id="view-eyebrow">Discover</p>
           <h1 id="view-title">Find your next track.</h1>
         </div>
-        <div class="topbar-status" id="connection-status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>Local engine</span>
+        <div class="topbar-actions">
+          <a class="topbar-link" id="bridge-link" href="https://melodybridge.app" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 18h18"/>
+              <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+              <path d="M9 18v-4"/>
+              <path d="M12 18v-7"/>
+              <path d="M15 18v-4"/>
+            </svg>
+            <span>MelodyBridge</span>
+          </a>
+          <div class="topbar-status" id="connection-status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>Local engine</span>
+          </div>
         </div>
       </header>
 
@@ -89,7 +103,7 @@
               <h2 id="discover-weekly-title">Discover Weekly</h2>
               <p>Unknown tracks outside your library, drawn from the last month of listening.</p>
               <div class="action-row">
-                <button class="button button--primary" type="button" id="discover-weekly-button">Build my week</button>
+                <button class="button button--primary" type="button" id="discover-weekly-button">Build this week</button>
               </div>
               <div class="result-state" id="discover-weekly-state" aria-live="polite"></div>
               <div class="track-list" id="discover-weekly-results"></div>
@@ -271,11 +285,12 @@
               <div class="import-divider"><span>or upload a file</span></div>
               <form id="history-upload-form" class="stack-form">
                 <label class="field">
-                  <span class="field-label">Spotify JSON or CSV</span>
-                  <input class="input" id="history-file" type="file" accept=".json,.csv,application/json,text/csv">
+                  <span class="field-label">Listening history file</span>
+                  <input class="input" id="history-file" type="file" accept=".zip,.json,.csv,application/zip,application/json,text/csv">
+                  <span class="field-hint">Upload a <code>.zip</code>, <code>.json</code> or <code>.csv</code> file. Spotify Extended Streaming History works as downloaded, without unzipping.</span>
                 </label>
                 <div class="action-row">
-                  <button class="button button--quiet" type="submit" id="history-upload-button">Upload file</button>
+                  <button class="button button--quiet" type="submit" id="history-upload-button">Upload history</button>
                 </div>
               </form>
               <div class="result-state" id="import-status" aria-live="polite"></div>
@@ -407,7 +422,18 @@
               <div class="panel-heading">
                 <div>
                   <div class="section-kicker">MelodyBridge v1</div>
-                  <h3 id="melodybridge-title">MelodyBridge integration</h3>
+                  <h3 id="melodybridge-title">
+                    <span class="inline-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 18h18"/>
+                        <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+                        <path d="M9 18v-4"/>
+                        <path d="M12 18v-7"/>
+                        <path d="M15 18v-4"/>
+                      </svg>
+                    </span>
+                    MelodyBridge integration
+                  </h3>
                 </div>
                 <a class="button button--quiet" id="melodybridge-open" href="#" target="_blank" rel="noopener noreferrer">Open MelodyBridge</a>
               </div>
@@ -712,10 +738,10 @@
   </section>
 
   <nav class="mobile-nav" aria-label="Mobile navigation">
-    <a class="mobile-link is-active" href="#discover" data-view-link="discover"><span aria-hidden="true">01</span>Discover</a>
-    <a class="mobile-link" href="#extender" data-view-link="extender"><span aria-hidden="true">02</span>Extender</a>
-    <a class="mobile-link" href="#taste" data-view-link="taste"><span aria-hidden="true">03</span>Taste</a>
-    <a class="mobile-link" href="#settings" data-view-link="settings"><span aria-hidden="true">04</span>Settings</a>
+    <a class="mobile-link is-active" href="#discover" data-view-link="discover">Discover</a>
+    <a class="mobile-link" href="#extender" data-view-link="extender">Extender</a>
+    <a class="mobile-link" href="#taste" data-view-link="taste">Taste</a>
+    <a class="mobile-link" href="#settings" data-view-link="settings">Settings</a>
   </nav>
 
   <div class="modal-backdrop" id="smart-shuffle-modal" hidden>

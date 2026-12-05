@@ -1,0 +1,214 @@
+using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelodyBrain.Api.Tests;
+
+public sealed class ListeningClassifierTests
+{
+    [Fact]
+    public void MicroTapsAndPausesAreIgnored()
+    {
+        Assert.Null(ListeningEventClassifier.Classify(2, 300, true, false));
+        Assert.Null(ListeningEventClassifier.Classify(60, 300, false, true));
+    }
+
+    [Fact]
+    public void ClassifiesEarlyMidAndCompleted()
+    {
+        Assert.Equal(
+            ListeningEventTypes.EarlySkip,
+            ListeningEventClassifier.Classify(10, 300, true, false));
+        Assert.Equal(
+            ListeningEventTypes.MidSkip,
+            ListeningEventClassifier.Classify(120, 300, true, false));
+        Assert.Equal(
+            ListeningEventTypes.Completed,
+            ListeningEventClassifier.Classify(240, 300, true, false));
+    }
+
+    [Fact]
+    public void NearTheEndCountsAsCompleted()
+    {
+        Assert.Equal(
+            ListeningEventTypes.Completed,
+            ListeningEventClassifier.Classify(12, 20, true, false));
+    }
+
+    [Fact]
+    public void DayPartBucketsAreStable()
+    {
+        Assert.Equal("morning", ListeningEventClassifier.DayPart(8));
+        Assert.Equal("afternoon", ListeningEventClassifier.DayPart(14));
+        Assert.Equal("evening", ListeningEventClassifier.DayPart(20));
+        Assert.Equal("night", ListeningEventClassifier.DayPart(2));
+    }
+}
+
+public sealed class ListeningHistoryTests : IDisposable
+{
+    private readonly string _root;
+    private readonly AppConfigStore _config;
+    private readonly BrainStore _store;
+    private readonly ListeningHistoryService _history;
+
+    public ListeningHistoryTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"melodybrain-history-{Guid.NewGuid():N}");
+        _config = new AppConfigStore(Path.Combine(_root, "app_config.sqlite"));
+        _store = new BrainStore(TestPaths.DevBundle);
+        _history = new ListeningHistoryService(
+            _config,
+            _store,
+            new TrackResolver(),
+            NullLogger<ListeningHistoryService>.Instance);
+    }
+
+    public void Dispose()
+    {
+        _store.Dispose();
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    [Fact]
+    public void SyncedPlaysAreDeduplicatedWithinTheWindow()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        var playedAt = DateTimeOffset.UtcNow.AddHours(-2);
+        Assert.True(_history.RecordSyncedPlay(
+            "user", "srv-94", track, track.ArtistName, track.Title,
+            playedAt, 320, 300));
+        Assert.False(_history.RecordSyncedPlay(
+            "user", "srv-94", track, track.ArtistName, track.Title,
+            playedAt.AddSeconds(20), 320, 300));
+        Assert.Single(_config.ListListeningEvents(10));
+    }
+
+    [Fact]
+    public void TasteProfileBuildsWeightsSkipsAndNegativeFeedback()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var track = snapshot.GetTrack(94)!;
+        var skipped = snapshot.GetTrack(64)!;
+        var disliked = snapshot.GetTrack(3)!;
+        var now = DateTimeOffset.UtcNow;
+        for (var day = 1; day <= 6; day++)
+        {
+            _config.AddListeningEvent(new ListeningEventRecord
+            {
+                TrackId = track.TrackId,
+                Artist = track.ArtistName,
+                Title = track.Title,
+                StartedAt = now.AddDays(-day),
+                EndedAt = now.AddDays(-day).AddMinutes(3),
+                ListenedSeconds = 180,
+                DurationSeconds = 200,
+                CompletionRatio = 0.9,
+                EventType = ListeningEventTypes.Completed,
+                HourOfDay = now.ToLocalTime().Hour,
+                DayOfWeek = (int)now.ToLocalTime().DayOfWeek,
+                Source = "session_live",
+            });
+        }
+        for (var index = 0; index < 3; index++)
+        {
+            _config.AddListeningEvent(new ListeningEventRecord
+            {
+                TrackId = skipped.TrackId,
+                Artist = skipped.ArtistName,
+                Title = skipped.Title,
+                StartedAt = now.AddHours(-index - 1),
+                EndedAt = now.AddHours(-index - 1).AddSeconds(12),
+                ListenedSeconds = 12,
+                DurationSeconds = 300,
+                CompletionRatio = 0.04,
+                EventType = ListeningEventTypes.EarlySkip,
+                HourOfDay = now.ToLocalTime().Hour,
+                DayOfWeek = (int)now.ToLocalTime().DayOfWeek,
+                Source = "session_live",
+            });
+        }
+        var feedback = _history.RecordFeedback(new FeedbackRequest
+        {
+            TrackId = disliked.TrackId,
+            Action = FeedbackActions.LessLike,
+        });
+        Assert.NotNull(feedback);
+        Assert.Equal(disliked.Title, feedback!.Title);
+
+        var profile = _history.BuildTasteProfile(snapshot, now);
+        Assert.True(profile.TrackWeights[track.TrackId] > 0);
+        Assert.Equal(3, profile.TrackSkips[skipped.TrackId]);
+        Assert.Contains(disliked.TrackId, profile.LessLikeTracks);
+        Assert.True(profile.NegativeVector is { Length: > 0 });
+        Assert.True(profile.HasEnoughHistory);
+    }
+
+    [Fact]
+    public void TasteSummaryContainsCountsAndFeedback()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            TrackId = track.TrackId,
+            Artist = track.ArtistName,
+            Title = track.Title,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-20),
+            ListenedSeconds = 180,
+            DurationSeconds = 200,
+            CompletionRatio = 0.9,
+            EventType = ListeningEventTypes.Completed,
+            HourOfDay = 20,
+            DayOfWeek = 5,
+            Source = "session_live",
+        });
+        _history.RecordFeedback(new FeedbackRequest
+        {
+            TrackId = track.TrackId,
+            Action = FeedbackActions.LessLike,
+        });
+
+        var summary = _history.GetTasteSummary(lease.Snapshot);
+        Assert.Equal(1, summary.TotalEvents);
+        Assert.Equal(1, summary.Completed);
+        Assert.Single(summary.LessLike);
+        Assert.Contains(summary.TopArtists, item => item.Name == track.ArtistName);
+    }
+
+    [Fact]
+    public void PruneRemovesOldEventsOnly()
+    {
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            Artist = "Old",
+            Title = "Old",
+            StartedAt = DateTimeOffset.UtcNow.AddDays(-200),
+            EventType = ListeningEventTypes.Completed,
+            Source = "session_live",
+        });
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            Artist = "New",
+            Title = "New",
+            StartedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            EventType = ListeningEventTypes.Completed,
+            Source = "session_live",
+        });
+
+        Assert.Equal(1, _history.Prune());
+        var remaining = _config.ListListeningEvents(10);
+        Assert.Single(remaining);
+        Assert.Equal("New", remaining[0].Artist);
+    }
+}

@@ -34,8 +34,12 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("Downloads cleanup", html);
         Assert.Contains("download-target-playlist", html);
         Assert.Contains("downloader-public-url", html);
+        Assert.Contains("Taste &amp; activity", html);
+        Assert.Contains("Smart Shuffle", html);
+        Assert.Contains("Live Jellyfin autoplay", html);
+        Assert.Contains("Personalization &amp; tracking", html);
 
-        foreach (var asset in new[] { "/styles.css", "/js/app.js", "/js/api.js" })
+        foreach (var asset in new[] { "/styles.css", "/js/app.js", "/js/api.js", "/favicon.svg" })
         {
             var response = await _client.GetAsync(asset);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);

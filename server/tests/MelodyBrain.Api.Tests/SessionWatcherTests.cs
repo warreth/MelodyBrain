@@ -1,0 +1,180 @@
+using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Connectors.Downloaders;
+using MelodyBrain.Api.Downloads;
+using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelodyBrain.Api.Tests;
+
+public sealed class SessionWatcherTests : IDisposable
+{
+    private readonly string _root;
+    private readonly AppConfigStore _config;
+    private readonly BrainStore _store;
+    private readonly TestLiveMusicServer _server;
+    private readonly ListeningHistoryService _history;
+    private readonly SessionWatcherService _watcher;
+    private readonly DownloadQueue _downloads;
+
+    public SessionWatcherTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"melodybrain-watch-{Guid.NewGuid():N}");
+        _config = new AppConfigStore(Path.Combine(_root, "app_config.sqlite"));
+        _store = new BrainStore(TestPaths.DevBundle);
+        _server = new TestLiveMusicServer();
+        _history = new ListeningHistoryService(
+            _config, _store, new TrackResolver(), NullLogger<ListeningHistoryService>.Instance);
+        var http = new HttpClient(new MockHandler(_ => MockHandler.Empty()));
+        _downloads = new DownloadQueue(
+            _config,
+            new DownloaderFactory(new StubHttpClientFactory(http)),
+            NullLogger<DownloadQueue>.Instance);
+        var recommendations = new RecommendationService(_store, new TrackResolver());
+        var queue = new SmartQueueService(
+            _config,
+            new TestMusicServerFactory(_server),
+            _store,
+            new TrackResolver(),
+            recommendations,
+            _history,
+            _downloads,
+            NullLogger<SmartQueueService>.Instance);
+        _watcher = new SessionWatcherService(
+            _config,
+            new TestMusicServerFactory(_server),
+            _store,
+            new TrackResolver(),
+            _history,
+            queue,
+            NullLogger<SessionWatcherService>.Instance);
+        var settings = _config.GetSettings();
+        settings.MusicServerProvider = "jellyfin";
+        settings.MusicServerUrl = "http://jellyfin.local";
+        settings.TrackingEnabled = true;
+        _config.SaveSettings(settings);
+        MapTracks([94, 64, 3, 0]);
+    }
+
+    public void Dispose()
+    {
+        _downloads.Dispose();
+        _store.Dispose();
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task TrackChangeAfterTenSecondsIsAnEarlySkip()
+    {
+        await Poll(94, 20);
+        await Poll(64, 0);
+        var events = _config.ListListeningEvents(10);
+        Assert.Contains(events, item =>
+            item.TrackId == 94 && item.EventType == ListeningEventTypes.EarlySkip);
+    }
+
+    [Fact]
+    public async Task TrackChangeAtHalfwayIsAMidSkip()
+    {
+        await Poll(94, 150);
+        await Poll(64, 0);
+        Assert.Contains(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94 && item.EventType == ListeningEventTypes.MidSkip);
+    }
+
+    [Fact]
+    public async Task TrackChangeNearTheEndIsCompleted()
+    {
+        await Poll(94, 290);
+        await Poll(64, 0);
+        Assert.Contains(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94 && item.EventType == ListeningEventTypes.Completed);
+    }
+
+    [Fact]
+    public async Task ReturningToTheSameTrackMarksAReplay()
+    {
+        await Poll(94, 20);
+        await Poll(64, 0);
+        await Poll(94, 20);
+        await Poll(64, 0);
+        Assert.Contains(
+            _config.ListListeningEvents(20),
+            item => item.TrackId == 94
+                    && item.EventType == ListeningEventTypes.Replayed);
+    }
+
+    [Fact]
+    public async Task MicroTapIsRemovedInsteadOfStored()
+    {
+        await Poll(94, 1);
+        await Poll(64, 0);
+        Assert.DoesNotContain(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94);
+    }
+
+    [Fact]
+    public async Task PlayCountSyncSkipsTracksThatHaveALiveEvent()
+    {
+        await Poll(94, 20);
+        var live = Assert.Single(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94);
+        using (var lease = _store.Acquire())
+        {
+            var track = lease.Snapshot.GetTrack(94)!;
+            _server.Recent.Add(new RecentPlay(
+                new MusicTrack(
+                    "srv-94", track.Title, track.ArtistName, string.Empty,
+                    track.Isrc, track.RecordingMbid, null, 300000, track.ArtistName),
+                live.StartedAt.AddMinutes(1),
+                2));
+        }
+        var added = await _history.SyncRecentPlaysAsync(_server);
+        Assert.Equal(0, added);
+        Assert.Single(_config.ListListeningEvents(10), item => item.TrackId == 94);
+    }
+
+    private async Task Poll(long trackId, double position)
+    {
+        _server.Sessions.Clear();
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(trackId)!;
+        _server.Sessions.Add(new LiveSessionSnapshot
+        {
+            SessionId = "living-room",
+            DeviceName = "Living Room",
+            SupportsMediaControl = false,
+            NowPlaying = new MusicTrack(
+                $"srv-{trackId}", track.Title, track.ArtistName, string.Empty,
+                track.Isrc, track.RecordingMbid, null, 300000, track.ArtistName),
+            PositionSeconds = position,
+            DurationSeconds = 300,
+        });
+        await _watcher.PollOnceAsync();
+    }
+
+    private void MapTracks(IReadOnlyList<long> ids)
+    {
+        using var lease = _store.Acquire();
+        var matches = ids.Select(id =>
+        {
+            var track = lease.Snapshot.GetTrack(id)!;
+            return new LibraryMatch(
+                "jellyfin", $"srv-{id}", id, track.RecordingMbid, track.Isrc,
+                track.ArtistName, track.Title, null, null, DateTimeOffset.UtcNow);
+        }).ToList();
+        _config.ReplaceLibrary("jellyfin", matches);
+    }
+}

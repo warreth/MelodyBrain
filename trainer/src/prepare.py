@@ -1382,10 +1382,15 @@ def derive_lite_from_deep(
 
     anchor_keys = [norm_key(anchor.artist, anchor.title) for anchor in ANCHORS]
     anchor_present = lite.filter(pl.col("norm_key").is_in(anchor_keys)).height
+    deep_report_path = deep_dir / "prepare_report.json"
+    deep_months = None
+    if deep_report_path.exists():
+        deep_months = json.loads(deep_report_path.read_text(encoding="utf-8")).get("months")
     report = {
         "mode": "full",
         "tier": "lite",
         "derived_from": "deep",
+        "months": deep_months,
         "tracks": lite.height,
         "anchor_tracks_present": anchor_present,
         "anchor_tracks_total": len(ANCHORS),
@@ -1461,6 +1466,7 @@ def prepare(
             "months": months,
             "target_tracks": target_tracks,
             "candidate_limit": candidate_limit,
+            "min_listeners": min_listeners,
             "mode": "dev" if dev else "full",
         }
         tracks_ready = (

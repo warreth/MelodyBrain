@@ -17,6 +17,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import tarfile
 import time
@@ -221,6 +222,28 @@ def _package(bundle_dir: Path, tar_path: Path) -> None:
                     info.uname = info.gname = "root"
                     with path.open("rb") as handle:
                         archive.addfile(info, handle)
+
+
+def promote_export(local_dir: Path, out_dir: Path, tier: str) -> dict[str, Any]:
+    """Copy a locally built export to the persistent volume and rewrite paths."""
+    bundle_source = local_dir / "bundle"
+    if not bundle_source.is_dir():
+        raise FileNotFoundError(f"local export bundle is missing: {bundle_source}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle_target = out_dir / "bundle"
+    shutil.rmtree(bundle_target, ignore_errors=True)
+    shutil.copytree(bundle_source, bundle_target)
+    tar_name = f"melodybrain-{tier}.tar.zst"
+    for name in (tar_name, "manifest.json"):
+        source = local_dir / name
+        if not source.exists():
+            raise FileNotFoundError(f"local export file is missing: {source}")
+        shutil.copy2(source, out_dir / name)
+    report = read_json(local_dir / "export_report.json")
+    report["bundle_dir"] = str(bundle_target)
+    report["tar"] = str(out_dir / tar_name)
+    write_json(out_dir / "export_report.json", report)
+    return report
 
 
 def export(

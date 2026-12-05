@@ -105,7 +105,11 @@ def _du(path: Path) -> int:
     return total
 
 
-def _prepared_complete(path: Path, mode: str = "full") -> bool:
+def _prepared_complete(
+    path: Path,
+    mode: str = "full",
+    months: int | None = None,
+) -> bool:
     required = (
         "tracks.parquet",
         "artists.parquet",
@@ -116,7 +120,12 @@ def _prepared_complete(path: Path, mode: str = "full") -> bool:
     )
     if not all((path / name).exists() for name in required):
         return False
-    return _json(path / "prepare_report.json").get("mode") == mode
+    report = _json(path / "prepare_report.json")
+    if report.get("mode") != mode:
+        return False
+    if months is not None and report.get("months") != months:
+        return False
+    return True
 
 
 def _artifact_complete(path: Path, prepared: Path, smoke: bool = False) -> bool:
@@ -237,7 +246,7 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
 
     if tier == "mini":
         mini_dir = prepared_root / "mini"
-        if _prepared_complete(mini_dir, mode="full"):
+        if _prepared_complete(mini_dir, mode="full", months=months):
             report = _json(mini_dir / "prepare_report.json")
             reused = True
         else:
@@ -267,7 +276,7 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
 
     if tier == "lite":
         lite_dir = prepared_root / "lite"
-        if _prepared_complete(lite_dir, mode="full"):
+        if _prepared_complete(lite_dir, mode="full", months=months):
             report = _json(lite_dir / "prepare_report.json")
             reused = True
         else:
@@ -299,7 +308,7 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
         raise ValueError("tier must be 'smoke', 'mini', 'lite' or 'full'")
 
     deep_dir = prepared_root / "deep"
-    if _prepared_complete(deep_dir, mode="full"):
+    if _prepared_complete(deep_dir, mode="full", months=months):
         deep_report = _json(deep_dir / "prepare_report.json")
         deep_reused = True
     else:
@@ -321,7 +330,7 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
         CACHE.commit()
 
     lite_dir = prepared_root / "lite"
-    if _prepared_complete(lite_dir, mode="full"):
+    if _prepared_complete(lite_dir, mode="full", months=months):
         lite_report = _json(lite_dir / "prepare_report.json")
         lite_reused = True
     else:
@@ -471,18 +480,24 @@ def stage_train_eval(
         train_report = _json(model_dir / "train_report.json")
 
     sources = _json(Path(CACHE_ROOT) / "prepared" / dump_id / "sources.json")
-    export_report = export.export(
-        prepared_dir,
-        model_dir,
-        artifact_dir,
-        tier=tier,
-        dims=64 if tier in {"mini", "lite"} else 128,
-        version=model_version(),
-        repo_id=os.getenv("HF_REPO_ID", DEFAULT_REPO_ID),
-        dev=smoke,
-        channel=channel,
-        sources=sources,
-    )
+    export_tmp = Path("/tmp") / f"melodybrain-export-{os.getpid()}-{tier}"
+    shutil.rmtree(export_tmp, ignore_errors=True)
+    try:
+        export.export(
+            prepared_dir,
+            model_dir,
+            export_tmp,
+            tier=tier,
+            dims=64 if tier in {"mini", "lite"} else 128,
+            version=model_version(),
+            repo_id=os.getenv("HF_REPO_ID", DEFAULT_REPO_ID),
+            dev=smoke,
+            channel=channel,
+            sources=sources,
+        )
+        export_report = export.promote_export(export_tmp, artifact_dir, tier)
+    finally:
+        shutil.rmtree(export_tmp, ignore_errors=True)
     CACHE.commit()
     evaluation = evaluate.evaluate_bundle(
         artifact_dir,

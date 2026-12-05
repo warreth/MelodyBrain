@@ -302,6 +302,21 @@ def test_export_roundtrip_and_query(tmp_path: Path) -> None:
         bundle.close()
 
 
+def test_promote_export_rewrites_paths(tmp_path: Path) -> None:
+    local = _write_mini_bundle(tmp_path)
+    target = tmp_path / "promoted"
+
+    report = export_mod.promote_export(local, target, "lite")
+
+    assert (target / "bundle" / "brain.sqlite").exists()
+    assert (target / "melodybrain-lite.tar.zst").exists()
+    assert report["tar"] == str(target / "melodybrain-lite.tar.zst")
+    assert report["bundle_dir"] == str(target / "bundle")
+    persisted = json.loads((target / "export_report.json").read_text())
+    assert persisted["tar"] == report["tar"]
+    assert persisted["bundle_dir"] == report["bundle_dir"]
+
+
 def test_query_resolves_prefix_and_one_character_typo(tmp_path: Path) -> None:
     out = _write_mini_bundle(tmp_path)
     bundle = Bundle(out)

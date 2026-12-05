@@ -165,6 +165,45 @@ def test_real_recordings_limits_candidates_inside_duckdb(tmp_path: Path) -> None
     assert frame["listener_count"].to_list() == [3, 2]
 
 
+def test_real_recordings_fast_rank_keeps_artist_only(tmp_path: Path) -> None:
+    import duckdb
+
+    spark = tmp_path / "spark"
+    spark.mkdir()
+    rows = []
+    for recording in ("rec-1", "rec-2", "rec-3"):
+        listeners = {"rec-1": 3, "rec-2": 2, "rec-3": 1}[recording]
+        for user in range(listeners):
+            rows.append(
+                {
+                    "listened_at": datetime(2026, 1, 1, 0, user),
+                    "user_id": user,
+                    "recording_mbid": recording,
+                    "artist_name": "Artist",
+                    "recording_name": recording,
+                    "release_mbid": None,
+                    "release_name": None,
+                    "artist_credit_mbids": ["artist-1"],
+                }
+            )
+    pl.DataFrame(rows).write_parquet(spark / "0.parquet")
+    con = duckdb.connect()
+    try:
+        frame = _real_recordings(
+            con,
+            spark,
+            limit=2,
+            metadata_mode="artist",
+        )
+    finally:
+        con.close()
+
+    assert set(frame["recording_mbid"].to_list()) == {"rec-1", "rec-2"}
+    assert frame["listener_count"].to_list() == [3, 2]
+    assert frame["artist_name"].to_list() == ["Artist", "Artist"]
+    assert frame["title"].to_list() == [None, None]
+
+
 def _write_mini_bundle(tmp_path: Path, channel: str = "stable") -> Path:
     prepared = tmp_path / "prepared"
     model = tmp_path / "model"

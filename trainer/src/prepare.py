@@ -639,7 +639,7 @@ def _create_listens_view(
             nullif(trim(release_mbid), '') AS release_mbid,
             nullif(trim(release_name), '') AS release_name,
             nullif(trim(list_extract(artist_credit_mbids, 1)), '') AS artist_mbid
-        FROM read_parquet('{_sql_str(parquet_glob)}', union_by_name=true)
+        FROM read_parquet('{_sql_str(parquet_glob)}', union_by_name=false)
         WHERE recording_mbid IS NOT NULL
           AND user_id IS NOT NULL
           AND listened_at IS NOT NULL
@@ -658,6 +658,7 @@ def _real_recordings(
     *,
     limit: int = 0,
     months: int = 0,
+    metadata_mode: str = "full",
 ) -> pl.DataFrame:
     """Return per-recording aggregates, optionally limited to a recent window.
 
@@ -666,8 +667,6 @@ def _real_recordings(
     instead of every recording in the full ListenBrainz dump.
     """
     _create_listens_view(con, spark_dir, months=months)
-    total = _fetch_scalar(con, "SELECT count(*) FROM listens_clean")
-    log.info("real listens: %s rows", f"{total:,}")
     approx = os.getenv("MELODYBRAIN_APPROX_LISTENERS") == "1"
     listener_expr = (
         "CAST(approx_count_distinct(user_id) AS BIGINT)"
@@ -676,13 +675,85 @@ def _real_recordings(
     )
     if approx:
         log.info("listener counts: approximate (HyperLogLog)")
-    query = f"""
-        SELECT recording_mbid,
+    if metadata_mode == "artist":
+        # At the Lite and Deep scale the string payload in the group-by is
+        # what drives the external spill. Artist is the only string that has
+        # no reliable replacement for every candidate; titles, releases and
+        # MBIDs are filled from the canonical and mbdump joins later.
+        metadata_select = """
+               any_value(artist_name) AS artist_name,
+               CAST(NULL AS VARCHAR) AS title,
+               CAST(NULL AS VARCHAR) AS artist_mbid,
+               CAST(NULL AS VARCHAR) AS release_mbid,
+               CAST(NULL AS VARCHAR) AS release_name,"""
+        log.info("candidate metadata: artist name only")
+    else:
+        metadata_select = """
                any_value(artist_name) AS artist_name,
                any_value(title) AS title,
                any_value(artist_mbid) AS artist_mbid,
                any_value(release_mbid) AS release_mbid,
-               any_value(release_name) AS release_name,
+               any_value(release_name) AS release_name,"""
+
+    fast_rank = limit > 0 and metadata_mode == "artist"
+    if fast_rank:
+        # Ranking every recording by an HLL listener count makes the group-by
+        # hold a distinct-listener sketch for every recording in the window.
+        # Rank by plays first, which is a small hash table, then compute the
+        # expensive listener count only for the bounded candidate set.
+        started = time.time()
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE candidate_counts AS "
+            "SELECT recording_mbid, count(*) AS play_count "
+            "FROM listens_clean GROUP BY recording_mbid"
+        )
+        total = _fetch_scalar(con, "SELECT sum(play_count) FROM candidate_counts")
+        counted = _fetch_scalar(con, "SELECT count(*) FROM candidate_counts")
+        log.info(
+            "real listens: %s rows, %s recordings in %.1fs",
+            f"{total or 0:,}",
+            f"{counted:,}",
+            time.time() - started,
+        )
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE candidate_top AS "
+            f"SELECT recording_mbid, play_count FROM candidate_counts "
+            f"ORDER BY play_count DESC LIMIT {int(limit)}"
+        )
+        con.execute("DROP TABLE IF EXISTS candidate_counts")
+        log.info(
+            "real recordings: keeping the top %s by plays",
+            f"{limit:,}",
+        )
+        query = f"""
+            SELECT t.recording_mbid,
+                   any_value(l.artist_name) AS artist_name,
+                   CAST(NULL AS VARCHAR) AS title,
+                   CAST(NULL AS VARCHAR) AS artist_mbid,
+                   CAST(NULL AS VARCHAR) AS release_mbid,
+                   CAST(NULL AS VARCHAR) AS release_name,
+                   {listener_expr.replace("user_id", "l.user_id")} AS listener_count,
+                   t.play_count
+            FROM candidate_top t
+            JOIN listens_clean l ON l.recording_mbid = t.recording_mbid
+            GROUP BY t.recording_mbid, t.play_count
+            """
+        relation = con.sql(query)
+        try:
+            frame = relation.to_arrow_table()
+        finally:
+            relation.close()
+        con.execute("DROP TABLE IF EXISTS candidate_top")
+        result = pl.from_arrow(frame).sort(
+            ["listener_count", "play_count"], descending=[True, True]
+        )
+        return result
+
+    total = _fetch_scalar(con, "SELECT count(*) FROM listens_clean")
+    log.info("real listens: %s rows", f"{total:,}")
+    query = f"""
+        SELECT recording_mbid,
+               {metadata_select}
                {listener_expr} AS listener_count,
                count(*) AS play_count
         FROM listens_clean
@@ -1387,6 +1458,11 @@ def prepare(
                     raw_dir / "spark",
                     limit=0 if dev else candidate_limit,
                     months=months,
+                    metadata_mode=(
+                        "artist"
+                        if not dev and candidate_limit >= 500_000
+                        else "full"
+                    ),
                 )
                 log.info("real recordings: %s candidates", f"{real.height:,}")
                 real.write_parquet(candidates_path, compression="zstd")

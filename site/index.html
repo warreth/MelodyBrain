@@ -95,18 +95,18 @@
         <div class="hero-copy">
           <p class="eyebrow">Self-hosted discovery for Jellyfin and Navidrome</p>
           <h1>Your library, plus the records it does not have.</h1>
-          <p class="lede">
-            A self-hosted library already does almost everything Spotify does,
-            except tell you what to play next from outside your collection.
-            AudioMuse-AI is good at the music you own. MelodyBrain adds the missing
-            piece: a local model of 1M or 5M tracks, ranked by your plays, skips
-            and feedback.
+          <p class="lede hero-lede">
+            Your self-hosted library already does almost everything Spotify does.
+            It misses one thing: automatic picks from outside your collection,
+            with smart radios and queues built from new music. AudioMuse-AI is
+            good at what you own. MelodyBrain adds that discovery layer on a local
+            1M or 5M track model, ranked by your plays and skips.
           </p>
           <div class="hero-actions">
             <button class="button primary" type="button" data-install-open>Install with Docker</button>
             <a class="button secondary" href="guide.html">Read the guide</a>
           </div>
-          <p class="hero-meta">No cloud account. No GPU at runtime. Your library stays on your machine.</p>
+          <p class="hero-meta">No cloud account. No GPU at runtime. The full stack pre-wires MelodyBridge for automatic downloads.</p>
         </div>
 
         <figure class="hero-figure">
@@ -178,8 +178,8 @@
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-            <h3>Downloads that clean up</h3>
-            <p>Missing tracks can be cached, queued and downloaded through MelodyBridge. Playlist additions and favorites stay; previews are removed by the retention rule.</p>
+            <h3>Automatic downloads</h3>
+            <p>In the full stack, missing recommendations go straight to MelodyBridge Downloads. The connection, folders and API key are pre-wired, and the retention rule cleans up what you do not keep.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h5M10 17h4"/></svg>
@@ -227,9 +227,9 @@
           </div>
         </div>
         <p class="lede quick-lede">
-          You need Docker and a music server. Start MelodyBrain, open it, install
-          a model in Settings, Model, then connect Jellyfin or Navidrome. The full
-          stack adds MelodyBridge for downloads and FlareSolverr for its Lucida plugin.
+          You need Docker and a music server. Start MelodyBrain, install a model in
+          Settings, Model, then connect Jellyfin or Navidrome. The full stack also
+          pre-wires MelodyBridge, so missing picks can download without setup.
         </p>
         <button class="button primary" type="button" data-install-open>Get compose file</button>
         <p class="hero-meta">Both compose options bind to localhost only. Put a reverse proxy in front when you need remote access.</p>
@@ -282,6 +282,7 @@
   {
     "baseUrl": "https://brain.melodybridge.app/",
     "folder": "melodybrain",
+    "defaultSetup": "fullStack",
     "defaultChannel": "beta",
     "channelNote": "Lite is in beta. Stable becomes the default when the Lite bundle is published there.",
     "standalone": {
@@ -297,7 +298,7 @@
       "title": "MelodyBridge + MelodyBrain",
       "short": "Full stack",
       "badge": "Both apps",
-      "description": "Discover new tracks and send the missing ones straight to MelodyBridge Downloads.",
+      "description": "Discover new tracks and download the missing ones automatically. The stack pre-wires MelodyBridge, the folders and the API key.",
       "meta": "3 containers: melodybridge, flaresolverr, melodybrain",
       "files": { "stable": "compose-stack.yml", "beta": "compose-stack-beta.yml" },
       "urls": ["http://localhost:8080", "http://localhost:3333"],

@@ -3,29 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>MelodyBrain | Offline music discovery for Jellyfin and Navidrome</title>
-  <meta name="description" content="MelodyBrain is self-hosted music discovery for Jellyfin and Navidrome. Find new tracks outside your library with a local 1M or 5M track model, personal ranking from plays and skips, and Smart Shuffle.">
-  <meta name="theme-color" content="#0b0d0b">
+  <meta name="color-scheme" content="light">
+  <title>MelodyBrain - music discovery for Jellyfin and Navidrome</title>
+  <meta name="description" content="MelodyBrain is self-hosted music discovery for Jellyfin and Navidrome. Find tracks outside your library with a local 1M or 5M track model, ranked by your own plays and skips.">
+  <meta name="theme-color" content="#0F766E">
   <link rel="canonical" href="https://brain.melodybridge.app/">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="MelodyBrain">
-  <meta property="og:title" content="MelodyBrain | Offline music discovery">
+  <meta property="og:title" content="MelodyBrain - music discovery for Jellyfin and Navidrome">
   <meta property="og:description" content="A local discovery model, personal ranking and Smart Shuffle for the music server you already run.">
   <meta property="og:url" content="https://brain.melodybridge.app/">
   <meta property="og:image" content="https://brain.melodybridge.app/og.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="MelodyBrain, offline music discovery for Jellyfin and Navidrome">
+  <meta property="og:image:alt" content="MelodyBrain, music discovery for Jellyfin and Navidrome">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="MelodyBrain | Offline music discovery">
+  <meta name="twitter:title" content="MelodyBrain - music discovery for Jellyfin and Navidrome">
   <meta name="twitter:description" content="Find new tracks outside your library with a local model and personal ranking.">
   <meta name="twitter:image" content="https://brain.melodybridge.app/og.png">
 
@@ -49,310 +47,273 @@
 <body id="top">
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <div class="family-bar">
-    <div class="family-inner">
-      <span class="family-label">Melody suite</span>
-      <nav aria-label="Melody sites">
-        <a href="https://melodybridge.app">MelodyBridge</a>
-        <a class="is-active" href="https://brain.melodybridge.app" aria-current="page">MelodyBrain</a>
-        <a href="https://github.com/warreth/MelodyBrain">GitHub</a>
-      </nav>
-    </div>
-  </div>
-
   <header class="site-header">
-    <div class="header-inner">
-      <a class="brand" href="#top" aria-label="MelodyBrain home">
-        <span class="brand-mark" aria-hidden="true"><span></span></span>
-        <span class="brand-text">
-          <strong>MelodyBrain</strong>
-          <small>offline discovery</small>
-        </span>
-      </a>
-
-      <nav class="desktop-nav" aria-label="Primary">
-        <a href="#how-it-works">How it works</a>
-        <a href="#features">Features</a>
-        <a href="#models">Models</a>
-        <a href="#quick-start">Quick start</a>
+    <div class="container shared-bar">
+      <div class="product-links">
+        <a class="product-link" href="https://melodybridge.app">
+          <svg class="product-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 18h18"/>
+            <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+            <path d="M9 18v-4"/>
+            <path d="M12 18v-7"/>
+            <path d="M15 18v-4"/>
+          </svg>
+          <span>MelodyBridge</span>
+        </a>
+        <a class="product-link is-active" href="https://brain.melodybridge.app" aria-current="page">
+          <svg class="product-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 7v10l8-5-8-5z"/>
+            <circle cx="7" cy="7" r="2"/>
+            <circle cx="7" cy="17" r="2"/>
+            <circle cx="15" cy="12" r="2.2"/>
+            <path d="M18.5 8.5a5 5 0 0 1 0 7"/>
+          </svg>
+          <span>MelodyBrain</span>
+        </a>
+      </div>
+      <nav class="top-nav" aria-label="Main">
+        <a href="guide.html">Guide</a>
+        <a class="github" href="https://github.com/warreth/melodybrain" rel="noopener">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          GitHub
+        </a>
       </nav>
-
-      <details class="mobile-menu">
-        <summary>Menu</summary>
-        <nav aria-label="Mobile">
-          <a href="#how-it-works">How it works</a>
-          <a href="#features">Features</a>
-          <a href="#models">Models</a>
-          <a href="#quick-start">Quick start</a>
-        </nav>
-      </details>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
+    <section class="hero">
+      <div class="container">
         <p class="hero-note">Self-hosted discovery for Jellyfin and Navidrome</p>
-        <h1 id="hero-title">Find the next track outside your library.</h1>
-        <p class="hero-lede">AudioMuse-AI is good at finding music you already own. MelodyBrain goes one step further with an offline model of 1M or 5M tracks, ranked by your own plays, skips and feedback. Missing tracks are marked, can be cached and queued, and become library tracks when you add them to a playlist. No cloud account, no GPU at runtime.</p>
+        <h1>Your library, plus the records it does not have.</h1>
+        <p class="hero-sub">A self-hosted library already does almost everything Spotify does, except tell you what to play next from outside your collection. AudioMuse-AI is good at the music you own. MelodyBrain adds the last piece: a local model of 1M or 5M tracks, ranked by your own plays, skips and feedback.</p>
         <div class="hero-actions">
-          <a class="button button--primary" href="https://github.com/warreth/MelodyBrain">View the source</a>
-          <a class="button button--secondary" href="#quick-start">Start with Docker</a>
+          <a class="btn primary" href="#quick-start">Start with Docker</a>
+          <a class="btn secondary" href="https://github.com/warreth/melodybrain" rel="noopener">View on GitHub</a>
         </div>
-        <p class="hero-meta">AGPL-3.0 code. CC BY-NC-SA 4.0 models. CPU inference.</p>
-      </div>
 
-      <figure class="shot shot--hero">
-        <img src="assets/screenshots/song-radio.png" alt="MelodyBrain Song Radio with Daft Punk and real Lite model results" width="1280" height="900" loading="eager">
-        <figcaption>Song Radio from the 1M Lite model, with library status, score and reason tags.</figcaption>
-      </figure>
+        <div class="terminal-tabs" role="tablist" aria-label="Quick start options">
+          <button class="terminal-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="panel-brain" id="tab-brain" data-panel="panel-brain">MelodyBrain</button>
+          <button class="terminal-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-stack" id="tab-stack" data-panel="panel-stack">Full stack (Brain + Bridge)</button>
+        </div>
+
+        <figure class="terminal" aria-label="Quick start commands">
+          <figcaption class="terminal-bar">
+            <span class="dot" aria-hidden="true"></span>
+            <span class="dot" aria-hidden="true"></span>
+            <span class="dot" aria-hidden="true"></span>
+            <span class="terminal-title">bash</span>
+            <button class="copy" type="button" id="copy-command">Copy</button>
+          </figcaption>
+          <div class="terminal-body">
+            <pre id="panel-brain" role="tabpanel" aria-labelledby="tab-brain" tabindex="0"><code><span class="prompt">$</span> mkdir melodybrain &amp;&amp; cd melodybrain
+<span class="prompt">$</span> wget https://brain.melodybridge.app/compose.yml
+<span class="prompt">$</span> docker compose up -d
+<span class="out">MelodyBrain is up - open http://localhost:8080</span></code></pre>
+            <pre id="panel-stack" role="tabpanel" aria-labelledby="tab-stack" tabindex="0" hidden><code><span class="prompt">$</span> mkdir melodybrain &amp;&amp; cd melodybrain
+<span class="prompt">$</span> wget https://brain.melodybridge.app/compose-stack.yml
+<span class="prompt">$</span> docker compose -f compose-stack.yml up -d
+<span class="out">MelodyBrain on http://localhost:8080 - MelodyBridge on http://localhost:3333</span></code></pre>
+          </div>
+        </figure>
+        <p class="hero-note hero-note--small">One container, two local folders, no account. The full stack adds MelodyBridge for downloads and FlareSolverr for its Lucida plugin.</p>
+      </div>
     </section>
 
-    <section class="section section--soft" id="how-it-works" aria-labelledby="how-title">
-      <div class="section-grid">
-        <div class="section-intro">
-          <p class="section-note">The local loop</p>
-          <h2 id="how-title">From the library you have to the next record.</h2>
-          <p>MelodyBrain connects to the server you already run. It keeps a local index and a local listening profile beside it. Your server stays the source of truth.</p>
-        </div>
-
+    <section class="section" id="how-it-works">
+      <div class="container">
+        <h2>How it works</h2>
         <ol class="steps">
-          <li>
-            <span class="step-number" aria-hidden="true">01</span>
-            <div>
-              <h3>Connect Jellyfin or Navidrome</h3>
-              <p>Add the server URL and credentials in Settings. MelodyBrain reads the library over the API and stores a local match cache.</p>
-            </div>
+          <li class="step">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Connect your server</h3>
+            <p>Add the URL and credentials for Jellyfin or Navidrome in Settings. MelodyBrain reads the library over the API and keeps a match cache beside the model.</p>
           </li>
-          <li>
-            <span class="step-number" aria-hidden="true">02</span>
-            <div>
-              <h3>Install Lite or Deep</h3>
-              <p>Download a model bundle from Hugging Face and install it from the Model Manager. Lite fits small servers. Deep carries more of the long tail.</p>
-            </div>
+          <li class="step">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Install Lite or Deep</h3>
+            <p>Pick a bundle in Settings, Model. Lite covers 1M tracks and fits a small server. Deep covers 5M. Both run on the CPU, with no cloud account.</p>
           </li>
-          <li>
-            <span class="step-number" aria-hidden="true">03</span>
-            <div>
-              <h3>Play, skip, refine</h3>
-              <p>Song Radio, Discover Weekly and Daily Mixes use your recent plays and feedback. Less like this removes a track from the next pass. Smart Shuffle inserts discoveries into any playlist.</p>
-            </div>
+          <li class="step">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Listen, skip, refine</h3>
+            <p>Song Radio, Discover Weekly and Daily Mixes use recent plays and feedback. Less like this removes a track from the next pass. Smart Shuffle inserts discoveries into a playlist.</p>
           </li>
         </ol>
       </div>
     </section>
 
-    <section class="section" id="features" aria-labelledby="features-title">
-      <div class="section-head">
-        <div>
-          <p class="section-note">What you get</p>
-          <h2 id="features-title">A complete local listening loop.</h2>
+    <section class="section alt" id="features">
+      <div class="container">
+        <h2>What you get</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12a8 8 0 1 0 8-8M12 4v8l5 3"/></svg>
+            <h3>Song Radio and mixes</h3>
+            <p>Start from a track or artist, or let Discover Weekly and Daily Mixes build from recent listening. Run either on a schedule.</p>
+          </article>
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v5l3 2"/></svg>
+            <h3>Discovery outside the library</h3>
+            <p>The 1M Lite or 5M Deep vector model finds related tracks that are not in your collection. No tracking and no GPU at runtime.</p>
+          </article>
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 18V9m5 9V5m5 13v-6m5 6V8"/></svg>
+            <h3>Local personal ranking</h3>
+            <p>Plays, early skips, favorites, Less like this and optional ListenBrainz or Spotify history shape the next result. Long-term taste survives the 180-day event cleanup.</p>
+          </article>
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h11v10H4zM15 10h3l2 3v4h-5M7.5 17a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>
+            <h3>Smart Shuffle and autoplay</h3>
+            <p>Smart Shuffle works with Jellyfin, Finamp, Symfonium and Navidrome. Live autoplay is optional and only touches Jellyfin sessions that support media control.</p>
+          </article>
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
+            <h3>Downloads that clean up</h3>
+            <p>Missing tracks can be cached, queued and downloaded through MelodyBridge in your chosen quality. Playlist additions and favorites stay; previews are removed by the retention rule.</p>
+          </article>
+          <article class="feature">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M7 3h7l5 5v13H7zM14 3v5h5m-8 6h6m-6 3h4"/></svg>
+            <h3>History in one upload</h3>
+            <p>Import a Spotify Extended Streaming History zip as it is, or a JSON or CSV file. ListenBrainz users can pull public listens by name.</p>
+          </article>
         </div>
-        <p class="section-aside">Discovery, ranking, queueing and downloads stay on your hardware. MelodyBridge handles downloads and can be removed.</p>
-      </div>
-
-      <div class="feature-grid">
-        <article class="feature">
-          <h3>Song Radio and mixes</h3>
-          <p>Start from a track or artist, or let Discover Weekly and Daily Mixes build from recent listening. Automate either on a schedule.</p>
-        </article>
-        <article class="feature">
-          <h3>Discovery outside the library</h3>
-          <p>The 1M Lite or 5M Deep vector model finds related tracks that are not in your collection. No cloud tracking and no GPU at runtime.</p>
-        </article>
-        <article class="feature">
-          <h3>Local personal ranking</h3>
-          <p>Plays, early skips, favorites, Less like this and optional ListenBrainz or Spotify history shape the next result. Long-term taste survives the 180-day event cleanup.</p>
-        </article>
-        <article class="feature">
-          <h3>Smart Shuffle and autoplay</h3>
-          <p>Smart Shuffle works with Jellyfin, Finamp, Symfonium and Navidrome. Live autoplay is optional and only touches Jellyfin sessions that support media control.</p>
-        </article>
-        <article class="feature">
-          <h3>Downloads that clean up</h3>
-          <p>Missing tracks can be cached, queued and downloaded through MelodyBridge in your chosen quality. Playlist additions and favorites stay; previews are removed by the retention rule.</p>
-        </article>
-        <article class="feature">
-          <h3>Timezone aware</h3>
-          <p>Set <code>TZ</code> in Docker and the scheduler and day-part reranker use your local zone. UTC is the default.</p>
-        </article>
       </div>
     </section>
 
-    <section class="section section--soft" id="screens" aria-labelledby="screens-title">
-      <div class="section-head">
-        <div>
-          <p class="section-note">The interface</p>
-          <h2 id="screens-title">Built for listening, not configuring.</h2>
-        </div>
-        <p class="section-aside">These are screenshots from the running app, not a mockup.</p>
-      </div>
-      <div class="shot-grid">
-        <figure class="shot">
-          <img src="assets/screenshots/taste-activity.png" alt="Taste and activity view with recent plays, top artists and feedback" width="1280" height="900" loading="lazy">
-          <figcaption>Taste and activity, with local history, top artists, time slot and Less like this control.</figcaption>
+    <section class="section" id="screens">
+      <div class="container">
+        <h2>Inside the app</h2>
+        <p class="section-intro">These screenshots come from the running app with the real Lite beta model. No mockups.</p>
+        <figure class="shot shot--wide">
+          <img src="assets/screenshots/song-radio.png" alt="Song Radio in MelodyBrain with real Lite model results, library status and reason tags" width="1280" height="800" loading="eager">
+          <figcaption>Song Radio from a seed track, with library status, match score and a short reason for each pick.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="assets/screenshots/smart-shuffle.png" alt="Smart Shuffle preview with original tracks and new discoveries" width="1280" height="900" loading="lazy">
-          <figcaption>Smart Shuffle preview before a separate playlist is written to the server.</figcaption>
+          <img src="assets/screenshots/taste-activity.png" alt="Taste and activity view with recent plays, top artists and Less like this feedback" width="1280" height="800" loading="lazy">
+          <figcaption>Taste and activity: recent plays, top artists, the current time slot and a way to undo a thumbs-down.</figcaption>
         </figure>
       </div>
     </section>
 
-    <section class="section" id="models" aria-labelledby="models-title">
-      <div class="section-head">
-        <div>
-          <p class="section-note">Model sizes</p>
-          <h2 id="models-title">Two sizes, one local engine.</h2>
+    <section class="section alt" id="models">
+      <div class="container">
+        <h2>Two model sizes</h2>
+        <p class="section-intro">Both use the same API, UI and bundle format. Switching is a file swap, not a migration. Lite is on the public dataset today; Deep uses the same manager when its bundle is published.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Measured</th>
+                <th scope="col">Lite 1M (beta)</th>
+                <th scope="col">Deep 5M</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Tracks</th>
+                <td>1,000,000</td>
+                <td>5,000,000</td>
+              </tr>
+              <tr>
+                <th scope="row">Vector size</th>
+                <td>64</td>
+                <td>128</td>
+              </tr>
+              <tr>
+                <th scope="row">Download</th>
+                <td>255 MB</td>
+                <td>Not published yet</td>
+              </tr>
+              <tr>
+                <th scope="row">Unpacked</th>
+                <td>542 MB</td>
+                <td>Not published yet</td>
+              </tr>
+              <tr>
+                <th scope="row">ISRC coverage</th>
+                <td>62.1%</td>
+                <td>Not measured</td>
+              </tr>
+              <tr>
+                <th scope="row">Tag coverage</th>
+                <td>78.2%</td>
+                <td>Not measured</td>
+              </tr>
+              <tr>
+                <th scope="row">Seed resolve</th>
+                <td>3.6 ms p50, 9.2 ms p95</td>
+                <td>Not measured</td>
+              </tr>
+              <tr>
+                <th scope="row">Peak API memory</th>
+                <td>About 421 MB</td>
+                <td>Not measured</td>
+              </tr>
+              <tr>
+                <th scope="row">Best for</th>
+                <td>Home servers and quick updates</td>
+                <td>Large libraries and deeper cuts</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <p class="section-aside">Both bundles use the same API, UI and bundle format. Switching is a file swap, not a migration.</p>
+        <p class="table-note">Lite numbers were measured on the beta bundle with 1,000,000 tracks and 64 dimensions, on local loopback. Your hardware and library size will change the result.</p>
       </div>
-
-      <div class="table-wrap">
-        <table aria-labelledby="models-title">
-          <thead>
-            <tr>
-              <th scope="col">At a glance</th>
-              <th scope="col">Lite 1M</th>
-              <th scope="col">Deep 5M</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Tracks in the model</th>
-              <td>1,000,000</td>
-              <td>5,000,000</td>
-            </tr>
-            <tr>
-              <th scope="row">Vector width</th>
-              <td>64</td>
-              <td>128</td>
-            </tr>
-            <tr>
-              <th scope="row">Bundle on disk</th>
-              <td>255 MB download, 542 MB unpacked</td>
-              <td>About 2.6 GB</td>
-            </tr>
-            <tr>
-              <th scope="row">API memory</th>
-              <td>About 421 MB</td>
-              <td>About 4 GB</td>
-            </tr>
-            <tr>
-              <th scope="row">Resolve latency</th>
-              <td>3.6 ms p50, 9.2 ms p95</td>
-              <td>About 35 ms p50</td>
-            </tr>
-            <tr>
-              <th scope="row">Best for</th>
-              <td>Small servers and quick updates</td>
-              <td>Larger libraries and deeper cuts</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="table-note">Measured on Lite beta with 1,000,000 tracks and 64 dimensions, using the real API on local loopback. Deep values are estimates. Your hardware and library size will change the numbers.</p>
     </section>
 
-    <section class="section section--soft" id="quick-start" aria-labelledby="quick-title">
-      <div class="quick-grid">
-        <div>
-          <p class="section-note">Quick start</p>
-          <h2 id="quick-title">One stack, one model, one library.</h2>
-          <p>You need Docker and a music server. Start the stack, then install a model in Settings, Model. The public dataset currently carries Lite. MelodyBridge is included for downloads. Use <code>:latest</code> for stable or <code>:beta</code> for the beta channel.</p>
-          <ol class="quick-list">
-            <li>Run <code>docker compose up -d</code>.</li>
-            <li>Open <code>http://localhost:8080</code> and install a model in Settings, Model.</li>
-            <li>Add your Jellyfin or Navidrome server and run a library sync.</li>
-            <li>Create a MelodyBridge API key in its web UI, then choose MelodyBridge in Settings, Connections and paste the key. The endpoint is prefilled.</li>
-          </ol>
-          <p class="quick-links"><a href="https://github.com/warreth/MelodyBrain/blob/main/docker-compose.yml">Full compose file and comments</a></p>
-        </div>
-
-        <div class="code-panel">
-          <div class="code-head">
-            <span>docker-compose.yml</span>
-            <button class="copy-button" type="button" data-copy-target="compose-snippet" hidden>Copy compose file</button>
+    <section class="section" id="quick-start">
+      <div class="container">
+        <h2>Quick start</h2>
+        <div class="quick-grid">
+          <div>
+            <p>You need Docker and a music server. Start a stack, then install a model in Settings, Model. The public dataset carries the Lite beta today.</p>
+            <ol class="quick-list">
+              <li>Run one of the two commands above.</li>
+              <li>Open <code>http://localhost:8080</code> and install a model.</li>
+              <li>Add Jellyfin or Navidrome in Settings, Connections and run a library sync.</li>
+              <li>Optional: open MelodyBridge on <code>http://localhost:3333</code>, create an API key and add it in MelodyBrain as the downloader.</li>
+            </ol>
+            <p class="quick-links">
+              <a href="https://github.com/warreth/melodybrain/blob/main/docs/installation.md">Installation guide</a>
+              <a href="https://github.com/warreth/melodybrain/blob/main/docs/how-it-works.md">How it works</a>
+            </p>
           </div>
-          <pre><code id="compose-snippet">services:
-  melodybrain:
-    image: ghcr.io/warreth/melodybrain:latest
-    # Use :beta for the beta channel.
-    container_name: melodybrain
-    restart: unless-stopped
-    environment:
-      TZ: Europe/Brussels
-    ports:
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - melodybrain_data:/app/data
-      - melodybrain_models:/app/models
-
-  # MelodyBridge is included. Remove it if you already run it or use your own
-  # downloader.
-  melodybridge:
-    image: ghcr.io/warreth/melodybridge:latest
-    container_name: melodybridge
-    restart: unless-stopped
-    volumes:
-      # Point this at the music library Jellyfin or Navidrome reads.
-      - ./music:/music
-      # Default M3U8 output folder for publish jobs.
-      - ./melodybridge-data/playlists:/app/playlists
-      - melodybridge_state:/app/state
-    ports:
-      - "127.0.0.1:3333:3333"
-
-volumes:
-  melodybrain_data:
-  melodybrain_models:
-  melodybridge_state:</code></pre>
-          <p class="code-note">Point <code>./music</code> at your library. The playlists folder is the default M3U8 output folder for publish jobs. Remove the MelodyBridge service if you already run it or use your own downloader.</p>
-          <noscript><p class="code-note">JavaScript is off. Select the snippet to copy it.</p></noscript>
-          <span class="sr-only" id="copy-status" aria-live="polite"></span>
+          <div class="note-panel">
+            <h3>Stable or beta</h3>
+            <p><code>:latest</code> is the stable image tag. <code>:beta</code> follows the beta channel and may change between releases. A release tag such as <code>v0.1.0-beta.1</code> also publishes the exact version.</p>
+            <h3>Where your files go</h3>
+            <p>MelodyBrain keeps its database in <code>./data</code> and models in <code>./models</code>. The full stack adds <code>./melodybridge/data</code> for music, playlists and bridge state. Backups are a folder copy.</p>
+            <h3>Ports</h3>
+            <p>Both compose files bind to <code>127.0.0.1</code> only. Put a reverse proxy in front when you want access from another machine.</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="privacy" aria-labelledby="privacy-title">
-      <div class="privacy-grid">
-        <div>
-          <p class="section-note">Privacy and license</p>
-          <h2 id="privacy-title">Your library stays where it is.</h2>
-        </div>
-        <div class="privacy-copy">
-          <p>MelodyBrain reads your library over the Jellyfin or Navidrome API. Settings, matches and download jobs live in a local SQLite file. Radio and mixes run against the local model.</p>
-          <p>There is no account to create and no analytics in the web UI. Outbound calls only happen when you start them: a model download, an update check, or a request to your downloader.</p>
-          <div class="license-panel">
-            <p><a href="https://github.com/warreth/MelodyBrain/blob/main/LICENSE">Code: AGPL-3.0</a></p>
-            <p><a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Models: CC BY-NC-SA 4.0</a></p>
-            <p>Training data comes from <a href="https://listenbrainz.org">ListenBrainz</a> and <a href="https://musicbrainz.org">MusicBrainz</a>. Review the upstream terms before redistributing a derived model.</p>
-          </div>
+    <section class="section alt" id="privacy">
+      <div class="container narrow">
+        <h2>Privacy and license</h2>
+        <p>MelodyBrain reads your library over the Jellyfin or Navidrome API. Settings, matches, listening events and download jobs live in a local SQLite file. Radio and mixes run against the local model.</p>
+        <p>There is no account and no analytics in the web UI. Outbound calls only happen when you start them: a model download, an update check, or a request to your downloader.</p>
+        <div class="license-panel">
+          <p><a href="https://github.com/warreth/melodybrain/blob/main/LICENSE">Code: AGPL-3.0</a></p>
+          <p><a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Models: CC BY-NC-SA 4.0</a></p>
+          <p>Training data comes from <a href="https://listenbrainz.org">ListenBrainz</a> and <a href="https://musicbrainz.org">MusicBrainz</a>. Review the upstream terms before redistributing a derived model.</p>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-inner">
-      <div class="footer-brand">
-        <a class="brand" href="#top" aria-label="MelodyBrain home">
-          <span class="brand-mark" aria-hidden="true"><span></span></span>
-          <span class="brand-text">
-            <strong>MelodyBrain</strong>
-            <small>offline discovery</small>
-          </span>
-        </a>
-        <p>Song radio, playlist extensions and weekly mixes for the music server you already run.</p>
-      </div>
-      <nav class="footer-links" aria-label="Project links">
-        <a href="https://github.com/warreth/MelodyBrain">GitHub</a>
-        <a href="https://github.com/warreth/MelodyBrain/tree/main/docs">Docs</a>
-        <a href="https://huggingface.co/datasets/wa-th/melodybrain-models">Hugging Face</a>
-        <a href="https://github.com/warreth/MelodyBrain/blob/main/LICENSE">Code license</a>
-        <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Model license</a>
+    <div class="container footer-row">
+      <p>MelodyBrain - open source, AGPL v3.</p>
+      <nav aria-label="Footer">
+        <a href="guide.html">Guide</a>
+        <a href="https://github.com/warreth/melodybrain/blob/main/docs/installation.md">Docs</a>
+        <a href="https://github.com/warreth/melodybridge" rel="noopener">MelodyBridge</a>
+        <a href="https://github.com/warreth/melodybrain" rel="noopener">GitHub</a>
       </nav>
-      <p class="footer-license">Code AGPL-3.0. Models CC BY-NC-SA 4.0.</p>
     </div>
   </footer>
 </body>

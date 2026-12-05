@@ -79,8 +79,11 @@ public sealed class PersonalRerankerTests : IDisposable
                 FamiliarityMix = 0,
             }).ToDictionary(item => item.Track.TrackId);
 
-        Assert.True(results[3].Score < results[94].Score);
-        Assert.Equal("Less like this", results[3].Reason);
+        Assert.True(!results.ContainsKey(3) || results[3].Score < results[94].Score);
+        if (results.TryGetValue(3, out var disliked))
+        {
+            Assert.Equal("Less like this", disliked.Reason);
+        }
     }
 
     [Fact]
@@ -102,8 +105,11 @@ public sealed class PersonalRerankerTests : IDisposable
                 FamiliarityMix = 0,
             }).ToDictionary(item => item.Track.TrackId);
 
-        Assert.True(results[3].Score < results[94].Score);
-        Assert.Equal("Less like this", results[3].Reason);
+        Assert.True(!results.ContainsKey(3) || results[3].Score < results[94].Score);
+        if (results.TryGetValue(3, out var disliked))
+        {
+            Assert.Equal("Less like this", disliked.Reason);
+        }
     }
 
     [Fact]

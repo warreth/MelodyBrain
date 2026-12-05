@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>MelodyBrain guide - install, models and connections</title>
-  <meta name="description" content="A short guide to MelodyBrain: choose a model, connect Jellyfin or Navidrome, use Smart Shuffle or Live Autoplay, link MelodyBridge and import listening history.">
+  <title>Guide | MelodyBrain</title>
+  <meta name="description" content="A short MelodyBrain guide: choose a model, connect Jellyfin or Navidrome, use Smart Shuffle or Live Autoplay, link MelodyBridge and import listening history.">
   <meta name="theme-color" content="#0F766E">
   <link rel="canonical" href="https://brain.melodybridge.app/guide.html">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="melody-tokens.css">
+  <link rel="stylesheet" href="melody-site.css">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="MelodyBrain">
   <meta property="og:title" content="MelodyBrain guide">
@@ -17,118 +18,153 @@
   <meta property="og:url" content="https://brain.melodybridge.app/guide.html">
   <meta property="og:image" content="https://brain.melodybridge.app/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script src="app.js" defer></script>
 </head>
 <body id="top">
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <header class="site-header">
-    <div class="container shared-bar">
-      <div class="product-links">
-        <a class="product-link" href="https://melodybridge.app">
-          <svg class="product-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 18h18"/>
-            <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
-            <path d="M9 18v-4"/>
-            <path d="M12 18v-7"/>
-            <path d="M15 18v-4"/>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <nav class="family" aria-label="Melody sites">
+        <a class="family-link" href="https://melodybridge.app">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="24" height="24" rx="5.5" fill="#0F766E"/>
+            <g fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18h18"/>
+              <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+              <path d="M9 18v-4"/>
+              <path d="M12 18v-7"/>
+              <path d="M15 18v-4"/>
+            </g>
           </svg>
-          <span>MelodyBridge</span>
+          MelodyBridge
         </a>
-        <a class="product-link is-active" href="https://brain.melodybridge.app" aria-current="page">
-          <svg class="product-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M7 7v10l8-5-8-5z"/>
-            <circle cx="7" cy="7" r="2"/>
-            <circle cx="7" cy="17" r="2"/>
-            <circle cx="15" cy="12" r="2.2"/>
-            <path d="M18.5 8.5a5 5 0 0 1 0 7"/>
+        <a class="family-link is-active" href="https://brain.melodybridge.app" aria-current="page">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="24" height="24" rx="5.5" fill="#E6F4F2"/>
+            <g fill="none" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.3 4.7a3 3 0 0 0-2.8 2.1 3.2 3.2 0 0 0-1.8 5.5 3.2 3.2 0 0 0 2.6 5.5 3 3 0 0 0 4-1.6V6.2a2 2 0 0 0-2-1.5Z"/>
+              <path d="M14.7 4.7a3 3 0 0 1 2.8 2.1 3.2 3.2 0 0 1 1.8 5.5 3.2 3.2 0 0 1-2.6 5.5 3 3 0 0 1-4-1.6V6.2a2 2 0 0 1 2-1.5Z"/>
+              <path d="M6.6 9.5h2.2"/>
+              <path d="M6.9 13.8h1.9"/>
+              <path d="M17.4 9.5h-2.2"/>
+              <path d="M17.1 13.8h-1.9"/>
+            </g>
           </svg>
-          <span>MelodyBrain</span>
+          MelodyBrain
         </a>
-      </div>
-      <nav class="top-nav" aria-label="Main">
-        <a href="guide.html" aria-current="page">Guide</a>
-        <a class="github" href="https://github.com/warreth/melodybrain" rel="noopener">
-          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </nav>
+      <nav class="site-nav" aria-label="Main">
+        <a class="site-link" href="guide.html" aria-current="page">Guide</a>
+        <a class="site-link github" href="https://github.com/warreth/melodybrain" rel="noopener">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
           GitHub
         </a>
       </nav>
     </div>
   </header>
 
-  <main id="main" class="guide">
-    <div class="container narrow">
-      <p class="hero-note">Guide</p>
-      <h1>Get MelodyBrain running.</h1>
-      <p class="hero-sub">This page covers the choices you make once: the model, the image tag, the music server and the integrations. The web UI explains the rest in place.</p>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <p class="eyebrow">Guide</p>
+        <h1>Get MelodyBrain running.</h1>
+        <p>The choices you make once: the model, the image tag, the music server and the integrations.</p>
+      </div>
+    </section>
 
-      <section>
-        <h2>Choose a model</h2>
-        <p>Lite covers 1,000,000 tracks with 64 dimensions. It downloads at about 255 MB, unpacks to 542 MB and fits a small home server. Deep covers 5,000,000 tracks with 128 dimensions and is meant for larger libraries and deeper cuts. Deep is not on the public dataset yet; the same model manager installs it when the bundle is published.</p>
-        <p>Install or switch a model in Settings, Model. The download happens in the background and the new bundle is swapped in without a restart.</p>
-      </section>
+    <div class="container guide-layout">
+      <aside class="toc">
+        <p>On this page</p>
+        <nav aria-label="Guide sections">
+          <a href="#model">Choose a model</a>
+          <a href="#channel">Stable or beta</a>
+          <a href="#server">Connect a server</a>
+          <a href="#shuffle">Smart Shuffle</a>
+          <a href="#bridge">Link MelodyBridge</a>
+          <a href="#history">Import history</a>
+          <a href="#backups">Backups and ports</a>
+          <a href="#trouble">When something looks wrong</a>
+        </nav>
+      </aside>
 
-      <section>
-        <h2><code>:latest</code> or <code>:beta</code></h2>
-        <p><code>:latest</code> points at a stable release. <code>:beta</code> follows the beta channel and may change between builds. The public dataset currently carries the Lite beta bundle, so the beta channel is the honest choice for now. A tagged release such as <code>v0.1.0-beta.1</code> also publishes its exact version tag, which is useful when you want to pin a deployment.</p>
-      </section>
+      <article>
+        <section class="guide-section" id="model">
+          <h2>Choose a model</h2>
+          <p>Lite covers 1,000,000 tracks with 64 dimensions. It downloads at about 255 MB, unpacks to 542 MB and fits a small home server. Deep covers 5,000,000 tracks with 128 dimensions and is meant for larger libraries and deeper cuts.</p>
+          <p>Install or switch a model in Settings, Model. The download happens in the background and the new bundle is swapped in without a restart.</p>
+        </section>
 
-      <section>
-        <h2>Connect Jellyfin or Navidrome</h2>
-        <p>Open Settings, Connections, pick the provider, enter the server URL and credentials, and press Test connection. Then run Sync library. MelodyBrain reads the library over the API and stores a local match cache. It never changes files and never writes to the library on its own.</p>
-        <p>For Jellyfin, an API key is enough for most setups. A user id is optional and only needed for playlists and favorites. For Navidrome, use the username and password of a normal account; the OpenSubsonic API is used read only.</p>
-        <p>Inside Docker, use the service name or host address. A Jellyfin on the host is reachable through <code>host.docker.internal</code> in the full stack, or through the host IP when you run the standalone container.</p>
-      </section>
+        <section class="guide-section" id="channel">
+          <h2>Stable or beta</h2>
+          <p><code>:latest</code> points at a stable release. <code>:beta</code> follows the beta channel and may change between builds. The public dataset currently carries the Lite beta bundle, so the beta channel is the honest choice for now.</p>
+          <p>A tagged release such as <code>v0.1.0-beta.1</code> also publishes its exact version tag, which is useful when you want to pin a deployment.</p>
+        </section>
 
-      <section>
-        <h2>Smart Shuffle or Live Autoplay</h2>
-        <p>Smart Shuffle is the universal path. Pick a playlist in Playlist extender, set how often a discovery should appear, preview the result and save it as a separate <code>(Smart Shuffle)</code> playlist. It works with Jellyfin, Finamp, Symfonium and Navidrome. The original playlist is never modified.</p>
-        <p>Live Autoplay only works on Jellyfin sessions that report media control, such as Jellyfin Web or a compatible client. When the current track passes halfway, MelodyBrain adds a few matching tracks to the session. It stays off by default and keeps a per-session cooldown. Missing discoveries can be prefetched through MelodyBridge within a daily limit you set.</p>
-      </section>
+        <section class="guide-section" id="server">
+          <h2>Connect Jellyfin or Navidrome</h2>
+          <p>Open Settings, Connections, pick the provider, enter the server URL and credentials, and press Test connection. Then run Sync library. MelodyBrain reads the library over the API and stores a local match cache. It never changes files and never writes to the library on its own.</p>
+          <p>For Jellyfin, an API key is enough for most setups. A user id is optional and only needed for playlists and favorites. For Navidrome, use the username and password of a normal account; the OpenSubsonic API is used read only.</p>
+          <p>Inside Docker, use the service name or host address. A Jellyfin on the host is reachable through <code>host.docker.internal</code> in the full stack, or through the host IP when you run the standalone container.</p>
+        </section>
 
-      <section>
-        <h2>Link MelodyBridge</h2>
-        <p>MelodyBridge downloads missing tracks and manages the Jellyfin library. In its web UI, create an API key under Advanced, API access. In MelodyBrain, open Settings, Connections, choose MelodyBridge as the downloader, use <code>http://melodybridge:3333</code> in the full stack, and paste the key.</p>
-        <p>The Import from MelodyBridge button copies the shared Jellyfin or Navidrome connection. MelodyBridge only returns real credentials when credential export is enabled in its Advanced settings, or when the container has <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true</code>. The full stack enables it for you.</p>
-        <p>Downloads land in the MelodyBridge <code>Downloads</code> playlist. Favorites and playlist additions stay permanently; unused previews are removed by the retention rule. The Sync to MelodyBridge button does the reverse and sends this MelodyBrain connection to the bridge. Leave Replace existing off unless you mean to overwrite the bridge default.</p>
-      </section>
+        <section class="guide-section" id="shuffle">
+          <h2>Smart Shuffle or Live Autoplay</h2>
+          <p>Smart Shuffle is the universal path. Pick a playlist in Playlist extender, set how often a discovery should appear, preview the result and save it as a separate <code>(Smart Shuffle)</code> playlist. It works with Jellyfin, Finamp, Symfonium and Navidrome. The original playlist is never modified.</p>
+          <p>Live Autoplay only works on Jellyfin sessions that report media control, such as Jellyfin Web or a compatible client. When the current track passes halfway, MelodyBrain adds a few matching tracks to the session. It stays off by default and keeps a per-session cooldown.</p>
+        </section>
 
-      <section>
-        <h2>Import listening history</h2>
-        <p>Open Taste &amp; activity, Import listening history. A Spotify Extended Streaming History zip can be uploaded as downloaded, even when it contains several <code>Streaming_History_Audio_*.json</code> files. Plain <code>.json</code> and <code>.csv</code> files work too. For ListenBrainz, enter a public username and a listen count; no token is needed for public listens.</p>
-        <p>Uploads are matched against the local model. A file that matches nothing is reported, not silently dropped. Imported plays count as synced plays in the taste profile and feed the same reranker as live plays.</p>
-      </section>
+        <section class="guide-section" id="bridge">
+          <h2>Link MelodyBridge</h2>
+          <p>MelodyBridge downloads missing tracks and manages the Jellyfin library. In its web UI, create an API key under Advanced, API access. In MelodyBrain, open Settings, Connections, choose MelodyBridge as the downloader, use <code>http://melodybridge:3333</code> in the full stack, and paste the key.</p>
+          <p>The Import from MelodyBridge button copies the shared Jellyfin or Navidrome connection. MelodyBridge only returns real credentials when credential export is enabled, or when the container has <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true</code>. The full stack enables it for you.</p>
+          <div class="note"><strong>Downloads cleanup.</strong> Missing tracks land in the MelodyBridge Downloads playlist. Favorites and playlist additions stay; unused previews are removed by the retention rule.</div>
+        </section>
 
-      <section>
-        <h2>Backups, ports and time</h2>
-        <p>MelodyBrain keeps everything in <code>./data</code> and <code>./models</code>. The full stack also keeps <code>./melodybridge/data</code>. Stop the containers and copy those folders for a backup.</p>
-        <p>Both compose files bind to <code>127.0.0.1</code>. Use a reverse proxy with TLS when you want access from outside the machine. The containers run as an unprivileged user; the install notes show how to give that user access to the host folders.</p>
-        <p>Set <code>TZ</code> to an IANA zone such as <code>Europe/Brussels</code>. The scheduler and the time-of-day reranker use it. UTC is the fallback when it is unset.</p>
-      </section>
+        <section class="guide-section" id="history">
+          <h2>Import listening history</h2>
+          <p>Open Taste &amp; activity, Import listening history. A Spotify Extended Streaming History zip can be uploaded as downloaded, even when it contains several <code>Streaming_History_Audio_*.json</code> files. Plain <code>.json</code> and <code>.csv</code> files work too.</p>
+          <p>For ListenBrainz, enter a public username and a listen count; no token is needed for public listens. Uploads are matched against the local model, and a file that matches nothing is reported, not silently dropped.</p>
+        </section>
 
-      <section>
-        <h2>When something looks wrong</h2>
-        <ul>
-          <li>The web UI opens but radio returns an error: install a model in Settings, Model first. A fresh install starts without one.</li>
-          <li>Library sync matches nothing: check the server URL and credentials, and confirm the provider is set to Jellyfin or Navidrome.</li>
-          <li>MelodyBridge import says credentials are masked: enable credential export in MelodyBridge Advanced settings, or set the environment variable and restart.</li>
-          <li>Downloads never leave the queue: test the downloader connection and check the target playlist in MelodyBridge.</li>
-        </ul>
-      </section>
+        <section class="guide-section" id="backups">
+          <h2>Backups and ports</h2>
+          <p>MelodyBrain keeps everything in <code>./data</code> and <code>./models</code>. The full stack also keeps <code>./melodybridge/data</code>. Stop the containers and copy those folders for a backup.</p>
+          <p>Both compose options bind to <code>127.0.0.1</code>. Use a reverse proxy with TLS when you want access from outside the machine. The container entrypoint gives the data and model folders to <code>PUID:PGID</code>, so no manual <code>mkdir</code> or <code>chown</code> is needed.</p>
+          <p>Set <code>TZ</code> to an IANA zone such as <code>Europe/Brussels</code>. The scheduler and the time-of-day reranker use it. UTC is the fallback when it is unset.</p>
+        </section>
 
-      <p class="back-link"><a href="/">Back to the overview</a></p>
+        <section class="guide-section" id="trouble">
+          <h2>When something looks wrong</h2>
+          <ul>
+            <li>The web UI opens but radio returns an error: install a model in Settings, Model first.</li>
+            <li>Library sync matches nothing: check the server URL and credentials, and confirm the provider is Jellyfin or Navidrome.</li>
+            <li>MelodyBridge import says credentials are masked: enable credential export in MelodyBridge Advanced settings, or set the environment variable and restart.</li>
+            <li>Downloads never leave the queue: test the downloader connection and check the target playlist in MelodyBridge.</li>
+          </ul>
+        </section>
+      </article>
     </div>
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-row">
-      <p>MelodyBrain - open source, AGPL v3.</p>
-      <nav aria-label="Footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="https://brain.melodybridge.app">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="24" height="24" rx="5.5" fill="#E6F4F2"/>
+          <g fill="none" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9.3 4.7a3 3 0 0 0-2.8 2.1 3.2 3.2 0 0 0-1.8 5.5 3.2 3.2 0 0 0 2.6 5.5 3 3 0 0 0 4-1.6V6.2a2 2 0 0 0-2-1.5Z"/>
+            <path d="M14.7 4.7a3 3 0 0 1 2.8 2.1 3.2 3.2 0 0 1 1.8 5.5 3.2 3.2 0 0 1-2.6 5.5 3 3 0 0 1-4-1.6V6.2a2 2 0 0 1 2-1.5Z"/>
+          </g>
+        </svg>
+        MelodyBrain
+      </a>
+      <nav class="footer-links" aria-label="Project links">
         <a href="guide.html">Guide</a>
-        <a href="https://github.com/warreth/melodybrain/blob/main/docs/installation.md">Docs</a>
-        <a href="https://github.com/warreth/melodybridge" rel="noopener">MelodyBridge</a>
-        <a href="https://github.com/warreth/melodybrain" rel="noopener">GitHub</a>
+        <a href="https://github.com/warreth/MelodyBrain">GitHub</a>
+        <a href="https://huggingface.co/datasets/wa-th/melodybrain-models">Hugging Face</a>
+        <a href="https://melodybridge.app">MelodyBridge</a>
       </nav>
+      <p class="footer-note">AGPL v3 code. CC BY-NC-SA 4.0 models.</p>
     </div>
   </footer>
 </body>

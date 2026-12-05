@@ -1243,7 +1243,7 @@ async function testDownloaderConnection() {
 async function syncLibrary() {
   const button = $("#sync-library-button");
   setBusy(button, true, "Syncing");
-  setStatus($("#music-status"), "Reading the library and matching tracks to the brain.", "loading");
+  setStatus($("#music-status"), "Reading the library and matching tracks to the local model.", "loading");
   try {
     const result = await api.syncLibrary();
     setStatus($("#music-status"), `${result.matched} of ${result.total} tracks matched from ${result.provider}.`, "success");

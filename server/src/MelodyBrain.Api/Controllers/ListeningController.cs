@@ -94,7 +94,7 @@ public sealed class ListeningController : ControllerBase
             return BadRequest(new HistoryImportResult
             {
                 Ok = false,
-                Message = "Choose a JSON or CSV file to import.",
+                Message = "Choose a .zip, .json or .csv file to import.",
             });
         }
         await using var stream = file.OpenReadStream();

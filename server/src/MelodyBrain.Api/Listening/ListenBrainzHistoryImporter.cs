@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -7,6 +8,15 @@ using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Listening;
+
+public sealed record HistoryImportLimits
+{
+    public int MaxEntries { get; init; } = 200;
+    public long MaxTotalUncompressedBytes { get; init; } = 200L * 1024 * 1024;
+    public long MaxEntryUncompressedBytes { get; init; } = 50L * 1024 * 1024;
+    public long MaxInputBytes { get; init; } = 50L * 1024 * 1024;
+    public int MaxPlays { get; init; } = 10_000;
+}
 
 public sealed class ListenBrainzHistoryImporter
 {
@@ -143,9 +153,52 @@ public sealed class ListenBrainzHistoryImporter
     public async Task<HistoryImportResult> ImportFileAsync(
         Stream stream,
         string fileName,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        HistoryImportLimits? limits = null)
     {
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        limits ??= new HistoryImportLimits();
+        var safeName = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            safeName = "history";
+        }
+
+        using var buffer = new MemoryStream();
+        var copied = await CopyWithLimitAsync(
+            stream, buffer, limits.MaxInputBytes, cancellationToken);
+        if (!copied)
+        {
+            return new HistoryImportResult
+            {
+                Ok = false,
+                Message = $"The upload is larger than {FormatMegabytes(limits.MaxInputBytes)}.",
+            };
+        }
+        if (buffer.Length == 0)
+        {
+            return new HistoryImportResult { Ok = false, Message = "The uploaded file is empty." };
+        }
+        buffer.Position = 0;
+
+        if (safeName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || IsZip(buffer))
+        {
+            buffer.Position = 0;
+            try
+            {
+                return await ImportZipAsync(buffer, safeName, limits, cancellationToken);
+            }
+            catch (InvalidDataException)
+            {
+                return new HistoryImportResult
+                {
+                    Ok = false,
+                    Message = "The zip file could not be read.",
+                };
+            }
+        }
+
+        using var reader = new StreamReader(
+            buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         var text = await reader.ReadToEndAsync(cancellationToken);
         if (text.Length == 0)
         {
@@ -155,7 +208,7 @@ public sealed class ListenBrainzHistoryImporter
         try
         {
             var trimmed = text.TrimStart();
-            if (fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            if (safeName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                 || trimmed.StartsWith('[')
                 || trimmed.StartsWith('{'))
             {
@@ -170,6 +223,137 @@ public sealed class ListenBrainzHistoryImporter
         {
             return new HistoryImportResult { Ok = false, Message = "The JSON file could not be parsed." };
         }
+        return ImportPlays(plays, safeName);
+    }
+
+    private async Task<HistoryImportResult> ImportZipAsync(
+        MemoryStream buffer,
+        string fileName,
+        HistoryImportLimits limits,
+        CancellationToken cancellationToken)
+    {
+        ZipArchive archive;
+        try
+        {
+            archive = new ZipArchive(buffer, ZipArchiveMode.Read, leaveOpen: true);
+        }
+        catch (InvalidDataException)
+        {
+            return new HistoryImportResult
+            {
+                Ok = false,
+                Message = "The zip file could not be read.",
+            };
+        }
+
+        using (archive)
+        {
+            if (archive.Entries.Count > limits.MaxEntries)
+            {
+                return new HistoryImportResult
+                {
+                    Ok = false,
+                    Message = $"The zip has more than {limits.MaxEntries} entries.",
+                };
+            }
+
+            var plays = new List<ImportedPlay>();
+            var textFiles = 0;
+            long declaredBytes = 0;
+            foreach (var entry in archive.Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrEmpty(entry.Name) || !IsSafeEntryName(entry.FullName))
+                {
+                    continue;
+                }
+                if (!IsHistoryFile(entry.Name))
+                {
+                    continue;
+                }
+                if (entry.Length > limits.MaxEntryUncompressedBytes)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = $"{entry.FullName} is larger than "
+                                  + $"{FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
+                    };
+                }
+                declaredBytes += entry.Length;
+                if (declaredBytes > limits.MaxTotalUncompressedBytes)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = "The zip expands beyond the "
+                                  + $"{FormatMegabytes(limits.MaxTotalUncompressedBytes)} "
+                                  + "safety limit.",
+                    };
+                }
+
+                using var entryStream = entry.Open();
+                using var entryBuffer = new MemoryStream();
+                var copied = await CopyWithLimitAsync(
+                    entryStream,
+                    entryBuffer,
+                    limits.MaxEntryUncompressedBytes,
+                    cancellationToken);
+                if (!copied)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = $"{entry.FullName} is larger than "
+                                  + $"{FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
+                    };
+                }
+                textFiles++;
+                entryBuffer.Position = 0;
+                using var reader = new StreamReader(
+                    entryBuffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                var text = await reader.ReadToEndAsync(cancellationToken);
+                try
+                {
+                    if (entry.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        plays.AddRange(ParseJson(text.TrimStart()));
+                    }
+                    else
+                    {
+                        plays.AddRange(ParseCsv(text));
+                    }
+                }
+                catch (JsonException)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = $"{entry.FullName} could not be parsed as JSON.",
+                    };
+                }
+                if (plays.Count >= limits.MaxPlays)
+                {
+                    break;
+                }
+            }
+
+            if (textFiles == 0)
+            {
+                return new HistoryImportResult
+                {
+                    Ok = false,
+                    Message = "The zip has no .json or .csv files to import.",
+                };
+            }
+            return ImportPlays(
+                plays,
+                textFiles == 1 ? fileName : $"{textFiles} files in {fileName}");
+        }
+    }
+
+    private HistoryImportResult ImportPlays(IEnumerable<ImportedPlay> plays, string source)
+    {
         using var lease = _store.Acquire();
         var snapshot = lease.Snapshot;
         var imported = 0;
@@ -192,10 +376,74 @@ public sealed class ListenBrainzHistoryImporter
             Matched = imported,
             Skipped = skipped,
             Message = imported > 0
-                ? $"Imported {imported} plays from {fileName}."
+                ? $"Imported {imported} {(imported == 1 ? "play" : "plays")} from {source}."
                 : "No plays in the file matched the local model.",
         };
     }
+
+    private static async Task<bool> CopyWithLimitAsync(
+        Stream source,
+        Stream destination,
+        long limit,
+        CancellationToken cancellationToken)
+    {
+        var buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer, cancellationToken);
+            if (read == 0)
+            {
+                return true;
+            }
+            total += read;
+            if (total > limit)
+            {
+                return false;
+            }
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+        }
+    }
+
+    private static bool IsZip(Stream stream)
+    {
+        if (!stream.CanSeek || stream.Length < 4)
+        {
+            return false;
+        }
+        var position = stream.Position;
+        Span<byte> header = stackalloc byte[4];
+        var read = stream.Read(header);
+        stream.Position = position;
+        return read == 4
+               && header[0] == 0x50
+               && header[1] == 0x4B
+               && header[2] is 0x03 or 0x05 or 0x07
+               && header[3] is 0x04 or 0x06 or 0x08;
+    }
+
+    private static bool IsHistoryFile(string name) =>
+        name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSafeEntryName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+        var normalized = name.Replace('\\', '/');
+        if (normalized.StartsWith('/') || normalized.Contains(':'))
+        {
+            return false;
+        }
+        var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 0
+               && parts.All(part => part is not "." and not "..");
+    }
+
+    private static string FormatMegabytes(long bytes) =>
+        $"{bytes / (1024 * 1024)} MB";
 
     private bool RecordPlay(
         BrainSnapshot snapshot,

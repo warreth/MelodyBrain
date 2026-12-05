@@ -1005,12 +1005,12 @@ public sealed class AppConfigStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT
-                (SELECT coalesce(max(id), 0) FROM listening_events),
-                (SELECT coalesce(max(id), 0) FROM track_feedback)
+                (SELECT count(*) || ':' || coalesce(max(id), 0) FROM listening_events),
+                (SELECT count(*) || ':' || coalesce(max(id), 0) FROM track_feedback)
             """;
         using var reader = command.ExecuteReader();
         reader.Read();
-        return $"{reader.GetInt64(0)}:{reader.GetInt64(1)}";
+        return $"{reader.GetString(0)}:{reader.GetString(1)}";
     }
 
     public IReadOnlyList<TasteArtist> GetTopListeningArtists(int limit = 8)

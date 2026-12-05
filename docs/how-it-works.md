@@ -5,9 +5,11 @@ your files and it does not replace your music server.
 
 ## The model
 
-Each release ships an offline vector index of tracks and artists. Lite covers
+MelodyBrain uses an offline vector index of tracks and artists. Lite covers
 1,000,000 tracks with 64 dimensions. Deep covers 5,000,000 tracks with 128
-dimensions. The index is read-only at runtime and inference runs on the CPU.
+dimensions. Install either one from Settings, Model; the manager downloads it,
+verifies the checksum and swaps it in without a restart. The index is read-only
+at runtime and inference runs on the CPU.
 
 A seed track is resolved to a track id, then the local index returns nearby
 tracks. A second stage ranks those candidates with your own history and

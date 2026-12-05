@@ -50,8 +50,11 @@ MelodyBrain.Api
 - `queue_actions` for live queue attempts.
 - `listening_sync_state` for play count deduplication.
 
-The model bundle is separate and read-only. `BrainStore` holds a reference
-counted snapshot so an update can swap in a new bundle while old requests finish.
+The model bundle is separate and read-only at runtime. `BrainStore` holds a
+reference counted snapshot so an update can swap in a new bundle while old
+requests finish. On a fresh install there is no snapshot: the API still starts,
+`/api/model` reports `not installed`, model-dependent endpoints answer `503`, and
+the model manager downloads and hot-swaps the first bundle from Settings, Model.
 
 ## Integration contract
 
@@ -78,3 +81,8 @@ the `edge` tag. Stable tags publish `latest`, the exact version and the major
 and minor aliases. Prerelease tags publish `beta` and the exact prerelease
 version, never `latest`. The site is deployed to GitHub Pages with
 `site/CNAME` set to `brain.melodybridge.app`.
+
+`appsettings.Production.json` points the updater at the public model dataset and
+uses `/app/models` for installed bundles. The public dataset currently publishes
+the beta manifest, so the first-run channel is beta. The model manager can switch
+to stable once a stable manifest exists.

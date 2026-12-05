@@ -21,8 +21,11 @@ local dev manifest. Override with:
 MELODYBRAIN_MODEL_PATH=/absolute/path/to/bundle dotnet run --project src/MelodyBrain.Api
 ```
 
-Tier and updater settings live under `Model` and `Updater` in
-`src/MelodyBrain.Api/appsettings.json`.
+If the path does not exist, the API still starts: the web UI reports that no
+model is installed and Settings, Model can download one. Tier and updater
+settings live under `Model` and `Updater` in
+`src/MelodyBrain.Api/appsettings.json`. The production appsettings use the
+public model dataset and `/app/models`.
 
 ## Endpoints
 
@@ -109,19 +112,26 @@ The web app has three working views: Discover, Playlist extender and Settings. I
 From the repository root:
 
 ```bash
-cp .env.example .env
 docker compose up -d
 ```
 
-The default compose file pulls `ghcr.io/warreth/melodybrain:latest`. The app
-listens on `MELODYBRAIN_BIND:MELODYBRAIN_PORT`, which defaults to
-`127.0.0.1:8080`. MelodyBridge is optional and uses the `bridge` profile:
-`docker compose --profile bridge up -d`. Set `DOWNLOADER_URL` to
-`http://melodybridge:3333` or configure it in Settings.
+The compose file pulls `ghcr.io/warreth/melodybrain:latest` and starts on
+`127.0.0.1:8080`. Open the UI and install Lite or Deep in Settings, Model. The
+model manager downloads the public beta bundle and hot-swaps it.
+
+MelodyBridge starts by default. Remove its service if you already run it or use
+your own downloader. Create the API key in the MelodyBridge UI and paste it in
+MelodyBrain Settings, Connections; the endpoint is prefilled with
+`http://melodybridge:3333`.
 
 The published image is `linux/amd64` because the current USearch NuGet package
-only ships `linux-x64` native binaries. To build locally, uncomment the build
-block in `docker-compose.yml` and run `docker compose up -d --build`.
+only ships `linux-x64` native binaries. To build locally:
+
+```bash
+docker build -t melodybrain:local ./server
+```
+
+Then point the compose image at `melodybrain:local`.
 
 The runtime image is Debian `bookworm-slim` and installs the native USearch
 runtime dependencies explicitly. It runs as the unprivileged `app` user. The

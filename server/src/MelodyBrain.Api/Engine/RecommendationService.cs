@@ -50,18 +50,27 @@ public sealed class RecommendationService
 
         var history = ResolveHistory(snapshot, request.RecentHistory, warnings);
         var options = BuildOptions(request, history, request.LibraryTrackIds, request.RecentTrackIds, seeds);
+        var vectors = seeds.Select(seed => seed.Vector).ToArray();
         var candidates = GatherCandidates(
             snapshot,
-            seeds.Select(seed => seed.Vector).ToArray(),
+            vectors,
             options,
             useMaximumScore: false,
             minPerVector: seeds.Any(seed => seed.Track is null) ? 100 : 0);
         candidates = ApplyPersonalization(snapshot, candidates, options);
-        var items = SelectDiverse(candidates, options.Limit, preserveOrder: true);
-        if (items.Count < options.Limit)
-        {
-            warnings.Add($"Only {items.Count} tracks passed the diversity and filtering rules.");
-        }
+        var items = SelectWithFallback(
+            candidates,
+            () => ApplyPersonalization(
+                snapshot,
+                GatherCandidates(
+                    snapshot,
+                    vectors,
+                    options,
+                    useMaximumScore: false,
+                    minPerVector: 350),
+                options),
+            options.Limit,
+            warnings);
         return BuildResponse("radio", snapshot, seeds, items, stopwatch, warnings, null);
     }
 
@@ -82,30 +91,39 @@ public sealed class RecommendationService
         var clusterCount = Math.Clamp(request.Clusters ?? Math.Min(3, seeds.Count), 1, 3);
         clusterCount = Math.Min(clusterCount, seeds.Count);
         var kmeans = KMeans.Fit(seeds.Select(seed => seed.Vector).ToArray(), clusterCount);
-        var candidates = new List<Candidate>();
         var minPerVector = seeds.Any(seed => seed.Track is null) ? 100 : 0;
-        for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
+
+        List<Candidate> GatherClusters(int minimum)
         {
-            var clusterSeeds = new[] { kmeans.Centroids[cluster] };
-            var clusterCandidates = GatherCandidates(
-                snapshot,
-                clusterSeeds,
-                options,
-                useMaximumScore: true,
-                minPerVector: minPerVector);
-            foreach (var candidate in clusterCandidates)
+            var found = new List<Candidate>();
+            for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
             {
-                candidate.Reason = $"cluster {cluster + 1}";
+                var clusterSeeds = new[] { kmeans.Centroids[cluster] };
+                var clusterCandidates = GatherCandidates(
+                    snapshot,
+                    clusterSeeds,
+                    options,
+                    useMaximumScore: true,
+                    minPerVector: minimum);
+                foreach (var candidate in clusterCandidates)
+                {
+                    candidate.Reason = $"cluster {cluster + 1}";
+                }
+                found.AddRange(clusterCandidates);
             }
-            candidates.AddRange(clusterCandidates);
+            return found
+                .GroupBy(candidate => candidate.Track.TrackId)
+                .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
+                .ToList();
         }
 
-        var merged = candidates
-            .GroupBy(candidate => candidate.Track.TrackId)
-            .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
-            .ToList();
+        var merged = GatherClusters(minPerVector);
         merged = ApplyPersonalization(snapshot, merged, options);
-        var items = SelectDiverse(merged, options.Limit, preserveOrder: true);
+        var items = SelectWithFallback(
+            merged,
+            () => ApplyPersonalization(snapshot, GatherClusters(350), options),
+            options.Limit,
+            warnings);
         return BuildResponse(
             "playlist-extend", snapshot, seeds, items, stopwatch, warnings, kmeans.Clusters);
     }
@@ -142,11 +160,20 @@ public sealed class RecommendationService
             useMaximumScore: true,
             extraExcluded: historyIds);
         candidates = ApplyPersonalization(snapshot, candidates, options);
-        var items = SelectDiverse(candidates, options.Limit, preserveOrder: true);
-        if (items.Count < options.Limit)
-        {
-            warnings.Add($"Only {items.Count} unknown tracks were available outside the current library/history.");
-        }
+        var items = SelectWithFallback(
+            candidates,
+            () => ApplyPersonalization(
+                snapshot,
+                GatherCandidates(
+                    snapshot,
+                    new[] { centroid },
+                    options,
+                    useMaximumScore: true,
+                    extraExcluded: historyIds,
+                    minPerVector: 350),
+                options),
+            options.Limit,
+            warnings);
         return BuildResponse(
             "discover-weekly", snapshot, Array.Empty<ResolvedSeed>(), items, stopwatch, warnings, null);
     }
@@ -215,7 +242,11 @@ public sealed class RecommendationService
                 request.UsePersonalization,
                 request.AllowRecentPlayed);
             knownCandidates = ApplyPersonalization(snapshot, knownCandidates, knownOptions);
-            var knownItems = SelectDiverse(knownCandidates, knownTarget, preserveOrder: true);
+            var knownItems = SelectWithFallback(
+                knownCandidates,
+                () => knownCandidates,
+                knownTarget,
+                warnings);
             var newTarget = Math.Max(0, tracksPerMix - knownItems.Count);
 
             var options = new RequestOptions(
@@ -240,7 +271,20 @@ public sealed class RecommendationService
                 candidate.Reason = "new";
             }
             newCandidates = ApplyPersonalization(snapshot, newCandidates, options);
-            var newItems = SelectDiverse(newCandidates, newTarget, preserveOrder: true).ToList();
+            var newItems = SelectWithFallback(
+                newCandidates,
+                () => ApplyPersonalization(
+                    snapshot,
+                    GatherCandidates(
+                        snapshot,
+                        new[] { centroid },
+                        options,
+                        useMaximumScore: true,
+                        extraExcluded: historyIds,
+                        minPerVector: 350),
+                    options),
+                newTarget,
+                warnings);
 
             var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
             var mix = new DailyMixResult
@@ -494,7 +538,9 @@ public sealed class RecommendationService
     private static List<RecommendationItem> SelectDiverse(
         IEnumerable<Candidate> candidates,
         int limit,
-        bool preserveOrder = false)
+        bool preserveOrder = false,
+        int maxPerArtist = 2,
+        bool allowAdjacent = false)
     {
         var selected = new List<RecommendationItem>();
         if (limit <= 0)
@@ -526,10 +572,11 @@ public sealed class RecommendationService
                 var artistKey = DiversityKey(candidate.Track);
                 var artistId = candidate.Track.ArtistId;
                 if (selectedIds.Contains(candidate.Track.TrackId)
-                    || perArtistKey.GetValueOrDefault(artistKey) >= 2
-                    || perArtistId.GetValueOrDefault(artistId) >= 2
-                    || artistKey == previousArtistKey
-                    || artistId == previousArtistId)
+                    || (maxPerArtist > 0
+                        && (perArtistKey.GetValueOrDefault(artistKey) >= maxPerArtist
+                            || perArtistId.GetValueOrDefault(artistId) >= maxPerArtist))
+                    || (!allowAdjacent
+                        && (artistKey == previousArtistKey || artistId == previousArtistId)))
                 {
                     index++;
                     continue;
@@ -547,6 +594,44 @@ public sealed class RecommendationService
             {
                 break;
             }
+        }
+        return selected;
+    }
+
+    private static List<RecommendationItem> SelectWithFallback(
+        IReadOnlyList<Candidate> initial,
+        Func<IReadOnlyList<Candidate>> expand,
+        int limit,
+        List<string> warnings)
+    {
+        var selected = SelectDiverse(initial, limit, preserveOrder: true);
+        if (selected.Count >= limit)
+        {
+            return selected;
+        }
+
+        var expanded = expand();
+        foreach (var maxPerArtist in new[] { 2, 3, 4, 0 })
+        {
+            var attempt = SelectDiverse(
+                expanded,
+                limit,
+                preserveOrder: true,
+                maxPerArtist,
+                allowAdjacent: maxPerArtist == 0);
+            if (attempt.Count > selected.Count)
+            {
+                selected = attempt;
+            }
+            if (selected.Count >= limit)
+            {
+                break;
+            }
+        }
+        if (selected.Count < limit)
+        {
+            warnings.Add(
+                $"Only {selected.Count} tracks passed the diversity and filtering rules.");
         }
         return selected;
     }

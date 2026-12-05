@@ -142,6 +142,26 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Radio_FillsShortDiversityResultWithRelaxedArtistLimit()
+    {
+        var response = await _client.PostAsJsonAsync("/api/recommend/radio", new RadioRequest
+        {
+            Seeds = [new SeedInput { TrackId = 253 }],
+            Limit = 30,
+            GenreFilter = "trip hop",
+            Adventure = 0.5,
+        });
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<RecommendationResponse>();
+
+        Assert.NotNull(result);
+        Assert.Equal(30, result.Items.Count);
+        Assert.Equal(
+            result.Items.Count,
+            result.Items.Select(item => item.TrackId).Distinct().Count());
+    }
+
+    [Fact]
     public async Task AdventureSlider_ShiftsTowardNiche()
     {
         var mainstream = await _client.PostAsJsonAsync("/api/recommend/radio", new RadioRequest

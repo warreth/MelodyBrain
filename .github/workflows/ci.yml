@@ -118,6 +118,12 @@ jobs:
         run: |
           node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/app.js
           node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/api.js
+          node --check site/install-modal.js
+
+      - name: Check the shared UI and static site
+        run: |
+          bash scripts/sync-shared-ui.sh --check
+          node scripts/check-site.mjs
           node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/theme.js
           node --check site/app.js
 

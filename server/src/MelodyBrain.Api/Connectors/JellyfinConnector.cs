@@ -273,24 +273,24 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
         var remove = current.Where(item => !wanted.Contains(item.TrackId))
             .Select(item => item.ItemId)
             .ToArray();
-        if (remove.Length > 0)
+        foreach (var chunk in remove.Chunk(200))
         {
             using var delete = CreateRequest(
                 HttpMethod.Delete,
                 $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items",
-                ("entryIds", string.Join(',', remove)));
+                ("entryIds", string.Join(',', chunk)));
             using var response = await _http.SendAsync(delete, cancellationToken);
             await EnsureSuccessAsync(response, cancellationToken);
         }
 
         var existing = current.Select(item => item.TrackId).ToHashSet(StringComparer.Ordinal);
         var add = trackIds.Where(id => !existing.Contains(id)).Distinct(StringComparer.Ordinal).ToArray();
-        if (add.Length > 0)
+        foreach (var chunk in add.Chunk(200))
         {
             using var request = CreateRequest(
                 HttpMethod.Post,
                 $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items",
-                ("ids", string.Join(',', add)));
+                ("ids", string.Join(',', chunk)));
             using var response = await _http.SendAsync(request, cancellationToken);
             await EnsureSuccessAsync(response, cancellationToken);
         }

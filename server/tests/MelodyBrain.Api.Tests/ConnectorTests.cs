@@ -253,6 +253,18 @@ public sealed class ConnectorTests
 
         Assert.Equal(1001, playlist.Tracks.Count);
         Assert.Equal("track-1000", playlist.Tracks[^1].ServerId);
+
+        var replacement = Enumerable.Range(0, 1001)
+            .Select(index => $"new-{index}")
+            .ToList();
+        await connector.UpdatePlaylistAsync("p1", replacement);
+
+        Assert.True(handler.Requests.Count(request =>
+            request.Method == HttpMethod.Delete
+            && request.RequestUri!.AbsolutePath == "/Playlists/p1/Items") > 1);
+        Assert.True(handler.Requests.Count(request =>
+            request.Method == HttpMethod.Post
+            && request.RequestUri!.AbsolutePath == "/Playlists/p1/Items") > 1);
     }
 
     [Fact]

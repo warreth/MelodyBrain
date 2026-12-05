@@ -59,8 +59,8 @@ Measured on Lite beta with 1,000,000 tracks and 64 dimensions:
 
 - 255 MB download, 542 MB unpacked.
 - 62.1% ISRC coverage and 78.2% tag coverage.
-- 3.4 ms p50 and 9.1 ms p95 seed resolution on local loopback.
-- About 410 MB peak API memory.
+- 3.6 ms p50 and 9.2 ms p95 seed resolution on local loopback.
+- About 421 MB peak API memory.
 
 ## Quick start
 

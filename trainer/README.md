@@ -109,8 +109,8 @@ real beta artifacts.
 
 The published Lite beta uses 1,000,000 tracks and 64 dimensions. It has 62.1%
 ISRC coverage and 78.2% tag coverage. The tar is 266,942,171 bytes, the
-unpacked bundle is 568,377,368 bytes, and the local API measured 3.4 ms p50
-and 9.1 ms p95 with about 410 MB peak RSS. See the private beta report for the
+unpacked bundle is 568,377,368 bytes, and the local API measured 3.6 ms p50
+and 9.2 ms p95 with about 421 MB peak RSS. See the private beta report for the
 full comparison with Mini.
 
 ## Bundle contract

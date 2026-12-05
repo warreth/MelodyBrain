@@ -98,8 +98,12 @@ downloads the bundle and hot-swaps it. Then add your Jellyfin or
 Navidrome server in Settings, Connections and run a library sync.
 
 Settings and models live in Docker volumes. To keep them in host folders, create
-`./data` and `./models`, make them writable by uid 1654, and replace the two
-volume lines with bind mounts.
+them and replace the two volume lines with bind mounts:
+
+```bash
+mkdir -p data models
+sudo chown -R 1654:1654 data models
+```
 
 MelodyBridge runs on <http://localhost:3333>. Open it once, create an API key in
 Advanced, API access, then choose MelodyBridge as the downloader in MelodyBrain

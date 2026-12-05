@@ -30,7 +30,12 @@ Lite is about 255 MB compressed and needs about 421 MB of API memory. Deep is
 about 2.6 GB and needs about 4 GB. Models and settings live in Docker volumes by
 default. To use host folders instead, create `./data` and `./models`, make them
 writable by uid 1654, and replace the volume lines in the compose file with bind
-mounts.
+mounts:
+
+```bash
+mkdir -p data models
+sudo chown -R 1654:1654 data models
+```
 
 ## 3. Connect a music server
 

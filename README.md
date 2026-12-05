@@ -11,7 +11,7 @@ MelodyBrain closes that gap. It ships a 1M or 5M track discovery model that runs
 offline, ranks candidates with your own plays, skips and feedback, and puts the
 result in a web UI that feels like a music app rather than a search tool.
 
-![Song Radio with real Lite model results](site/assets/screenshots/song-radio.webp)
+![Song Radio with real Lite model results](site/assets/screenshots/song-radio.png)
 
 ## What it does
 
@@ -25,7 +25,7 @@ result in a web UI that feels like a music app rather than a search tool.
 - Optional MelodyBridge integration, or any downloader that implements the open
   webhook contract, to fetch missing tracks automatically.
 
-![Taste and activity in the local web UI](site/assets/screenshots/taste-activity.webp)
+![Taste and activity in the local web UI](site/assets/screenshots/taste-activity.png)
 
 ## Models
 

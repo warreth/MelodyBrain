@@ -27,7 +27,7 @@ for site in sites:
             print(f'missing link {link}: {site}')
             failed = True
 
-for image in ('song-radio.webp', 'taste-activity.webp', 'smart-shuffle.webp'):
+for image in ('song-radio.png', 'taste-activity.png', 'smart-shuffle.png'):
     path = ROOT / 'site' / 'assets' / 'screenshots' / image
     if not path.exists() or path.stat().st_size == 0:
         print(f'missing screenshot: {path}')

@@ -28,20 +28,15 @@ public sealed class ModelController : ControllerBase
 
     [HttpGet("model")]
     [ProducesResponseType(typeof(ModelInfo), StatusCodes.Status200OK)]
-    public ActionResult<ModelInfo> GetModel()
-    {
-        using var lease = _store.Acquire();
-        return Ok(ModelInfo.FromSnapshot(lease.Snapshot));
-    }
+    public ActionResult<ModelInfo> GetModel() => Ok(_store.CurrentInfo);
 
     [HttpGet("updater/status")]
     [ProducesResponseType(typeof(ModelStatusResponse), StatusCodes.Status200OK)]
     public ActionResult<ModelStatusResponse> Status()
     {
-        using var lease = _store.Acquire();
         return Ok(new ModelStatusResponse
         {
-            Model = ModelInfo.FromSnapshot(lease.Snapshot),
+            Model = _store.CurrentInfo,
             ManifestUrl = _updaterOptions.ManifestUrl,
             ModelsRoot = _updaterOptions.ModelsRoot,
             Tier = _updaterOptions.Tier,

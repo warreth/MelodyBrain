@@ -1,4 +1,5 @@
 using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Engine;
 
 namespace MelodyBrain.Api.Automation;
 
@@ -6,15 +7,18 @@ public sealed class AutomationWorker : BackgroundService
 {
     private readonly AutomationService _automation;
     private readonly AppConfigStore _config;
+    private readonly BrainStore _store;
     private readonly ILogger<AutomationWorker> _logger;
 
     public AutomationWorker(
         AutomationService automation,
         AppConfigStore config,
+        BrainStore store,
         ILogger<AutomationWorker> logger)
     {
         _automation = automation;
         _config = config;
+        _store = store;
         _logger = logger;
     }
 
@@ -45,6 +49,10 @@ public sealed class AutomationWorker : BackgroundService
             {
                 try
                 {
+                    if (!_store.HasModel)
+                    {
+                        continue;
+                    }
                     var config = _config.GetAutomationConfig();
                     var now = DateTimeOffset.UtcNow;
                     foreach (var task in new[]

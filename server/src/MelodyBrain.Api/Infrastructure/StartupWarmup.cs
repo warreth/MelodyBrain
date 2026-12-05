@@ -1,3 +1,4 @@
+using MelodyBrain.Api.Engine;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 
@@ -7,6 +8,11 @@ public static class StartupWarmup
 {
     public static void Run(WebApplication app)
     {
+        if (!app.Services.GetRequiredService<BrainStore>().HasModel)
+        {
+            return;
+        }
+
         var server = app.Services.GetRequiredService<IServer>();
         var addresses = server.Features.Get<IServerAddressesFeature>()?.Addresses;
         var baseUrl = addresses?

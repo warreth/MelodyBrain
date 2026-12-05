@@ -81,8 +81,17 @@ builder.Services.AddSingleton<BrainStore>(services =>
         }
     }
 
-    var path = PathHelpers.ResolveBundlePath(configured, environment.ContentRootPath);
-    return new BrainStore(path);
+    string path;
+    try
+    {
+        path = PathHelpers.ResolveBundlePath(configured, environment.ContentRootPath);
+    }
+    catch (DirectoryNotFoundException)
+    {
+        // First run: the UI installs a model into the models root.
+        path = PathHelpers.ResolvePath(configured, environment.ContentRootPath);
+    }
+    return new BrainStore(path, services.GetService<ILogger<BrainStore>>());
 });
 builder.Services.AddSingleton<TrackResolver>();
 builder.Services.AddSingleton<RecommendationService>();
@@ -129,8 +138,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
 
 var app = builder.Build();
 
-using (var warmLease = app.Services.GetRequiredService<BrainStore>().Acquire())
+var modelStore = app.Services.GetRequiredService<BrainStore>();
+if (modelStore.HasModel)
 {
+    using var warmLease = modelStore.Acquire();
     warmLease.Snapshot.Prewarm();
 }
 
@@ -211,6 +222,27 @@ app.UseExceptionHandler(errorApp =>
     });
 });
 
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (ModelNotInstalledException)
+    {
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        context.Response.ContentType = "application/problem+json";
+        await context.Response.WriteAsJsonAsync(new
+        {
+            type = "about:blank",
+            title = "Model not installed",
+            status = StatusCodes.Status503ServiceUnavailable,
+            detail = "Install a Lite or Deep model in Settings, Model.",
+            traceId = Activity.Current?.Id ?? context.TraceIdentifier,
+        });
+    }
+});
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseSwagger();
@@ -224,11 +256,10 @@ app.MapControllers();
 app.Lifetime.ApplicationStarted.Register(() => StartupWarmup.Run(app));
 app.MapGet("/health", (BrainStore store, IHostEnvironment environment) =>
 {
-    using var lease = store.Acquire();
     return Results.Ok(new HealthResponse
     {
         Status = "ok",
-        Model = ModelInfo.FromSnapshot(lease.Snapshot),
+        Model = store.CurrentInfo,
         UptimeSeconds = (long)(DateTimeOffset.UtcNow - System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()).TotalSeconds,
     });
 });

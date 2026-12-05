@@ -334,3 +334,99 @@ public sealed class ApiIntegrationTests : IClassFixture<ApiFactory>
         Assert.Contains("/api/tracks/resolve", swaggerJson);
     }
 }
+
+public sealed class NoModelApiFactory : WebApplicationFactory<Program>
+{
+    public string ModelsRoot { get; } = Path.Combine(Path.GetTempPath(), $"melodybrain-empty-models-{Guid.NewGuid():N}");
+    public string ConfigPath { get; } = Path.Combine(Path.GetTempPath(), $"melodybrain-empty-config-{Guid.NewGuid():N}", "app_config.sqlite");
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseContentRoot(Path.Combine(TestPaths.RepoRoot, "server", "src", "MelodyBrain.Api"));
+        builder.UseSetting("Model:Path", Path.Combine(ModelsRoot, "missing"));
+        builder.UseSetting("Updater:ManifestUrl", TestPaths.DevManifest);
+        builder.UseSetting("Updater:ModelsRoot", ModelsRoot);
+        builder.UseSetting("Updater:Tier", "lite");
+        builder.UseSetting("Updater:Channel", "stable");
+        builder.UseSetting("Config:Path", ConfigPath);
+        builder.UseEnvironment("Testing");
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        foreach (var path in new[] { ModelsRoot, Path.GetDirectoryName(ConfigPath) })
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            {
+                continue;
+            }
+            try
+            {
+                Directory.Delete(path, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Test cleanup must not mask the actual assertion result.
+            }
+        }
+    }
+}
+
+public sealed class ModelBootstrapTests
+{
+    [Fact]
+    public async Task MissingModelStartsAndReportsPlaceholder()
+    {
+        using var factory = new NoModelApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/api/model");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var model = await response.Content.ReadFromJsonAsync<ModelInfo>();
+        Assert.NotNull(model);
+        Assert.Equal("not installed", model.Version);
+        Assert.Equal(0, model.Tracks);
+
+        var taste = await client.GetAsync("/api/taste");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, taste.StatusCode);
+    }
+
+    [Fact]
+    public async Task MissingModelCanBeInstalledFromManifest()
+    {
+        using var factory = new NoModelApiFactory();
+        using var client = factory.CreateClient();
+        Directory.CreateDirectory(factory.ModelsRoot);
+        var manifest = JsonSerializer.Deserialize<ManifestDocument>(
+            await File.ReadAllTextAsync(TestPaths.DevManifest));
+        Assert.NotNull(manifest);
+        var entry = manifest.Models["lite"];
+        entry.Url = new Uri(TestPaths.DevTar).AbsoluteUri;
+        var manifestPath = Path.Combine(factory.ModelsRoot, "test-manifest.json");
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifest));
+
+        var response = await client.PostAsJsonAsync("/api/updater/apply", new UpdateApplyRequest
+        {
+            ManifestUrl = manifestPath,
+            Tier = "lite",
+            Channel = "stable",
+            Force = true,
+        });
+
+        response.EnsureSuccessStatusCode();
+        var applied = await response.Content.ReadFromJsonAsync<UpdateApplyResponse>();
+        Assert.NotNull(applied);
+        Assert.True(applied.Updated);
+        var model = await client.GetFromJsonAsync<ModelInfo>("/api/model");
+        Assert.NotNull(model);
+        Assert.Equal(3701, model.Tracks);
+
+        var resolved = await client.GetAsync(
+            "/api/tracks/resolve?artist=Daft%20Punk&title=One%20More%20Time");
+        resolved.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await resolved.Content.ReadAsStringAsync());
+        Assert.True(document.RootElement.GetProperty("found").GetBoolean());
+    }
+}

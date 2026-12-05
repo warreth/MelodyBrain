@@ -1,4 +1,5 @@
 using MelodyBrain.Api.Models;
+using Microsoft.Extensions.Logging;
 
 namespace MelodyBrain.Api.Engine;
 
@@ -10,20 +11,37 @@ namespace MelodyBrain.Api.Engine;
 public sealed class BrainStore : IDisposable
 {
     private readonly SemaphoreSlim _swapLock = new(1, 1);
-    private SnapshotHolder _current;
+    private readonly string _modelPath;
+    private SnapshotHolder? _current;
     private int _disposed;
 
-    public BrainStore(string modelPath)
+    public BrainStore(string modelPath, ILogger<BrainStore>? logger = null)
     {
-        _current = new SnapshotHolder(BrainSnapshot.Load(modelPath));
+        _modelPath = Path.GetFullPath(modelPath);
+        if (TryLoad(_modelPath, logger, out var holder))
+        {
+            _current = holder;
+            return;
+        }
+        logger?.LogWarning(
+            "No model bundle is installed at {Path}. The API will start and wait for an install from the web UI.",
+            _modelPath);
     }
 
-    public string InitialPath => _current.Snapshot.RootPath;
+    public bool HasModel => Volatile.Read(ref _current) is not null;
+
+    public string InitialPath => _modelPath;
 
     public ModelInfo CurrentInfo
     {
         get
         {
+            var holder = Volatile.Read(ref _current);
+            if (holder is null)
+            {
+                return new ModelInfo(
+                    "not installed", "none", 0, 0, 0, 0, null, null, _modelPath);
+            }
             using var lease = Acquire();
             return ModelInfo.FromSnapshot(lease.Snapshot);
         }
@@ -38,7 +56,8 @@ public sealed class BrainStore : IDisposable
 
         while (true)
         {
-            var holder = Volatile.Read(ref _current);
+            var holder = Volatile.Read(ref _current)
+                         ?? throw new ModelNotInstalledException(_modelPath);
             holder.AddRef();
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -84,7 +103,7 @@ public sealed class BrainStore : IDisposable
             }
             var replacement = new SnapshotHolder(snapshot);
             var previous = Interlocked.Exchange(ref _current, replacement);
-            previous.Retire();
+            previous?.Retire();
             return ModelInfo.FromSnapshot(snapshot);
         }
         finally
@@ -99,8 +118,36 @@ public sealed class BrainStore : IDisposable
         {
             return;
         }
-        _current.Retire();
+        Interlocked.Exchange(ref _current, null)?.Retire();
         // Keep the swap semaphore alive: an in-flight updater may still release it.
+    }
+
+    private static bool TryLoad(
+        string path,
+        ILogger<BrainStore>? logger,
+        out SnapshotHolder? holder)
+    {
+        holder = null;
+        if (!Directory.Exists(path))
+        {
+            return false;
+        }
+        if (!File.Exists(Path.Combine(path, "brain.sqlite"))
+            || !File.Exists(Path.Combine(path, "vectors.usearch"))
+            || !File.Exists(Path.Combine(path, "artists.usearch")))
+        {
+            return false;
+        }
+        try
+        {
+            holder = new SnapshotHolder(BrainSnapshot.Load(path));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            logger?.LogError(exception, "Model bundle at {Path} could not be loaded", path);
+            return false;
+        }
     }
 }
 

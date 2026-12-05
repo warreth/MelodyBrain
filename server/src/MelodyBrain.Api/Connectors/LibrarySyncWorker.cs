@@ -1,4 +1,5 @@
 using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Engine;
 
 namespace MelodyBrain.Api.Connectors;
 
@@ -7,15 +8,18 @@ public sealed class LibrarySyncWorker : BackgroundService
 {
     private readonly LibrarySyncService _library;
     private readonly AppConfigStore _config;
+    private readonly BrainStore _store;
     private readonly ILogger<LibrarySyncWorker> _logger;
 
     public LibrarySyncWorker(
         LibrarySyncService library,
         AppConfigStore config,
+        BrainStore store,
         ILogger<LibrarySyncWorker> logger)
     {
         _library = library;
         _config = config;
+        _store = store;
         _logger = logger;
     }
 
@@ -31,6 +35,18 @@ public sealed class LibrarySyncWorker : BackgroundService
         }
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (!_store.HasModel)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                continue;
+            }
             try
             {
                 var settings = _config.GetSettings();

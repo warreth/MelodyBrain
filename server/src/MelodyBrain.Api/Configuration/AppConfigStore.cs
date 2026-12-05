@@ -14,14 +14,14 @@ public sealed class AppSettings
     public string? MusicServerPassword { get; set; }
     public string? MusicServerUserId { get; set; }
     public string DownloaderProvider { get; set; } = "none";
-    public string? DownloaderUrl { get; set; }
+    public string? DownloaderUrl { get; set; } = "http://melodybridge:3333";
     public string? DownloaderApiKey { get; set; }
     public string? DownloaderPublicUrl { get; set; } = "http://localhost:3333";
     public string DownloadFormat { get; set; } = "default";
     public string DownloadTarget { get; set; } = "discovery";
     public string DownloadTargetPlaylist { get; set; } = "downloads";
     public string ModelTier { get; set; } = "lite";
-    public string UpdateChannel { get; set; } = "stable";
+    public string UpdateChannel { get; set; } = "beta";
     public bool TrackingEnabled { get; set; }
     public int TrackingPollSeconds { get; set; } = 15;
     public int EarlySkipSeconds { get; set; } = 3;
@@ -52,7 +52,7 @@ public sealed class SettingsResponse
     public string DownloadTarget { get; init; } = "discovery";
     public string DownloadTargetPlaylist { get; init; } = "downloads";
     public string ModelTier { get; init; } = "lite";
-    public string UpdateChannel { get; init; } = "stable";
+    public string UpdateChannel { get; init; } = "beta";
     public bool TrackingEnabled { get; init; }
     public int TrackingPollSeconds { get; init; } = 15;
     public int EarlySkipSeconds { get; init; } = 3;
@@ -400,7 +400,7 @@ public sealed class AppConfigStore
             defaults.DownloaderApiKey = Environment.GetEnvironmentVariable("MELODYBRIDGE_API_KEY");
         }
         defaults.ModelTier = Environment.GetEnvironmentVariable("MODEL_TIER") is "deep" ? "deep" : "lite";
-        defaults.UpdateChannel = Environment.GetEnvironmentVariable("MODEL_CHANNEL") is "beta" ? "beta" : "stable";
+        defaults.UpdateChannel = Environment.GetEnvironmentVariable("MODEL_CHANNEL") is "stable" ? "stable" : "beta";
         return defaults;
     }
 

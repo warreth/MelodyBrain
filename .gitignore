@@ -4,3 +4,5 @@
 /models/
 /updater/
 /melodybridge-data/
+__pycache__/
+*.pyc

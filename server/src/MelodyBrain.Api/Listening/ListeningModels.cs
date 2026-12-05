@@ -1,0 +1,183 @@
+using MelodyBrain.Api.Connectors;
+
+namespace MelodyBrain.Api.Listening;
+
+public static class ListeningEventTypes
+{
+    public const string Completed = "completed";
+    public const string EarlySkip = "early_skip";
+    public const string MidSkip = "mid_skip";
+    public const string Replayed = "replayed";
+    public const string SyncedPlay = "synced_play";
+
+    public static bool IsValid(string? value) =>
+        value is Completed or EarlySkip or MidSkip or Replayed or SyncedPlay;
+}
+
+public static class FeedbackActions
+{
+    public const string LessLike = "less_like_this";
+    public const string ThumbsDown = "thumbs_down";
+    public const string Boost = "boost";
+    public const string Liked = "liked";
+    public const string ArtistMute = "artist_mute";
+
+    public static bool IsValid(string? value) =>
+        value is LessLike or ThumbsDown or Boost or Liked or ArtistMute;
+
+    public static bool IsNegative(string? value) =>
+        value is LessLike or ThumbsDown or ArtistMute;
+
+    public static bool IsPositive(string? value) =>
+        value is Boost or Liked;
+}
+
+public sealed class ListeningEventRecord
+{
+    public long Id { get; set; }
+    public string? ServerUserId { get; set; }
+    public long? TrackId { get; set; }
+    public string? TrackMbid { get; set; }
+    public string? ServerItemId { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? EndedAt { get; set; }
+    public int ListenedSeconds { get; set; }
+    public int? DurationSeconds { get; set; }
+    public double CompletionRatio { get; set; }
+    public string EventType { get; set; } = ListeningEventTypes.SyncedPlay;
+    public int HourOfDay { get; set; }
+    public int DayOfWeek { get; set; }
+    public string Source { get; set; } = "session_live";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class TrackFeedbackRecord
+{
+    public long Id { get; set; }
+    public long? TrackId { get; set; }
+    public long? ArtistId { get; set; }
+    public string? RecordingMbid { get; set; }
+    public string ArtistName { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Action { get; set; } = FeedbackActions.LessLike;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class QueueActionRecord
+{
+    public long Id { get; set; }
+    public string? SessionId { get; set; }
+    public string? DeviceName { get; set; }
+    public string Action { get; set; } = string.Empty;
+    public string TrackIds { get; set; } = string.Empty;
+    public string Status { get; set; } = "ok";
+    public string? Message { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class ListeningSyncState
+{
+    public string Provider { get; set; } = string.Empty;
+    public string ServerItemId { get; set; } = string.Empty;
+    public int LastPlayCount { get; set; }
+    public DateTimeOffset? LastPlayedAt { get; set; }
+}
+
+public sealed class FeedbackRequest
+{
+    public long? TrackId { get; set; }
+    public long? ArtistId { get; set; }
+    public string? RecordingMbid { get; set; }
+    public string Action { get; set; } = FeedbackActions.LessLike;
+}
+
+public sealed class FeedbackResponse
+{
+    public long Id { get; init; }
+    public long? TrackId { get; init; }
+    public long? ArtistId { get; init; }
+    public string? RecordingMbid { get; init; }
+    public string Action { get; init; } = FeedbackActions.LessLike;
+    public string ArtistName { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; init; }
+}
+
+public sealed class TasteArtist
+{
+    public long? ArtistId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int Plays { get; init; }
+}
+
+public sealed class TasteEvent
+{
+    public long Id { get; init; }
+    public string? Artist { get; init; }
+    public string? Title { get; init; }
+    public string EventType { get; init; } = string.Empty;
+    public DateTimeOffset StartedAt { get; init; }
+    public int ListenedSeconds { get; init; }
+    public int? DurationSeconds { get; init; }
+    public string Source { get; init; } = string.Empty;
+}
+
+public sealed class TasteSummary
+{
+    public int TotalEvents { get; init; }
+    public int Completed { get; init; }
+    public int EarlySkips { get; init; }
+    public int MidSkips { get; init; }
+    public int Replayed { get; init; }
+    public int SyncedPlays { get; init; }
+    public int LivePlays { get; init; }
+    public string ActiveTimeSlot { get; init; } = "unknown";
+    public string ActiveDayPart { get; init; } = "unknown";
+    public IReadOnlyList<TasteArtist> TopArtists { get; init; } = Array.Empty<TasteArtist>();
+    public IReadOnlyList<string> TopTags { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<FeedbackResponse> LessLike { get; init; } = Array.Empty<FeedbackResponse>();
+    public IReadOnlyList<TasteEvent> Recent { get; init; } = Array.Empty<TasteEvent>();
+    public int LibraryTracks { get; init; }
+    public bool TrackingEnabled { get; init; }
+    public bool AutoplayEnabled { get; init; }
+    public bool HasEnoughHistory { get; init; }
+}
+
+public sealed class ListenBrainzImportRequest
+{
+    public string Username { get; set; } = string.Empty;
+    public int MaxListens { get; set; } = 500;
+}
+
+public sealed class HistoryImportResult
+{
+    public bool Ok { get; init; }
+    public int Imported { get; init; }
+    public int Matched { get; init; }
+    public int Skipped { get; init; }
+    public string Message { get; init; } = string.Empty;
+}
+
+public sealed class QueueActionResult
+{
+    public bool Queued { get; init; }
+    public int Added { get; init; }
+    public int PrefetchQueued { get; init; }
+    public string Message { get; init; } = string.Empty;
+}
+
+public sealed class LiveSessionSnapshot
+{
+    public string SessionId { get; init; } = string.Empty;
+    public string? DeviceName { get; init; }
+    public string? Client { get; init; }
+    public string? UserId { get; init; }
+    public bool SupportsMediaControl { get; init; }
+    public bool IsPaused { get; init; }
+    public MusicTrack? NowPlaying { get; init; }
+    public double PositionSeconds { get; init; }
+    public double? DurationSeconds { get; init; }
+    public DateTimeOffset ObservedAt { get; init; } = DateTimeOffset.UtcNow;
+}

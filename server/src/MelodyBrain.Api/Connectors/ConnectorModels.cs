@@ -21,7 +21,7 @@ public sealed record PlaylistDetail(
     MusicPlaylist Playlist,
     IReadOnlyList<MusicTrack> Tracks);
 
-public sealed record RecentPlay(MusicTrack Track, DateTimeOffset? PlayedAt);
+public sealed record RecentPlay(MusicTrack Track, DateTimeOffset? PlayedAt, int? PlayCount = null);
 
 public sealed record ConnectionTestResult(
     bool Ok,
@@ -36,6 +36,20 @@ public sealed record ServerConnection(
     string? Username = null,
     string? Password = null,
     string? UserId = null);
+
+public interface ILiveSessionSource
+{
+    Task<IReadOnlyList<MelodyBrain.Api.Listening.LiveSessionSnapshot>> GetLiveSessionsAsync(
+        CancellationToken cancellationToken = default);
+}
+
+public interface ILiveQueueController
+{
+    Task<bool> QueueLastAsync(
+        string sessionId,
+        IReadOnlyList<string> trackIds,
+        CancellationToken cancellationToken = default);
+}
 
 public interface IMusicServer
 {

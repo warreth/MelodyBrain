@@ -64,6 +64,21 @@ public sealed class SettingsController : ControllerBase
         }
         settings.ModelTier = settings.ModelTier is "deep" ? "deep" : "lite";
         settings.UpdateChannel = settings.UpdateChannel is "beta" ? "beta" : "stable";
+        settings.TrackingPollSeconds = Math.Clamp(settings.TrackingPollSeconds, 5, 120);
+        settings.EarlySkipSeconds = Math.Clamp(settings.EarlySkipSeconds, 1, 30);
+        settings.RerankerPreset = (settings.RerankerPreset ?? "balanced").Trim().ToLowerInvariant() switch
+        {
+            "discovery" => "discovery",
+            "comfort" => "comfort",
+            _ => "balanced",
+        };
+        settings.FamiliarityMix = Math.Clamp(settings.FamiliarityMix, 0, 100);
+        settings.AutoplayDeviceFilter = string.IsNullOrWhiteSpace(settings.AutoplayDeviceFilter)
+            ? null
+            : settings.AutoplayDeviceFilter.Trim()[..Math.Min(120, settings.AutoplayDeviceFilter.Trim().Length)];
+        settings.AutoPrefetchDailyLimit = Math.Clamp(settings.AutoPrefetchDailyLimit, 0, 200);
+        settings.SmartShuffleInsertEvery = Math.Clamp(settings.SmartShuffleInsertEvery, 1, 20);
+        settings.SmartShuffleFamiliarityMix = Math.Clamp(settings.SmartShuffleFamiliarityMix, 0, 100);
 
         if (settings.MusicServerProvider == "none")
         {

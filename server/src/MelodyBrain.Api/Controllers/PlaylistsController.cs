@@ -1,4 +1,5 @@
 using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 using Microsoft.AspNetCore.Mvc;
 
@@ -10,10 +11,14 @@ namespace MelodyBrain.Api.Controllers;
 public sealed class PlaylistsController : ControllerBase
 {
     private readonly LibrarySyncService _library;
+    private readonly SmartShuffleService _smartShuffle;
 
-    public PlaylistsController(LibrarySyncService library)
+    public PlaylistsController(
+        LibrarySyncService library,
+        SmartShuffleService smartShuffle)
     {
         _library = library;
+        _smartShuffle = smartShuffle;
     }
 
     [HttpGet]
@@ -57,6 +62,30 @@ public sealed class PlaylistsController : ControllerBase
         try
         {
             return Ok(await _library.AddToPlaylistAsync(playlistId, request, cancellationToken));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return BadRequest(new { message = exception.Message });
+        }
+    }
+
+    [HttpPost("smart-shuffle")]
+    [ProducesResponseType(typeof(SmartShuffleResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<SmartShuffleResult>> SmartShuffle(
+        [FromBody] SmartShuffleRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.PlaylistId))
+        {
+            return BadRequest(new { message = "A playlist id is required." });
+        }
+        try
+        {
+            var result = request.PreviewOnly
+                ? await _smartShuffle.PreviewAsync(request, cancellationToken)
+                : await _smartShuffle.ApplyAsync(request, cancellationToken);
+            return Ok(result);
         }
         catch (InvalidOperationException exception)
         {

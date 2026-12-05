@@ -2,6 +2,7 @@ using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Connectors;
@@ -66,6 +67,7 @@ public sealed class LibrarySyncService
     private readonly BrainStore _store;
     private readonly TrackResolver _resolver;
     private readonly DownloadQueue _downloads;
+    private readonly ListeningHistoryService? _history;
     private readonly ILogger<LibrarySyncService> _logger;
     private readonly SemaphoreSlim _syncLock = new(1, 1);
 
@@ -75,13 +77,15 @@ public sealed class LibrarySyncService
         BrainStore store,
         TrackResolver resolver,
         DownloadQueue downloads,
-        ILogger<LibrarySyncService> logger)
+        ILogger<LibrarySyncService> logger,
+        ListeningHistoryService? history = null)
     {
         _config = config;
         _servers = servers;
         _store = store;
         _resolver = resolver;
         _downloads = downloads;
+        _history = history;
         _logger = logger;
     }
 
@@ -134,6 +138,10 @@ public sealed class LibrarySyncService
         }
 
         _config.ReplaceLibrary(server.Provider, matches);
+        if (_history is not null)
+        {
+            await _history.SyncRecentPlaysAsync(server, cancellationToken);
+        }
         _logger.LogInformation(
             "Library sync {Provider}: {Matched}/{Total} tracks matched",
             server.Provider, matched, tracks.Count);

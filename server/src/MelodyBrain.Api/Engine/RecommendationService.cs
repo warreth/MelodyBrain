@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Engine;
@@ -18,11 +19,21 @@ public sealed class RecommendationService
     private static readonly TimeSpan RecentWindow = TimeSpan.FromDays(30);
     private readonly BrainStore _store;
     private readonly TrackResolver _resolver;
+    private readonly PersonalReranker? _reranker;
 
     public RecommendationService(BrainStore store, TrackResolver resolver)
+        : this(store, resolver, null)
+    {
+    }
+
+    public RecommendationService(
+        BrainStore store,
+        TrackResolver resolver,
+        PersonalReranker? reranker)
     {
         _store = store;
         _resolver = resolver;
+        _reranker = reranker;
     }
 
     public RecommendationResponse Radio(RadioRequest request)
@@ -45,7 +56,8 @@ public sealed class RecommendationService
             options,
             useMaximumScore: false,
             minPerVector: seeds.Any(seed => seed.Track is null) ? 100 : 0);
-        var items = SelectDiverse(candidates, options.Limit);
+        candidates = ApplyPersonalization(snapshot, candidates, options);
+        var items = SelectDiverse(candidates, options.Limit, preserveOrder: true);
         if (items.Count < options.Limit)
         {
             warnings.Add($"Only {items.Count} tracks passed the diversity and filtering rules.");
@@ -92,7 +104,8 @@ public sealed class RecommendationService
             .GroupBy(candidate => candidate.Track.TrackId)
             .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
             .ToList();
-        var items = SelectDiverse(merged, options.Limit);
+        merged = ApplyPersonalization(snapshot, merged, options);
+        var items = SelectDiverse(merged, options.Limit, preserveOrder: true);
         return BuildResponse(
             "playlist-extend", snapshot, seeds, items, stopwatch, warnings, kmeans.Clusters);
     }
@@ -116,7 +129,10 @@ public sealed class RecommendationService
             request.ExcludeLibrary,
             new HashSet<long>(request.LibraryTrackIds.Where(id => id >= 0)),
             BuildRecentIds(history, request.RecentTrackIds, warnings),
-            new HashSet<long>());
+            new HashSet<long>(),
+            request.FamiliarityMix ?? 20,
+            request.UsePersonalization,
+            request.AllowRecentPlayed);
         var historyIds = history.Select(item => item.Track.TrackId).ToHashSet();
         var centroid = KMeans.Centroid(history.Select(item => item.Vector).ToArray());
         var candidates = GatherCandidates(
@@ -125,7 +141,8 @@ public sealed class RecommendationService
             options,
             useMaximumScore: true,
             extraExcluded: historyIds);
-        var items = SelectDiverse(candidates, options.Limit);
+        candidates = ApplyPersonalization(snapshot, candidates, options);
+        var items = SelectDiverse(candidates, options.Limit, preserveOrder: true);
         if (items.Count < options.Limit)
         {
             warnings.Add($"Only {items.Count} unknown tracks were available outside the current library/history.");
@@ -186,7 +203,19 @@ public sealed class RecommendationService
                 .Select(candidate => candidate!)
                 .Where(candidate => !recent.Contains(candidate.Track.TrackId))
                 .ToList();
-            var knownItems = SelectDiverse(knownCandidates, knownTarget);
+            var knownOptions = new RequestOptions(
+                knownTarget,
+                Math.Clamp(request.Adventure, 0.0, 1.0),
+                request.GenreFilter,
+                false,
+                library,
+                recent,
+                new HashSet<long>(),
+                request.FamiliarityMix ?? 60,
+                request.UsePersonalization,
+                request.AllowRecentPlayed);
+            knownCandidates = ApplyPersonalization(snapshot, knownCandidates, knownOptions);
+            var knownItems = SelectDiverse(knownCandidates, knownTarget, preserveOrder: true);
             var newTarget = Math.Max(0, tracksPerMix - knownItems.Count);
 
             var options = new RequestOptions(
@@ -196,7 +225,10 @@ public sealed class RecommendationService
                 true,
                 library,
                 recent,
-                new HashSet<long>());
+                new HashSet<long>(),
+                request.FamiliarityMix ?? 60,
+                request.UsePersonalization,
+                request.AllowRecentPlayed);
             var newCandidates = GatherCandidates(
                 snapshot,
                 new[] { centroid },
@@ -207,7 +239,8 @@ public sealed class RecommendationService
             {
                 candidate.Reason = "new";
             }
-            var newItems = SelectDiverse(newCandidates, newTarget).ToList();
+            newCandidates = ApplyPersonalization(snapshot, newCandidates, options);
+            var newItems = SelectDiverse(newCandidates, newTarget, preserveOrder: true).ToList();
 
             var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
             var mix = new DailyMixResult
@@ -327,7 +360,10 @@ public sealed class RecommendationService
             request.ExcludeLibrary,
             new HashSet<long>(libraryTrackIds.Where(id => id >= 0)),
             BuildRecentIds(history, recentTrackIds, warnings),
-            seeds.Where(seed => seed.Track is not null).Select(seed => seed.Track!.TrackId).ToHashSet());
+            seeds.Where(seed => seed.Track is not null).Select(seed => seed.Track!.TrackId).ToHashSet(),
+            request.FamiliarityMix ?? 60,
+            request.UsePersonalization,
+            request.AllowRecentPlayed);
     }
 
     private List<Candidate> GatherCandidates(
@@ -386,13 +422,15 @@ public sealed class RecommendationService
                 continue;
             }
             var score = useMaximumScore ? value.Score : value.Score / Math.Max(1, value.Count);
-            candidates.Add(MakeCandidate(
+            var candidate = MakeCandidate(
                 track,
                 score,
                 "radio",
                 options.Library.Contains(track.TrackId),
                 options.Adventure,
-                options.GenreFilter));
+                options.GenreFilter);
+            candidate.Vector = snapshot.GetTrackVector(track.TrackId);
+            candidates.Add(candidate);
         }
         return candidates;
     }
@@ -415,7 +453,49 @@ public sealed class RecommendationService
         };
     }
 
-    private static List<RecommendationItem> SelectDiverse(IEnumerable<Candidate> candidates, int limit)
+    private List<Candidate> ApplyPersonalization(
+        BrainSnapshot snapshot,
+        IReadOnlyList<Candidate> candidates,
+        RequestOptions options)
+    {
+        if (_reranker is null || candidates.Count == 0)
+        {
+            return candidates.ToList();
+        }
+        var byId = candidates.ToDictionary(candidate => candidate.Track.TrackId);
+        var reranked = _reranker.Rerank(
+            snapshot,
+            candidates.Select(candidate => new RerankCandidate(
+                candidate.Track,
+                candidate.Vector,
+                candidate.Score,
+                candidate.InLibrary,
+                candidate.Reason)).ToList(),
+            new RerankRequest
+            {
+                Limit = options.Limit,
+                FamiliarityMix = options.FamiliarityMix,
+                UsePersonalization = options.UsePersonalization,
+                AllowRecent = options.AllowRecent,
+                TimeOfDayAwareness = options.TimeOfDayAwareness,
+            });
+        return reranked
+            .Where(item => byId.ContainsKey(item.Track.TrackId))
+            .Select(item => new Candidate
+            {
+                Track = item.Track,
+                Score = item.Score,
+                Reason = item.Reason,
+                InLibrary = item.InLibrary,
+                Vector = byId[item.Track.TrackId].Vector,
+            })
+            .ToList();
+    }
+
+    private static List<RecommendationItem> SelectDiverse(
+        IEnumerable<Candidate> candidates,
+        int limit,
+        bool preserveOrder = false)
     {
         var selected = new List<RecommendationItem>();
         if (limit <= 0)
@@ -428,10 +508,12 @@ public sealed class RecommendationService
         var selectedIds = new HashSet<long>();
         string previousArtistKey = string.Empty;
         long previousArtistId = -1;
-        var remaining = candidates
-            .OrderByDescending(candidate => candidate.Score)
-            .ThenByDescending(candidate => candidate.Track.Popularity)
-            .ToList();
+        var remaining = preserveOrder
+            ? candidates.ToList()
+            : candidates
+                .OrderByDescending(candidate => candidate.Score)
+                .ThenByDescending(candidate => candidate.Track.Popularity)
+                .ToList();
 
         // A second pass is needed: candidates for a strong artist can be
         // adjacent in score order, while the no-consecutive-artist rule still
@@ -590,6 +672,10 @@ public sealed class RecommendationService
         public HashSet<long> Library { get; }
         public HashSet<long> Recent { get; }
         public HashSet<long> SeedTracks { get; }
+        public int FamiliarityMix { get; }
+        public bool UsePersonalization { get; }
+        public bool AllowRecent { get; }
+        public bool TimeOfDayAwareness { get; } = true;
 
         public RequestOptions(
             int limit,
@@ -598,7 +684,10 @@ public sealed class RecommendationService
             bool excludeLibrary,
             HashSet<long> library,
             HashSet<long> recent,
-            HashSet<long> seedTracks)
+            HashSet<long> seedTracks,
+            int familiarityMix = 60,
+            bool usePersonalization = true,
+            bool allowRecent = false)
         {
             Limit = limit;
             Adventure = adventure;
@@ -607,6 +696,9 @@ public sealed class RecommendationService
             Library = library;
             Recent = recent;
             SeedTracks = seedTracks;
+            FamiliarityMix = Math.Clamp(familiarityMix, 0, 100);
+            UsePersonalization = usePersonalization;
+            AllowRecent = allowRecent;
         }
     }
 
@@ -622,6 +714,7 @@ public sealed class RecommendationService
         public double Score { get; set; }
         public string Reason { get; set; } = "radio";
         public bool InLibrary { get; init; }
+        public sbyte[]? Vector { get; set; }
     }
 
     private sealed record HistoryTrack(TrackRecord Track, sbyte[] Vector, DateTimeOffset? PlayedAt);

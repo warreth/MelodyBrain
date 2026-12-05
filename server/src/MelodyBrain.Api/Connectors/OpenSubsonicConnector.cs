@@ -2,10 +2,11 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using MelodyBrain.Api.Listening;
 
 namespace MelodyBrain.Api.Connectors;
 
-public sealed class OpenSubsonicConnector : IMusicServer
+public sealed class OpenSubsonicConnector : IMusicServer, ILiveSessionSource
 {
     private readonly HttpClient _http;
     private readonly ServerConnection _connection;
@@ -113,6 +114,40 @@ public sealed class OpenSubsonicConnector : IMusicServer
             plays.AddRange(songs.Select(song => new RecentPlay(MapSong(song), null)));
         }
         return plays.Take(Math.Clamp(limit, 1, 200)).ToList();
+    }
+
+    public async Task<IReadOnlyList<LiveSessionSnapshot>> GetLiveSessionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var document = await GetAsync("getNowPlaying", cancellationToken);
+        var entries = ReadArray(
+            document.RootElement, "subsonic-response", "nowPlaying", "entry");
+        var sessions = new List<LiveSessionSnapshot>();
+        foreach (var entry in entries)
+        {
+            var track = MapSong(entry);
+            var position = entry.TryGetProperty("position", out var value)
+                           && value.TryGetInt64(out var parsed)
+                ? parsed / 1000.0
+                : 0;
+            var duration = track.DurationMs is { } ms ? ms / 1000.0 : (double?)null;
+            sessions.Add(new LiveSessionSnapshot
+            {
+                SessionId = ReadString(entry, "playerId")
+                            ?? ReadString(entry, "playerName")
+                            ?? track.ServerId,
+                DeviceName = ReadString(entry, "playerName"),
+                Client = ReadString(entry, "playerName"),
+                UserId = ReadString(entry, "username"),
+                SupportsMediaControl = false,
+                IsPaused = false,
+                NowPlaying = track,
+                PositionSeconds = position,
+                DurationSeconds = duration,
+                ObservedAt = DateTimeOffset.UtcNow,
+            });
+        }
+        return sessions;
     }
 
     public async Task<IReadOnlyList<MusicPlaylist>> GetPlaylistsAsync(CancellationToken cancellationToken = default)

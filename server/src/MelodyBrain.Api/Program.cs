@@ -7,6 +7,7 @@ using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Infrastructure;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 using MelodyBrain.Api.Updater;
 using Microsoft.AspNetCore.Diagnostics;
@@ -39,6 +40,10 @@ builder.Services.AddHttpClient("MusicServer", client =>
 builder.Services.AddHttpClient("Downloader", client =>
 {
     client.Timeout = TimeSpan.FromMinutes(2);
+});
+builder.Services.AddHttpClient("ListenBrainz", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.Configure<UpdaterOptions>(builder.Configuration.GetSection("Updater"));
 
@@ -97,6 +102,21 @@ builder.Services.AddSingleton<IMusicServerFactory>(services =>
 builder.Services.AddSingleton<DownloaderFactory>();
 builder.Services.AddSingleton<LibrarySyncService>();
 builder.Services.AddSingleton<DownloadQueue>();
+builder.Services.AddSingleton<ListeningHistoryService>();
+builder.Services.AddSingleton<PersonalReranker>();
+builder.Services.AddSingleton<SmartQueueService>();
+builder.Services.AddSingleton<SessionWatcherService>();
+builder.Services.AddSingleton<SmartShuffleService>();
+builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
+{
+    var factory = services.GetRequiredService<IHttpClientFactory>();
+    return new ListenBrainzHistoryImporter(
+        factory.CreateClient("ListenBrainz"),
+        services.GetRequiredService<BrainStore>(),
+        services.GetRequiredService<TrackResolver>(),
+        services.GetRequiredService<ListeningHistoryService>(),
+        services.GetRequiredService<ILogger<ListenBrainzHistoryImporter>>());
+});
 builder.Services.AddSingleton<AutomationService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
 builder.Services.AddHostedService<LibrarySyncWorker>();
@@ -104,6 +124,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     // Tests exercise the scheduler service directly and must not start playlists.
     builder.Services.AddHostedService<AutomationWorker>();
+    builder.Services.AddHostedService<SessionWatcherWorker>();
 }
 
 var app = builder.Build();

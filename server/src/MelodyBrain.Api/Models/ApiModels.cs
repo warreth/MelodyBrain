@@ -31,6 +31,9 @@ public class RecommendationRequestBase
     public List<long> LibraryTrackIds { get; set; } = new();
     public List<HistoryInput> RecentHistory { get; set; } = new();
     public List<long> RecentTrackIds { get; set; } = new();
+    public int? FamiliarityMix { get; set; }
+    public bool UsePersonalization { get; set; } = true;
+    public bool AllowRecentPlayed { get; set; }
 }
 
 public sealed class RadioRequest : RecommendationRequestBase
@@ -52,6 +55,9 @@ public sealed class DiscoverWeeklyRequest
     public bool ExcludeLibrary { get; set; } = true;
     public List<long> LibraryTrackIds { get; set; } = new();
     public List<long> RecentTrackIds { get; set; } = new();
+    public int? FamiliarityMix { get; set; }
+    public bool UsePersonalization { get; set; } = true;
+    public bool AllowRecentPlayed { get; set; }
 }
 
 public sealed class DailyMixesRequest
@@ -63,6 +69,9 @@ public sealed class DailyMixesRequest
     public string? GenreFilter { get; set; }
     public List<long> LibraryTrackIds { get; set; } = new();
     public List<long> RecentTrackIds { get; set; } = new();
+    public int? FamiliarityMix { get; set; }
+    public bool UsePersonalization { get; set; } = true;
+    public bool AllowRecentPlayed { get; set; }
 }
 
 public sealed class RecommendationItem
@@ -228,6 +237,42 @@ public sealed class PlaylistCreateRequest
     public List<long> TrackIds { get; set; } = new();
     public string? Format { get; set; }
     public string? Target { get; set; }
+}
+
+public sealed class SmartShuffleRequest
+{
+    public string PlaylistId { get; set; } = string.Empty;
+    public int InsertEvery { get; set; } = 3;
+    public int? FamiliarityMix { get; set; }
+    public bool PrefetchMissing { get; set; }
+    public bool PreviewOnly { get; set; }
+    public string? Name { get; set; }
+}
+
+public sealed class SmartShuffleTrack
+{
+    public string? ServerId { get; init; }
+    public long? TrackId { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Artist { get; init; } = string.Empty;
+    public string Source { get; init; } = "original";
+    public bool InLibrary { get; init; }
+}
+
+public sealed class SmartShuffleResult
+{
+    public string PlaylistId { get; init; } = string.Empty;
+    public string PlaylistName { get; init; } = string.Empty;
+    public string? OriginalPlaylistId { get; init; }
+    public bool PreviewOnly { get; init; }
+    public bool Created { get; init; }
+    public int OriginalCount { get; init; }
+    public int AddedCount { get; init; }
+    public int MissingCount { get; init; }
+    public int DownloadQueued { get; init; }
+    public IReadOnlyList<string> DownloadJobIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<SmartShuffleTrack> Tracks { get; init; } = Array.Empty<SmartShuffleTrack>();
+    public IReadOnlyList<SmartShuffleTrack> Missing { get; init; } = Array.Empty<SmartShuffleTrack>();
 }
 
 public sealed class DownloadEnqueueRequest

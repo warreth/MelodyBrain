@@ -2,6 +2,7 @@ using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Automation;
@@ -18,6 +19,7 @@ public sealed class AutomationService
     private readonly AppConfigStore _config;
     private readonly LibrarySyncService _library;
     private readonly RecommendationService _recommendations;
+    private readonly SmartShuffleService? _smartShuffle;
     private readonly ILogger<AutomationService> _logger;
     private readonly SemaphoreSlim _runLock = new(1, 1);
 
@@ -25,12 +27,14 @@ public sealed class AutomationService
         AppConfigStore config,
         LibrarySyncService library,
         RecommendationService recommendations,
-        ILogger<AutomationService> logger)
+        ILogger<AutomationService> logger,
+        SmartShuffleService? smartShuffle = null)
     {
         _config = config;
         _library = library;
         _recommendations = recommendations;
         _logger = logger;
+        _smartShuffle = smartShuffle;
     }
 
     public bool IsRunning => _runLock.CurrentCount == 0;
@@ -127,6 +131,34 @@ public sealed class AutomationService
         }
     }
 
+    private async Task MaybeSmartShuffleAsync(
+        AutomationConfig config,
+        PlaylistRefreshResult refreshed,
+        CancellationToken cancellationToken)
+    {
+        if (!config.SmartShuffleEnabled
+            || _smartShuffle is null
+            || refreshed.ServerTrackCount == 0)
+        {
+            return;
+        }
+        var settings = _config.GetSettings();
+        try
+        {
+            await _smartShuffle.ApplyAsync(new SmartShuffleRequest
+            {
+                PlaylistId = refreshed.PlaylistId,
+                InsertEvery = settings.SmartShuffleInsertEvery,
+                FamiliarityMix = settings.SmartShuffleFamiliarityMix,
+                PrefetchMissing = false,
+            }, cancellationToken);
+        }
+        catch (InvalidOperationException exception)
+        {
+            _logger.LogWarning(exception, "Smart Shuffle failed for {Playlist}", refreshed.Name);
+        }
+    }
+
     private async Task<AutomationRunState> RunCoreAsync(
         string task,
         CancellationToken cancellationToken)
@@ -165,12 +197,13 @@ public sealed class AutomationService
                     LibraryTrackIds = libraryIds,
                 });
                 trackCount = result.Items.Count;
-                await _library.RefreshPlaylistAsync(
+                var refreshed = await _library.RefreshPlaylistAsync(
                     "MelodyBrain Discover Weekly",
                     result.Items.Select(item => item.TrackId).ToList(),
                     config.AutoDownloadMissing,
                     budget,
                     cancellationToken);
+                await MaybeSmartShuffleAsync(config, refreshed, cancellationToken);
             }
             else if (task == AutomationTaskNames.DailyMixes)
             {
@@ -185,12 +218,13 @@ public sealed class AutomationService
                 foreach (var mix in result.Mixes)
                 {
                     trackCount += mix.Items.Count;
-                    await _library.RefreshPlaylistAsync(
+                    var refreshed = await _library.RefreshPlaylistAsync(
                         $"MelodyBrain Daily Mix {mix.Cluster + 1}",
                         mix.Items.Select(item => item.TrackId).ToList(),
                         config.AutoDownloadMissing,
                         budget,
                         cancellationToken);
+                    await MaybeSmartShuffleAsync(config, refreshed, cancellationToken);
                 }
             }
             else

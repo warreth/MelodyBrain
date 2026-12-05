@@ -2,10 +2,11 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using MelodyBrain.Api.Listening;
 
 namespace MelodyBrain.Api.Connectors;
 
-public sealed class JellyfinConnector : IMusicServer
+public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQueueController
 {
     private readonly HttpClient _http;
     private readonly ServerConnection _connection;
@@ -108,13 +109,22 @@ public sealed class JellyfinConnector : IMusicServer
         foreach (var item in items.EnumerateArray())
         {
             DateTimeOffset? playedAt = null;
+            int? playCount = null;
             if (item.TryGetProperty("UserData", out var userData)
-                && userData.TryGetProperty("LastPlayedDate", out var played)
-                && DateTimeOffset.TryParse(played.GetString(), out var parsed))
+                && userData.ValueKind == JsonValueKind.Object)
             {
-                playedAt = parsed;
+                if (userData.TryGetProperty("LastPlayedDate", out var played)
+                    && DateTimeOffset.TryParse(played.GetString(), out var parsed))
+                {
+                    playedAt = parsed;
+                }
+                if (userData.TryGetProperty("PlayCount", out var count)
+                    && count.TryGetInt32(out var parsedCount))
+                {
+                    playCount = parsedCount;
+                }
             }
-            plays.Add(new RecentPlay(MapTrack(item), playedAt));
+            plays.Add(new RecentPlay(MapTrack(item), playedAt, playCount));
         }
         return plays;
     }
@@ -265,6 +275,72 @@ public sealed class JellyfinConnector : IMusicServer
     public async Task<bool> TriggerLibraryScanAsync(CancellationToken cancellationToken = default)
     {
         using var request = CreateRequest(HttpMethod.Post, "/Library/Refresh");
+        using var response = await _http.SendAsync(request, cancellationToken);
+        return response.IsSuccessStatusCode;
+    }
+
+    public async Task<IReadOnlyList<LiveSessionSnapshot>> GetLiveSessionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var document = await GetJsonAsync("/Sessions", cancellationToken);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<LiveSessionSnapshot>();
+        }
+        var sessions = new List<LiveSessionSnapshot>();
+        foreach (var session in document.RootElement.EnumerateArray())
+        {
+            if (!session.TryGetProperty("NowPlayingItem", out var nowPlaying)
+                || nowPlaying.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+            var playState = session.TryGetProperty("PlayState", out var state)
+                            && state.ValueKind == JsonValueKind.Object
+                ? state
+                : default;
+            var positionTicks = playState.ValueKind == JsonValueKind.Object
+                                && playState.TryGetProperty("PositionTicks", out var position)
+                                && position.TryGetInt64(out var parsedPosition)
+                ? parsedPosition
+                : 0;
+            var isPaused = playState.ValueKind == JsonValueKind.Object
+                           && playState.TryGetProperty("IsPaused", out var paused)
+                           && paused.ValueKind == JsonValueKind.True;
+            var track = MapTrack(nowPlaying);
+            var duration = track.DurationMs is { } ms ? ms / 1000.0 : (double?)null;
+            sessions.Add(new LiveSessionSnapshot
+            {
+                SessionId = ReadString(session, "Id") ?? string.Empty,
+                DeviceName = ReadString(session, "DeviceName"),
+                Client = ReadString(session, "Client"),
+                UserId = ReadString(session, "UserId"),
+                SupportsMediaControl = session.TryGetProperty("SupportsMediaControl", out var control)
+                                       && control.ValueKind == JsonValueKind.True,
+                IsPaused = isPaused,
+                NowPlaying = track,
+                PositionSeconds = positionTicks / 10_000_000.0,
+                DurationSeconds = duration,
+                ObservedAt = DateTimeOffset.UtcNow,
+            });
+        }
+        return sessions;
+    }
+
+    public async Task<bool> QueueLastAsync(
+        string sessionId,
+        IReadOnlyList<string> trackIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || trackIds.Count == 0)
+        {
+            return false;
+        }
+        using var request = CreateRequest(
+            HttpMethod.Post,
+            $"/Sessions/{Uri.EscapeDataString(sessionId)}/Playing",
+            ("playCommand", "PlayLast"),
+            ("ids", string.Join(',', trackIds)));
         using var response = await _http.SendAsync(request, cancellationToken);
         return response.IsSuccessStatusCode;
     }

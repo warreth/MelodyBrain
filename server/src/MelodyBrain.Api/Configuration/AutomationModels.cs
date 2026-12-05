@@ -28,6 +28,7 @@ public sealed class AutomationConfig
     public string DailyMixesTime { get; set; } = "05:00";
     public bool AutoDownloadMissing { get; set; }
     public int MaxDownloadsPerRun { get; set; } = 15;
+    public bool SmartShuffleEnabled { get; set; }
 
     public AutomationConfig Normalized()
     {
@@ -40,6 +41,7 @@ public sealed class AutomationConfig
             DailyMixesTime = NormalizeTime(DailyMixesTime, new TimeOnly(5, 0)),
             AutoDownloadMissing = AutoDownloadMissing,
             MaxDownloadsPerRun = Math.Clamp(MaxDownloadsPerRun, 1, 100),
+            SmartShuffleEnabled = SmartShuffleEnabled,
         };
     }
 

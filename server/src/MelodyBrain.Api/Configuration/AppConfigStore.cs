@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MelodyBrain.Api.Listening;
 using Microsoft.Data.Sqlite;
 
 namespace MelodyBrain.Api.Configuration;
@@ -20,6 +21,18 @@ public sealed class AppSettings
     public string DownloadTargetPlaylist { get; set; } = "downloads";
     public string ModelTier { get; set; } = "lite";
     public string UpdateChannel { get; set; } = "stable";
+    public bool TrackingEnabled { get; set; }
+    public int TrackingPollSeconds { get; set; } = 15;
+    public int EarlySkipSeconds { get; set; } = 3;
+    public bool TimeOfDayAwareness { get; set; } = true;
+    public string RerankerPreset { get; set; } = "balanced";
+    public int FamiliarityMix { get; set; } = 60;
+    public bool AutoplayEnabled { get; set; }
+    public string? AutoplayDeviceFilter { get; set; }
+    public bool AutoPrefetchMissing { get; set; }
+    public int AutoPrefetchDailyLimit { get; set; } = 20;
+    public int SmartShuffleInsertEvery { get; set; } = 3;
+    public int SmartShuffleFamiliarityMix { get; set; } = 60;
 }
 
 public sealed class SettingsResponse
@@ -39,6 +52,18 @@ public sealed class SettingsResponse
     public string DownloadTargetPlaylist { get; init; } = "downloads";
     public string ModelTier { get; init; } = "lite";
     public string UpdateChannel { get; init; } = "stable";
+    public bool TrackingEnabled { get; init; }
+    public int TrackingPollSeconds { get; init; } = 15;
+    public int EarlySkipSeconds { get; init; } = 3;
+    public bool TimeOfDayAwareness { get; init; } = true;
+    public string RerankerPreset { get; init; } = "balanced";
+    public int FamiliarityMix { get; init; } = 60;
+    public bool AutoplayEnabled { get; init; }
+    public string? AutoplayDeviceFilter { get; init; }
+    public bool AutoPrefetchMissing { get; init; }
+    public int AutoPrefetchDailyLimit { get; init; } = 20;
+    public int SmartShuffleInsertEvery { get; init; } = 3;
+    public int SmartShuffleFamiliarityMix { get; init; } = 60;
 
     public static SettingsResponse From(AppSettings settings) => new()
     {
@@ -57,6 +82,18 @@ public sealed class SettingsResponse
         DownloadTargetPlaylist = settings.DownloadTargetPlaylist,
         ModelTier = settings.ModelTier,
         UpdateChannel = settings.UpdateChannel,
+        TrackingEnabled = settings.TrackingEnabled,
+        TrackingPollSeconds = settings.TrackingPollSeconds,
+        EarlySkipSeconds = settings.EarlySkipSeconds,
+        TimeOfDayAwareness = settings.TimeOfDayAwareness,
+        RerankerPreset = settings.RerankerPreset,
+        FamiliarityMix = settings.FamiliarityMix,
+        AutoplayEnabled = settings.AutoplayEnabled,
+        AutoplayDeviceFilter = settings.AutoplayDeviceFilter,
+        AutoPrefetchMissing = settings.AutoPrefetchMissing,
+        AutoPrefetchDailyLimit = settings.AutoPrefetchDailyLimit,
+        SmartShuffleInsertEvery = settings.SmartShuffleInsertEvery,
+        SmartShuffleFamiliarityMix = settings.SmartShuffleFamiliarityMix,
     };
 }
 
@@ -90,6 +127,7 @@ public sealed class DownloadJobRecord
     public string Format { get; set; } = "default";
     public string Target { get; set; } = "discovery";
     public string TargetPlaylist { get; set; } = "downloads";
+    public string Source { get; set; } = "user";
     public string Status { get; set; } = "queued";
     public string? Path { get; set; }
     public string? Error { get; set; }
@@ -151,12 +189,67 @@ public sealed class AppConfigStore
                 format TEXT NOT NULL,
                 target TEXT NOT NULL,
                 target_playlist TEXT,
+                source TEXT NOT NULL DEFAULT 'user',
                 status TEXT NOT NULL,
                 path TEXT,
                 error TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS listening_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_user_id TEXT,
+                track_id INTEGER,
+                track_mbid TEXT,
+                server_item_id TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                listened_seconds INTEGER NOT NULL DEFAULT 0,
+                duration_seconds INTEGER,
+                completion_ratio REAL NOT NULL DEFAULT 0,
+                event_type TEXT NOT NULL,
+                hour_of_day INTEGER NOT NULL,
+                day_of_week INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_listening_events_started
+                ON listening_events(started_at);
+            CREATE INDEX IF NOT EXISTS idx_listening_events_track
+                ON listening_events(track_id);
+            CREATE INDEX IF NOT EXISTS idx_listening_events_item
+                ON listening_events(server_item_id);
+            CREATE TABLE IF NOT EXISTS track_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER,
+                artist_id INTEGER,
+                recording_mbid TEXT,
+                action TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_track_feedback_track
+                ON track_feedback(track_id);
+            CREATE INDEX IF NOT EXISTS idx_track_feedback_artist
+                ON track_feedback(artist_id);
+            CREATE TABLE IF NOT EXISTS queue_actions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                device_name TEXT,
+                action TEXT NOT NULL,
+                track_ids TEXT,
+                status TEXT NOT NULL,
+                message TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS listening_sync_state (
+                provider TEXT NOT NULL,
+                server_item_id TEXT NOT NULL,
+                last_play_count INTEGER NOT NULL DEFAULT 0,
+                last_played_at TEXT,
+                PRIMARY KEY (provider, server_item_id)
             );
             """;
         command.ExecuteNonQuery();
@@ -165,6 +258,7 @@ public sealed class AppConfigStore
                  {
                      "duration_seconds INTEGER",
                      "target_playlist TEXT",
+                     "source TEXT NOT NULL DEFAULT 'user'",
                  })
         {
             using var alter = connection.CreateCommand();
@@ -467,10 +561,10 @@ public sealed class AppConfigStore
         command.CommandText = """
             INSERT INTO download_jobs(
                 id, track_id, recording_mbid, isrc, artist, title, duration_seconds,
-                format, target, target_playlist, status, path, error, attempts,
+                format, target, target_playlist, source, status, path, error, attempts,
                 created_at, updated_at)
             VALUES ($id, $trackId, $recordingMbid, $isrc, $artist, $title, $durationSeconds,
-                $format, $target, $targetPlaylist, $status, $path, $error, $attempts,
+                $format, $target, $targetPlaylist, $source, $status, $path, $error, $attempts,
                 $createdAt, $updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
@@ -489,6 +583,7 @@ public sealed class AppConfigStore
         command.Parameters.AddWithValue("$format", job.Format);
         command.Parameters.AddWithValue("$target", job.Target);
         command.Parameters.AddWithValue("$targetPlaylist", job.TargetPlaylist);
+        command.Parameters.AddWithValue("$source", job.Source);
         command.Parameters.AddWithValue("$status", job.Status);
         command.Parameters.AddWithValue("$path", (object?)job.Path ?? DBNull.Value);
         command.Parameters.AddWithValue("$error", (object?)job.Error ?? DBNull.Value);
@@ -543,6 +638,424 @@ public sealed class AppConfigStore
         return result;
     }
 
+    public long AddListeningEvent(ListeningEventRecord item)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO listening_events(
+                    server_user_id, track_id, track_mbid, server_item_id, artist, title,
+                    started_at, ended_at, listened_seconds, duration_seconds,
+                    completion_ratio, event_type, hour_of_day, day_of_week, source,
+                    created_at)
+                VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
+                    $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
+                    $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
+                    $createdAt);
+                SELECT last_insert_rowid();
+                """;
+            command.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$trackId", (object?)item.TrackId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$trackMbid", (object?)item.TrackMbid ?? DBNull.Value);
+            command.Parameters.AddWithValue("$serverItemId", (object?)item.ServerItemId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$artist", item.Artist);
+            command.Parameters.AddWithValue("$title", item.Title);
+            command.Parameters.AddWithValue("$startedAt", item.StartedAt.ToString("O"));
+            command.Parameters.AddWithValue("$endedAt", item.EndedAt?.ToString("O") ?? (object)DBNull.Value);
+            command.Parameters.AddWithValue("$listenedSeconds", item.ListenedSeconds);
+            command.Parameters.AddWithValue("$durationSeconds", (object?)item.DurationSeconds ?? DBNull.Value);
+            command.Parameters.AddWithValue("$completionRatio", item.CompletionRatio);
+            command.Parameters.AddWithValue("$eventType", item.EventType);
+            command.Parameters.AddWithValue("$hourOfDay", item.HourOfDay);
+            command.Parameters.AddWithValue("$dayOfWeek", item.DayOfWeek);
+            command.Parameters.AddWithValue("$source", item.Source);
+            command.Parameters.AddWithValue("$createdAt", item.CreatedAt.ToString("O"));
+            return Convert.ToInt64(command.ExecuteScalar());
+        }
+    }
+
+    public void UpdateListeningEvent(
+        long id,
+        DateTimeOffset endedAt,
+        int listenedSeconds,
+        double completionRatio,
+        string eventType)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE listening_events
+                SET ended_at = $endedAt,
+                    listened_seconds = $listenedSeconds,
+                    completion_ratio = $completionRatio,
+                    event_type = $eventType
+                WHERE id = $id
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$endedAt", endedAt.ToString("O"));
+            command.Parameters.AddWithValue("$listenedSeconds", Math.Max(0, listenedSeconds));
+            command.Parameters.AddWithValue("$completionRatio", Math.Clamp(completionRatio, 0, 1));
+            command.Parameters.AddWithValue("$eventType", eventType);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteListeningEvent(long id)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM listening_events WHERE id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public IReadOnlyList<ListeningEventRecord> ListListeningEvents(
+        int limit = 100,
+        DateTimeOffset? since = null)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, server_user_id, track_id, track_mbid, server_item_id, artist,
+                   title, started_at, ended_at, listened_seconds, duration_seconds,
+                   completion_ratio, event_type, hour_of_day, day_of_week, source,
+                   created_at
+            FROM listening_events
+            WHERE ($since IS NULL OR started_at >= $since)
+            ORDER BY started_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$since", since?.ToString("O") ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
+        using var reader = command.ExecuteReader();
+        var rows = new List<ListeningEventRecord>();
+        while (reader.Read())
+        {
+            rows.Add(new ListeningEventRecord
+            {
+                Id = reader.GetInt64(0),
+                ServerUserId = reader.IsDBNull(1) ? null : reader.GetString(1),
+                TrackId = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                TrackMbid = reader.IsDBNull(3) ? null : reader.GetString(3),
+                ServerItemId = reader.IsDBNull(4) ? null : reader.GetString(4),
+                Artist = reader.GetString(5),
+                Title = reader.GetString(6),
+                StartedAt = ParseTime(reader.GetString(7)),
+                EndedAt = reader.IsDBNull(8) ? null : ParseTime(reader.GetString(8)),
+                ListenedSeconds = reader.GetInt32(9),
+                DurationSeconds = reader.IsDBNull(10) ? null : reader.GetInt32(10),
+                CompletionRatio = reader.GetDouble(11),
+                EventType = reader.GetString(12),
+                HourOfDay = reader.GetInt32(13),
+                DayOfWeek = reader.GetInt32(14),
+                Source = reader.GetString(15),
+                CreatedAt = ParseTime(reader.GetString(16)),
+            });
+        }
+        return rows;
+    }
+
+    public bool HasListeningEventNear(
+        string serverItemId,
+        DateTimeOffset at,
+        TimeSpan window,
+        string? source = null)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1 FROM listening_events
+            WHERE server_item_id = $item
+              AND started_at BETWEEN $from AND $to
+              AND ($source IS NULL OR source = $source)
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$item", serverItemId);
+        command.Parameters.AddWithValue("$from", at.Subtract(window).ToString("O"));
+        command.Parameters.AddWithValue("$to", at.Add(window).ToString("O"));
+        command.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
+        return command.ExecuteScalar() is not null;
+    }
+
+    public bool HasTrackEventNear(long trackId, DateTimeOffset at, TimeSpan window)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1 FROM listening_events
+            WHERE track_id = $track
+              AND started_at BETWEEN $from AND $to
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$track", trackId);
+        command.Parameters.AddWithValue("$from", at.Subtract(window).ToString("O"));
+        command.Parameters.AddWithValue("$to", at.Add(window).ToString("O"));
+        return command.ExecuteScalar() is not null;
+    }
+
+    public int PruneListeningEvents(DateTimeOffset before)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM listening_events WHERE started_at < $before";
+            command.Parameters.AddWithValue("$before", before.ToString("O"));
+            return command.ExecuteNonQuery();
+        }
+    }
+
+    public long AddFeedback(TrackFeedbackRecord feedback)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO track_feedback(
+                    track_id, artist_id, recording_mbid, action, created_at)
+                VALUES ($trackId, $artistId, $recordingMbid, $action, $createdAt);
+                SELECT last_insert_rowid();
+                """;
+            command.Parameters.AddWithValue("$trackId", (object?)feedback.TrackId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$artistId", (object?)feedback.ArtistId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$recordingMbid", (object?)feedback.RecordingMbid ?? DBNull.Value);
+            command.Parameters.AddWithValue("$action", feedback.Action);
+            command.Parameters.AddWithValue("$createdAt", feedback.CreatedAt.ToString("O"));
+            return Convert.ToInt64(command.ExecuteScalar());
+        }
+    }
+
+    public IReadOnlyList<TrackFeedbackRecord> ListFeedback(int limit = 200)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, track_id, artist_id, recording_mbid, action, created_at
+            FROM track_feedback
+            ORDER BY created_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+        using var reader = command.ExecuteReader();
+        var rows = new List<TrackFeedbackRecord>();
+        while (reader.Read())
+        {
+            rows.Add(new TrackFeedbackRecord
+            {
+                Id = reader.GetInt64(0),
+                TrackId = reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                ArtistId = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                RecordingMbid = reader.IsDBNull(3) ? null : reader.GetString(3),
+                Action = reader.GetString(4),
+                CreatedAt = ParseTime(reader.GetString(5)),
+            });
+        }
+        return rows;
+    }
+
+    public bool DeleteFeedback(long id)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM track_feedback WHERE id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            return command.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public long AddQueueAction(QueueActionRecord action)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO queue_actions(
+                    session_id, device_name, action, track_ids, status, message, created_at)
+                VALUES ($sessionId, $deviceName, $action, $trackIds, $status, $message, $createdAt);
+                SELECT last_insert_rowid();
+                """;
+            command.Parameters.AddWithValue("$sessionId", (object?)action.SessionId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$deviceName", (object?)action.DeviceName ?? DBNull.Value);
+            command.Parameters.AddWithValue("$action", action.Action);
+            command.Parameters.AddWithValue("$trackIds", action.TrackIds);
+            command.Parameters.AddWithValue("$status", action.Status);
+            command.Parameters.AddWithValue("$message", (object?)action.Message ?? DBNull.Value);
+            command.Parameters.AddWithValue("$createdAt", action.CreatedAt.ToString("O"));
+            return Convert.ToInt64(command.ExecuteScalar());
+        }
+    }
+
+    public IReadOnlyList<QueueActionRecord> ListQueueActions(int limit = 20)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, session_id, device_name, action, track_ids, status, message, created_at
+            FROM queue_actions
+            ORDER BY created_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100));
+        using var reader = command.ExecuteReader();
+        var rows = new List<QueueActionRecord>();
+        while (reader.Read())
+        {
+            rows.Add(new QueueActionRecord
+            {
+                Id = reader.GetInt64(0),
+                SessionId = reader.IsDBNull(1) ? null : reader.GetString(1),
+                DeviceName = reader.IsDBNull(2) ? null : reader.GetString(2),
+                Action = reader.GetString(3),
+                TrackIds = reader.GetString(4),
+                Status = reader.GetString(5),
+                Message = reader.IsDBNull(6) ? null : reader.GetString(6),
+                CreatedAt = ParseTime(reader.GetString(7)),
+            });
+        }
+        return rows;
+    }
+
+    public DateTimeOffset? GetLastQueueAction(string sessionId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT max(created_at) FROM queue_actions WHERE session_id = $sessionId
+            """;
+        command.Parameters.AddWithValue("$sessionId", sessionId);
+        var value = command.ExecuteScalar() as string;
+        return string.IsNullOrWhiteSpace(value) ? null : ParseTime(value);
+    }
+
+    public ListeningSyncState? GetSyncState(string provider, string serverItemId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT provider, server_item_id, last_play_count, last_played_at
+            FROM listening_sync_state
+            WHERE provider = $provider AND server_item_id = $item
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$provider", provider);
+        command.Parameters.AddWithValue("$item", serverItemId);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+        return new ListeningSyncState
+        {
+            Provider = reader.GetString(0),
+            ServerItemId = reader.GetString(1),
+            LastPlayCount = reader.GetInt32(2),
+            LastPlayedAt = reader.IsDBNull(3) ? null : ParseTime(reader.GetString(3)),
+        };
+    }
+
+    public void SaveSyncState(ListeningSyncState state)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO listening_sync_state(
+                    provider, server_item_id, last_play_count, last_played_at)
+                VALUES ($provider, $item, $count, $playedAt)
+                ON CONFLICT(provider, server_item_id) DO UPDATE SET
+                    last_play_count = excluded.last_play_count,
+                    last_played_at = excluded.last_played_at
+                """;
+            command.Parameters.AddWithValue("$provider", state.Provider);
+            command.Parameters.AddWithValue("$item", state.ServerItemId);
+            command.Parameters.AddWithValue("$count", state.LastPlayCount);
+            command.Parameters.AddWithValue("$playedAt", state.LastPlayedAt?.ToString("O") ?? (object)DBNull.Value);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public int CountPrefetchJobsSince(DateTimeOffset since)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT count(*) FROM download_jobs
+            WHERE source IN ('autoplay', 'smart_shuffle')
+              AND created_at >= $since
+            """;
+        command.Parameters.AddWithValue("$since", since.ToString("O"));
+        return Convert.ToInt32(command.ExecuteScalar());
+    }
+
+    public string GetListeningVersion()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT
+                (SELECT coalesce(max(id), 0) FROM listening_events),
+                (SELECT coalesce(max(id), 0) FROM track_feedback)
+            """;
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return $"{reader.GetInt64(0)}:{reader.GetInt64(1)}";
+    }
+
+    public IReadOnlyList<TasteArtist> GetTopListeningArtists(int limit = 8)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT artist, count(*) AS plays
+            FROM listening_events
+            WHERE event_type IN ('completed', 'replayed', 'synced_play')
+            GROUP BY artist
+            ORDER BY plays DESC, artist ASC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 50));
+        using var reader = command.ExecuteReader();
+        var rows = new List<TasteArtist>();
+        while (reader.Read())
+        {
+            rows.Add(new TasteArtist
+            {
+                Name = reader.GetString(0),
+                Plays = reader.GetInt32(1),
+            });
+        }
+        return rows;
+    }
+
+    public IReadOnlyList<FeedbackResponse> GetFeedbackResponses(int limit = 100)
+    {
+        var feedback = ListFeedback(limit);
+        return feedback.Select(item => new FeedbackResponse
+        {
+            Id = item.Id,
+            TrackId = item.TrackId,
+            ArtistId = item.ArtistId,
+            RecordingMbid = item.RecordingMbid,
+            Action = item.Action,
+            CreatedAt = item.CreatedAt,
+        }).ToList();
+    }
+
+    private static DateTimeOffset ParseTime(string value) =>
+        DateTimeOffset.TryParse(value, out var parsed) ? parsed : DateTimeOffset.MinValue;
+
     private static DownloadJobRecord ReadDownloadJob(SqliteDataReader reader)
     {
         var job = new DownloadJobRecord
@@ -567,6 +1080,9 @@ public sealed class AppConfigStore
             TargetPlaylist = reader.IsDBNull(reader.GetOrdinal("target_playlist"))
                 ? "downloads"
                 : reader.GetString(reader.GetOrdinal("target_playlist")),
+            Source = reader.IsDBNull(reader.GetOrdinal("source"))
+                ? "user"
+                : reader.GetString(reader.GetOrdinal("source")),
             Status = reader.GetString(reader.GetOrdinal("status")),
             Path = reader.IsDBNull(reader.GetOrdinal("path"))
                 ? null

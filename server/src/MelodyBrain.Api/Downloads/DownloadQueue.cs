@@ -23,7 +23,10 @@ public sealed class DownloadQueue : BackgroundService
         _logger = logger;
     }
 
-    public DownloadJobRecord Enqueue(DownloadRequest request, long? trackId = null)
+    public DownloadJobRecord Enqueue(
+        DownloadRequest request,
+        long? trackId = null,
+        string source = "user")
     {
         var settings = _config.GetSettings();
         var job = new DownloadJobRecord
@@ -38,6 +41,7 @@ public sealed class DownloadQueue : BackgroundService
             Target = NormalizeTarget(request.Target ?? settings.DownloadTarget),
             TargetPlaylist = NormalizeTargetPlaylist(
                 request.TargetPlaylist ?? settings.DownloadTargetPlaylist),
+            Source = NormalizeSource(source),
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
@@ -172,4 +176,10 @@ public sealed class DownloadQueue : BackgroundService
 
     private static string NormalizeTargetPlaylist(string? value) =>
         string.IsNullOrWhiteSpace(value) ? "downloads" : value.Trim();
+
+    private static string NormalizeSource(string? value)
+    {
+        var source = (value ?? "user").Trim().ToLowerInvariant();
+        return source is "autoplay" or "smart_shuffle" or "user" ? source : "user";
+    }
 }

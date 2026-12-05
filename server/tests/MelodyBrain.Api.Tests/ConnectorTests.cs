@@ -700,6 +700,12 @@ public sealed class ConnectorTests
             Assert.Contains(
                 handler.Bodies,
                 body => body.Contains("\"update_existing\":false", StringComparison.Ordinal));
+
+            await controller.SyncConnection(null, CancellationToken.None);
+            Assert.Equal(
+                2,
+                handler.Bodies.Count(body =>
+                    body.Contains("\"update_existing\":false", StringComparison.Ordinal)));
         }
         finally
         {

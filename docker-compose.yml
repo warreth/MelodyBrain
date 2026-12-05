@@ -1,6 +1,7 @@
 services:
   melodybrain:
     image: ${MELODYBRAIN_IMAGE:-ghcr.io/warreth/melodybrain:latest}
+    # Use the :beta tag for prerelease builds.
     # For a local build, uncomment this block and run docker compose up --build.
     # build:
     #   context: ./server
@@ -14,6 +15,7 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Production
+      TZ: ${TZ:-UTC}
       Model__Path: /app/model
       Updater__ManifestUrl: ${MODEL_MANIFEST_URL:-/app/updater/manifest.json}
       Updater__ModelsRoot: /app/models

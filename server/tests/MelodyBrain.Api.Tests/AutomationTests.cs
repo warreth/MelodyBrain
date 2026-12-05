@@ -57,6 +57,30 @@ public sealed class AutomationScheduleTests
     }
 
     [Fact]
+    public void NextRunUsesTheConfiguredTimeZone()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Brussels");
+        var config = new AutomationConfig
+        {
+            DailyMixesEnabled = true,
+            DailyMixesTime = "05:00",
+        };
+        var state = new AutomationRunState
+        {
+            FinishedAt = new DateTimeOffset(2026, 1, 1, 6, 0, 0, TimeSpan.Zero),
+        };
+
+        var next = AutomationSchedule.NextRun(
+            config,
+            AutomationTaskNames.DailyMixes,
+            state,
+            new DateTimeOffset(2026, 1, 1, 6, 0, 0, TimeSpan.Zero),
+            zone);
+
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 4, 0, 0, TimeSpan.Zero), next);
+    }
+
+    [Fact]
     public void NeverRunTaskDoesNotFireImmediately()
     {
         var config = new AutomationConfig

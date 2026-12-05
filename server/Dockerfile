@@ -25,6 +25,7 @@ RUN apt-get update \
         libgomp1 \
         libicu72 \
         libstdc++6 \
+        tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data /app/models /app/model \
     && chown -R app:app /app

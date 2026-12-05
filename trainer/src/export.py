@@ -391,7 +391,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.log_level)
-    dims = args.dims or (64 if args.tier == "lite" else 128)
+    dims = args.dims or (64 if args.tier in {"mini", "lite"} else 128)
     version = args.version or model_version()
     sources: dict[str, Any] = {}
     fetch_report = args.out.parent / "raw" / "fetch_report.json"

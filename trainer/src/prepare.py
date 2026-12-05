@@ -1121,8 +1121,11 @@ def _write_sessions_and_interactions(
     indexed_path = out_dir / "indexed.parquet"
     indexed_marker = out_dir / "indexed.complete"
     interactions_path = out_dir / "interactions.parquet"
+    interactions_marker = out_dir / "interactions.complete"
     sessions_path = out_dir / "sessions.parquet"
+    sessions_marker = out_dir / "sessions.complete"
     corpus_path = out_dir / "sessions.txt"
+    corpus_marker = out_dir / "sessions_corpus.complete"
     indexed_reused = indexed_path.exists() and indexed_marker.exists()
     if indexed_reused:
         log.info("indexed checkpoint: reusing %s", indexed_path)
@@ -1153,7 +1156,11 @@ def _write_sessions_and_interactions(
         if commit is not None:
             commit()
     indexed = _fetch_scalar(con, "SELECT count(*) FROM indexed")
-    interactions_reused = interactions_path.exists() and interactions_path.stat().st_size > 0
+    interactions_reused = (
+        interactions_path.exists()
+        and interactions_path.stat().st_size > 0
+        and interactions_marker.exists()
+    )
     if interactions_reused:
         log.info("interactions checkpoint: reusing %s", interactions_path)
     else:
@@ -1167,9 +1174,14 @@ def _write_sessions_and_interactions(
             (FORMAT PARQUET, COMPRESSION ZSTD)
             """
         )
+        interactions_marker.write_text(iso_z(utc_now()), encoding="utf-8")
         if commit is not None:
             commit()
-    sessions_reused = sessions_path.exists() and sessions_path.stat().st_size > 0
+    sessions_reused = (
+        sessions_path.exists()
+        and sessions_path.stat().st_size > 0
+        and sessions_marker.exists()
+    )
     if sessions_reused:
         log.info("sessions checkpoint: reusing %s", sessions_path)
     else:
@@ -1215,13 +1227,18 @@ def _write_sessions_and_interactions(
             (FORMAT PARQUET, COMPRESSION ZSTD)
             """
         )
+        sessions_marker.write_text(iso_z(utc_now()), encoding="utf-8")
         if commit is not None:
             commit()
     sessions = _fetch_scalar(
         con,
         f"SELECT count(DISTINCT session_id) FROM read_parquet('{_sql_str(sessions_path)}')",
     )
-    corpus_reused = corpus_path.exists() and corpus_path.stat().st_size > 0
+    corpus_reused = (
+        corpus_path.exists()
+        and corpus_path.stat().st_size > 0
+        and corpus_marker.exists()
+    )
     if corpus_reused:
         log.info("session corpus checkpoint: reusing %s", corpus_path)
     else:
@@ -1237,6 +1254,7 @@ def _write_sessions_and_interactions(
             (FORMAT CSV, HEADER false, DELIMITER '\t')
             """
         )
+        corpus_marker.write_text(iso_z(utc_now()), encoding="utf-8")
         if commit is not None:
             commit()
     interactions = _fetch_scalar(
@@ -1436,12 +1454,30 @@ def prepare(
     duckdb_temp = Path(os.getenv("MELODYBRAIN_DUCKDB_TEMP", out_dir / "duckdb_tmp"))
     con = _new_con(db_path, threads, memory_limit, duckdb_temp)
     try:
+        tracks_meta_path = out_dir / "tracks.meta.json"
+        expected_tracks_meta = {
+            "schema": 1,
+            "tier": tier,
+            "months": months,
+            "target_tracks": target_tracks,
+            "candidate_limit": candidate_limit,
+            "mode": "dev" if dev else "full",
+        }
         tracks_ready = (
             not dev
             and (out_dir / "tracks.complete").exists()
             and (out_dir / "tracks.parquet").exists()
             and (out_dir / "artists.parquet").exists()
+            and tracks_meta_path.exists()
         )
+        if tracks_ready:
+            try:
+                tracks_ready = (
+                    json.loads(tracks_meta_path.read_text(encoding="utf-8"))
+                    == expected_tracks_meta
+                )
+            except (json.JSONDecodeError, OSError):
+                tracks_ready = False
         candidates_reused = False
         tracks_reused = tracks_ready
         metadata_reused = False
@@ -1709,10 +1745,17 @@ def prepare(
                 "indexed.parquet",
                 "indexed.complete",
                 "interactions.parquet",
+                "interactions.complete",
                 "sessions.parquet",
+                "sessions.complete",
                 "sessions.txt",
+                "sessions_corpus.complete",
             ):
                 (out_dir / stale).unlink(missing_ok=True)
+            tracks_meta_path.write_text(
+                json.dumps(expected_tracks_meta, indent=2) + "\n",
+                encoding="utf-8",
+            )
             (out_dir / "tracks.complete").write_text(iso_z(utc_now()), encoding="utf-8")
             if commit is not None:
                 commit()
@@ -1739,7 +1782,7 @@ def prepare(
         )
         if (
             not dev
-            and real.height >= 10_000
+            and tracks.height >= 10_000
             and metadata_source in {"mbdump", "recording_json"}
         ):
             if isrc_coverage == 0:

@@ -141,7 +141,7 @@ def run_pipeline(
             model_dir,
             export_dir,
             tier=tier,
-            dims=64 if tier == "lite" else 128,
+            dims=64 if tier in {"mini", "lite"} else 128,
             version=version,
             repo_id=repo_id,
             dev=dev,

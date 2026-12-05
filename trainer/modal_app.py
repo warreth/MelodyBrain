@@ -355,8 +355,8 @@ def stage_prepare(dump_id: str, tier: str = "full", months: int = 0) -> dict[str
     volumes={CACHE_ROOT: CACHE},
 )
 def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
-    """Remove raw dumps only after Mini and Lite prepared and Lite published."""
-    from src.utils import setup_logging
+    """Remove raw dumps only after Lite prepared and published."""
+    from src.utils import setup_logging, sha256_file
 
     setup_logging("INFO")
     prepared_root = Path(CACHE_ROOT) / "prepared" / dump_id
@@ -365,13 +365,25 @@ def stage_cleanup_raw(dump_id: str) -> dict[str, Any]:
     lite_ok = _prepared_complete(prepared_root / "lite", mode="full")
     evaluation = _json(artifact_root / "lite" / "evaluate.json")
     published = _json(artifact_root / "lite" / "publish.json")
-    if not mini_ok or not lite_ok:
+    if not lite_ok:
         raise RuntimeError(
-            "refusing to delete raw data before Mini and Lite prepare reports exist"
+            "refusing to delete raw data before the Lite prepare report exists"
         )
     if evaluation.get("passed") is not True or published.get("verified") is not True:
         raise RuntimeError(
             "refusing to delete raw data before Lite is evaluated and published"
+        )
+    export_report = _json(artifact_root / "lite" / "export_report.json")
+    tar_path = Path(export_report.get("tar", ""))
+    if (
+        published.get("tier") != "lite"
+        or not export_report.get("tar")
+        or not tar_path.exists()
+        or sha256_file(tar_path) != published.get("sha256")
+        or published.get("sha256") != export_report.get("sha256")
+    ):
+        raise RuntimeError(
+            "refusing to delete raw data before the local Lite artifact matches publish.json"
         )
     raw_dir = Path(CACHE_ROOT) / "raw" / dump_id
     removed = _du(raw_dir)
@@ -419,7 +431,13 @@ def stage_train_eval(
     model_dir = artifact_dir / "model"
     artifact_dir.mkdir(parents=True, exist_ok=True)
     if force:
-        for name in ("evaluate.json", "evaluation_report.json", "export_report.json", "manifest.json"):
+        for name in (
+            "evaluate.json",
+            "evaluation_report.json",
+            "export_report.json",
+            "manifest.json",
+            "publish.json",
+        ):
             (artifact_dir / name).unlink(missing_ok=True)
     if _artifact_complete(artifact_dir, prepared_dir, smoke=smoke):
         evaluation = _json(artifact_dir / "evaluate.json")
@@ -515,10 +533,10 @@ def stage_publish(
     smoke: bool = False,
 ) -> dict[str, Any]:
     """Stage 4: publish only after evaluate.json confirms PASS."""
-    from huggingface_hub import HfApi
+    from huggingface_hub import HfApi, hf_hub_download
 
     from src import publish
-    from src.utils import setup_logging
+    from src.utils import setup_logging, sha256_file
 
     setup_logging("INFO")
     artifact_dir = Path(CACHE_ROOT) / "artifacts" / dump_id / tier
@@ -536,22 +554,42 @@ def stage_publish(
         allow_dev=smoke,
     )
     api = HfApi(token=os.getenv("HF_TOKEN"))
-    exists = api.file_exists(
+    paths = api.get_paths_info(
         result["repo_id"],
-        result["artifact_path"],
+        [result["artifact_path"]],
         repo_type="dataset",
+        expand=True,
     )
-    if not exists:
-        raise RuntimeError(f"uploaded artifact is not visible in the dataset: {result['artifact_path']}")
+    if not paths:
+        raise RuntimeError(
+            f"uploaded artifact is not visible in the dataset: {result['artifact_path']}"
+        )
+    remote = paths[0]
+    remote_sha = getattr(getattr(remote, "lfs", None), "sha256", None)
+    if not remote_sha:
+        local = Path(
+            hf_hub_download(
+                result["repo_id"],
+                result["artifact_path"],
+                repo_type="dataset",
+                token=os.getenv("HF_TOKEN"),
+            )
+        )
+        remote_sha = sha256_file(local)
+    if remote_sha != result["sha256"] or remote.size != result["bytes"]:
+        raise RuntimeError(
+            f"remote artifact checksum mismatch: {remote_sha} != {result['sha256']}"
+        )
     _write_json(
         artifact_dir / "publish.json",
         {
             "tier": tier,
             "channel": channel,
-            "verified": bool(exists),
+            "verified": True,
             "repo_id": result["repo_id"],
             "artifact_path": result["artifact_path"],
             "sha256": result["sha256"],
+            "remote_sha256": remote_sha,
             "bytes": result["bytes"],
             "url": result["url"],
             "published_at": result["published_at"],
@@ -564,7 +602,8 @@ def stage_publish(
         "tier": tier,
         "channel": channel,
         "smoke": smoke,
-        "verified": bool(exists),
+        "verified": True,
+        "remote_sha256": remote_sha,
         "publish": result,
     }
 

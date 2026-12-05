@@ -392,6 +392,8 @@ def test_primary_artist_key_collapses_featured_credits() -> None:
     assert primary_artist_key("Earth, Wind & Fire") == "earth wind and fire"
     assert primary_artist_key("Crosby, Stills & Nash") == "crosby stills and nash"
     assert primary_artist_key("Tyler, The Creator") == "tyler the creator"
+    assert primary_artist_key("Hootie & the Blowfish") == "hootie and the blowfish"
+    assert primary_artist_key("With Confidence") == "with confidence"
 
 
 def test_edit_distance_is_bounded() -> None:
@@ -560,6 +562,61 @@ def test_prepare_reuses_candidates_checkpoint(tmp_path: Path, monkeypatch: pytes
     )
     assert second["candidates_reused"] is True
     assert second["tracks"] == 3
+
+
+def test_prepare_reuses_tracks_checkpoint_without_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = tmp_path / "raw"
+    prepared = tmp_path / "prepared"
+    (raw / "spark").mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "listened_at": [
+                datetime(2026, 1, 1, 0, 0),
+                datetime(2026, 1, 1, 0, 1),
+                datetime(2026, 1, 2, 0, 0),
+            ],
+            "user_id": [1, 1, 2],
+            "recording_mbid": ["rec-1", "rec-2", "rec-3"],
+            "artist_name": ["Artist One", "Artist Two", "Artist Three"],
+            "recording_name": ["Track One", "Track Two", "Track Three"],
+            "release_mbid": [None, None, None],
+            "release_name": [None, None, None],
+            "artist_credit_mbids": [["artist-1"], ["artist-2"], ["artist-3"]],
+        }
+    ).write_parquet(raw / "spark" / "0.parquet")
+
+    first = prepare(
+        raw,
+        prepared,
+        tier="lite",
+        dev=False,
+        target_tracks=3,
+        min_listeners=1,
+        memory_limit="1GB",
+        threads=2,
+    )
+    assert first["tracks_reused"] is False
+    (prepared / "prepare_report.json").unlink()
+
+    def fail(*args, **kwargs):
+        raise AssertionError("the tracks checkpoint should be reused")
+
+    monkeypatch.setattr("src.prepare._real_recordings", fail)
+    second = prepare(
+        raw,
+        prepared,
+        tier="lite",
+        dev=False,
+        target_tracks=3,
+        min_listeners=1,
+        memory_limit="1GB",
+        threads=2,
+    )
+    assert second["tracks_reused"] is True
+    assert second["tracks"] == 3
+    assert second["metadata_source"] == "tracks_checkpoint"
 
 
 def test_production_prepare_never_adds_synthetic_tracks(tmp_path: Path) -> None:

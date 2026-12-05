@@ -113,7 +113,7 @@ _ARTIST_PAREN_FEAT_RE = re.compile(
     re.IGNORECASE,
 )
 _ARTIST_FEAT_RE = re.compile(
-    r"\b(?:feat|ft|featuring|with)\b\.?\s+.*$",
+    r"(?<=\S)\s+\b(?:feat|ft|featuring|with)\b\.?\s+.*$",
     re.IGNORECASE,
 )
 # Names where the separator is part of the act, not a list of collaborators.
@@ -127,6 +127,7 @@ _MULTI_ARTIST_NAMES = {
     "echo and the bunnymen",
     "florence and the machine",
     "hall and oates",
+    "hootie and the blowfish",
     "kc and the sunshine band",
     "marky mark and the funky bunch",
     "mumford and sons",

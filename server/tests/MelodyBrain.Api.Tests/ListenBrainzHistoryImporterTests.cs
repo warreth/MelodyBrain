@@ -250,6 +250,171 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         Assert.Empty(handler.Requests);
     }
 
+    [Fact]
+    public async Task ListenBrainzExportZip_StreamsJsonlAndNdjsonFiles()
+    {
+        using var lease = _store.Acquire();
+        var t1 = lease.Snapshot.GetTrack(94)!;
+        var t2 = lease.Snapshot.GetTrack(64)!;
+        var jsonl = string.Join('\n',
+            JsonSerializer.Serialize(new
+            {
+                listened_at = 1704067200,
+                track_metadata = new
+                {
+                    artist_name = t1.ArtistName,
+                    track_name = t1.Title,
+                    additional_info = new { recording_mbid = t1.RecordingMbid },
+                },
+            }),
+            JsonSerializer.Serialize(new
+            {
+                listened_at = 1704067900,
+                track_metadata = new
+                {
+                    artist_name = "Unknown",
+                    track_name = "Track",
+                },
+            }));
+        var ndjson = JsonSerializer.Serialize(new
+        {
+            listened_at = 1706745600,
+            track_metadata = new
+            {
+                artist_name = t2.ArtistName,
+                track_name = t2.Title,
+                additional_info = new { recording_mbid = t2.RecordingMbid },
+            },
+        });
+        using var zip = CreateZip(
+            ("listens/2024/01.jsonl", jsonl),
+            ("listens/2024/02.ndjson", ndjson),
+            ("feedback.json", "[]"));
+        var importer = NewImporter(new MockHandler(_ => MockHandler.Empty()));
+
+        var result = await importer.ImportFileAsync(zip, "listenbrainz-export.zip");
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(2, result.Imported);
+        Assert.Equal(2, result.Matched);
+        Assert.NotNull(result.OldestDate);
+        Assert.NotNull(result.NewestDate);
+    }
+
+    [Fact]
+    public async Task ListenBrainzSync_PaginatesPast5000ListensWithTokenAndRateLimits()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        const int totalListens = 5150;
+        var baseTs = 1770000000L;
+        var pageCall = 0;
+
+        var handler = new MockHandler(request =>
+        {
+            Assert.True(request.Headers.TryGetValues("Authorization", out var authValues));
+            Assert.Contains("Token lb-secret-token", authValues);
+
+            var query = request.RequestUri!.Query;
+            var maxTsMatch = System.Text.RegularExpressions.Regex.Match(query, @"max_ts=(\d+)");
+            var cursor = maxTsMatch.Success ? long.Parse(maxTsMatch.Groups[1].Value) : baseTs + totalListens * 180L;
+
+            var startOffset = (int)((baseTs + totalListens * 180L - cursor) / 180L);
+            if (startOffset < 0) startOffset = 0;
+            var remaining = Math.Max(0, totalListens - startOffset);
+            var pageItems = Math.Min(100, remaining);
+
+            var listens = Enumerable.Range(0, pageItems).Select(i =>
+            {
+                var idx = startOffset + i;
+                return new
+                {
+                    listened_at = baseTs + (totalListens - idx) * 180L - 180L,
+                    track_metadata = new
+                    {
+                        artist_name = track.ArtistName,
+                        track_name = track.Title,
+                        additional_info = new { recording_mbid = track.RecordingMbid },
+                    },
+                };
+            }).ToArray();
+
+            var response = MockHandler.Json(JsonSerializer.Serialize(new { payload = new { listens } }));
+            pageCall++;
+            if (pageCall == 1)
+            {
+                response.Headers.TryAddWithoutValidation("X-RateLimit-Remaining", "0");
+                response.Headers.TryAddWithoutValidation("X-RateLimit-Reset-In", "1");
+            }
+            return response;
+        });
+
+        var importer = NewImporter(handler);
+        var result = await importer.ImportListenBrainzAsync(
+            "fullhistoryuser",
+            maxListens: 0,
+            userToken: "lb-secret-token",
+            incremental: false);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(52, result.PagesFetched);
+        Assert.Equal(totalListens, result.Matched);
+        Assert.Equal(totalListens, result.Imported);
+        Assert.Equal(52, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task BackgroundImportJobService_ReportsProgressAndSupportsCancellation()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        var page = 0;
+        var handler = new MockHandler(_ =>
+        {
+            page++;
+            if (page == 1)
+            {
+                return MockHandler.Json(JsonSerializer.Serialize(new
+                {
+                    payload = new
+                    {
+                        listens = Enumerable.Range(0, 100).Select(i => new
+                        {
+                            listened_at = 1765000000L - i * 200L,
+                            track_metadata = new
+                            {
+                                artist_name = track.ArtistName,
+                                track_name = track.Title,
+                                additional_info = new { recording_mbid = track.RecordingMbid },
+                            },
+                        }),
+                    },
+                }));
+            }
+            Thread.Sleep(250);
+            return MockHandler.Json("""{"payload":{"listens":[]}}""");
+        });
+
+        var importer = NewImporter(handler);
+        using var jobService = new HistoryImportJobService(importer, NullLogger<HistoryImportJobService>.Instance);
+
+        var started = jobService.TryStartListenBrainzImport(
+            "alice", null, false, 0, out var status, out var code, out var err);
+        Assert.True(started, err);
+        Assert.Equal(202, code);
+        Assert.Equal("running", status.State);
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline && jobService.GetStatus().PagesFetched == 0)
+        {
+            await Task.Delay(20);
+        }
+        Assert.True(jobService.GetStatus().PagesFetched >= 1);
+
+        var cancelled = jobService.Cancel();
+        Assert.Equal("cancelled", cancelled.State);
+    }
+
     private static MemoryStream CreateZip(params (string Name, string Text)[] entries)
     {
         var stream = new MemoryStream();

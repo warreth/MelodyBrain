@@ -82,9 +82,7 @@ public sealed class PersonalReranker
                 if (profile.LessLikeTracks.Contains(candidate.Track.TrackId)
                     || profile.MutedArtists.Contains(candidate.Track.ArtistId))
                 {
-                    score -= 1.5;
-                    reason = "Less like this";
-                    reasonLocked = true;
+                    continue;
                 }
                 if (profile.BoostedTracks.Contains(candidate.Track.TrackId))
                 {

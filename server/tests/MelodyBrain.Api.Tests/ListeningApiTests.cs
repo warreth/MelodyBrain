@@ -42,6 +42,22 @@ public sealed class ListeningApiTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task HistoryImportStatusAndCancelEndpointsWork()
+    {
+        var status = await _client.GetFromJsonAsync<HistoryImportStatus>("/api/v1/history/import/status");
+        Assert.NotNull(status);
+
+        var bad = await _client.PostAsJsonAsync("/api/v1/history/import/listenbrainz", new ListenBrainzImportRequest
+        {
+            Username = "bad user!",
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+
+        var cancelled = await _client.PostAsync("/api/v1/history/import/cancel", null);
+        cancelled.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task CsvHistoryUploadAddsAPlayAndDeduplicates()
     {
         var csv = "artist,title,played_at\nDaft Punk,One More Time,2025-01-02T03:04:05Z\n";

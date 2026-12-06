@@ -1,0 +1,453 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Hub;
+using MelodyBrain.Api.Listening;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MelodyBrain.Api.Tests;
+
+public sealed class HubApiTests : IClassFixture<ApiFactory>
+{
+    private readonly ApiFactory _factory;
+    private readonly HttpClient _client;
+
+    public HubApiTests(ApiFactory factory)
+    {
+        _factory = factory;
+        _client = factory.CreateClient();
+    }
+
+    [Fact]
+    public async Task HealthStatusAndServerRegistration_WorkWithoutApiKeys()
+    {
+        var health = await _client.GetAsync("/api/v1/health");
+        health.EnsureSuccessStatusCode();
+        using (var doc = JsonDocument.Parse(await health.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+            Assert.True(doc.RootElement.GetProperty("modelReady").GetBoolean());
+        }
+
+        var reg = await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = "jf-main",
+            ServerType = "jellyfin",
+            ServerName = "Home Jellyfin",
+            PluginVersion = "1.0.0",
+            Capabilities = ["library_sync", "playlist_write", "playback_events"],
+        });
+        reg.EnsureSuccessStatusCode();
+
+        var regNav = await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = "nd-main",
+            ServerType = "navidrome",
+            ServerName = "Home Navidrome",
+            PluginVersion = "1.0.0",
+            Capabilities = ["library_sync"],
+        });
+        regNav.EnsureSuccessStatusCode();
+
+        var status = await _client.GetFromJsonAsync<HubStatusResponse>("/api/v1/status");
+        Assert.NotNull(status);
+        Assert.True(status!.ModelReady);
+        Assert.Equal("lite", status.ActiveTier);
+        Assert.Contains(status.Servers, s => s.ServerId == "jf-main" && s.ServerType == "jellyfin");
+        Assert.Contains(status.Servers, s => s.ServerId == "nd-main" && s.ServerType == "navidrome");
+    }
+
+    [Fact]
+    public async Task LibrarySyncAndIncrementalItemUpsertAndDelete_Work()
+    {
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = "nd-lib",
+            ServerType = "navidrome",
+            ServerName = "Library Test Navidrome",
+        });
+
+        var syncRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = "nd-lib",
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "nd-94", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "nd-missing", Artist = "Unknown Artist XYZ", Title = "Missing Track 999" },
+            ],
+        });
+        syncRes.EnsureSuccessStatusCode();
+        var sync = await syncRes.Content.ReadFromJsonAsync<HubLibrarySyncResponse>();
+        Assert.NotNull(sync);
+        Assert.Equal(2, sync!.Total);
+        Assert.Equal(1, sync.Matched);
+        Assert.Equal(1, sync.Unmatched);
+
+        var addRes = await _client.PostAsJsonAsync("/api/v1/library/items", new HubLibrarySyncRequest
+        {
+            ServerId = "nd-lib",
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "nd-64", Artist = "Daft Punk", Title = "Harder, Better, Faster, Stronger" },
+            ],
+        });
+        addRes.EnsureSuccessStatusCode();
+
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+        Assert.Contains(94, config.GetServerLibraryTrackIds("nd-lib"));
+
+        var delReq = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/library/items")
+        {
+            Content = JsonContent.Create(new HubLibraryDeleteRequest
+            {
+                ServerId = "nd-lib",
+                ServerItemIds = ["nd-missing"],
+            }),
+        };
+        var delRes = await _client.SendAsync(delReq);
+        delRes.EnsureSuccessStatusCode();
+        using var delJson = JsonDocument.Parse(await delRes.Content.ReadAsStringAsync());
+        Assert.Equal(1, delJson.RootElement.GetProperty("removed").GetInt32());
+    }
+
+    [Fact]
+    public async Task SimilarRecommendations_HaveNonClampedScores_HumanReasons_LibraryFilter_AndPrefetch()
+    {
+        var serverId = "jf-rec-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Rec Server",
+        });
+
+        await _client.PutAsJsonAsync("/api/v1/settings", new AppSettings
+        {
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://melodybridge.local",
+            AutoPrefetchDailyLimit = 20,
+            PersonalizationEnabled = true,
+            TrackingEnabled = true,
+        });
+
+        var store = _factory.Services.GetRequiredService<MelodyBrain.Api.Engine.BrainStore>();
+        List<HubLibraryItemInput> libItems;
+        using (var lease = store.Acquire())
+        {
+            libItems = lease.Snapshot.GetPopularTracks(40)
+                .Select(t => new HubLibraryItemInput
+                {
+                    ServerItemId = $"lib-{t.TrackId}",
+                    Artist = t.ArtistName,
+                    Title = t.Title,
+                    Mbid = t.RecordingMbid,
+                    Isrc = t.Isrc,
+                })
+                .ToList();
+        }
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = libItems,
+        });
+
+        // Push events + favorites so personalization boosts taste heavily
+        var eventRes = await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+        {
+            ServerId = serverId,
+            UserId = "u1",
+            Events =
+            [
+                new HubEventInput { TrackId = 94, EventType = "replayed", DurationSeconds = 320, ListenedSeconds = 320, PlayedAt = DateTimeOffset.UtcNow.AddMinutes(-10) },
+                new HubEventInput { TrackId = 94, EventType = "completed", DurationSeconds = 320, ListenedSeconds = 320, PlayedAt = DateTimeOffset.UtcNow.AddMinutes(-10) }, // should deduplicate!
+            ],
+        });
+        eventRes.EnsureSuccessStatusCode();
+        var evBody = await eventRes.Content.ReadFromJsonAsync<HubEventsResponse>();
+        Assert.NotNull(evBody);
+        Assert.Equal(1, evBody!.Accepted);
+        Assert.Equal(1, evBody.Deduplicated);
+
+        var favRes = await _client.PostAsJsonAsync("/api/v1/favorites/sync", new HubFavoritesSyncRequest
+        {
+            ServerId = serverId,
+            UserId = "u1",
+            Items = [new HubPlaylistTrackInput { ServerItemId = "lib-64", TrackId = 64, Artist = "Daft Punk", Title = "One" }],
+        });
+        favRes.EnsureSuccessStatusCode();
+
+        // 1. Mixed discovery with prefetchMissingCount
+        var simRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = "u1",
+            SeedTrackId = 94,
+            LibraryOnly = false,
+            IncludeMissing = true,
+            FamiliarityMix = 40,
+            Limit = 12,
+            PrefetchMissingCount = 2,
+        });
+        simRes.EnsureSuccessStatusCode();
+        var sim = await simRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(sim);
+        Assert.NotEmpty(sim!.Items);
+        Assert.All(sim.Items, item =>
+        {
+            Assert.InRange(item.Score, 0.05, 0.98);
+            Assert.InRange(item.MatchPercent, 5, 98);
+            Assert.NotEqual("radio", item.Reason);
+            Assert.False(string.IsNullOrWhiteSpace(item.Reason));
+        });
+        Assert.True(sim.Items.Select(i => i.MatchPercent).Distinct().Count() >= 2,
+            "Match scores should vary across results instead of clamping.");
+        Assert.InRange(sim.PrefetchQueued, 0, 2);
+
+        // 2. Library-only mode
+        var libOnlyRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = "u1",
+            SeedTrackId = 94,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            Limit = 5,
+        });
+        libOnlyRes.EnsureSuccessStatusCode();
+        var libOnly = await libOnlyRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(libOnly);
+        Assert.All(libOnly!.Items, item => Assert.True(item.InLibrary));
+    }
+
+    [Fact]
+    public async Task RecommendMix_GeneratesDiscoverWeeklyAndDailyMix()
+    {
+        var serverId = "jf-mix-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+        {
+            ServerId = serverId,
+            UserId = "mix-user",
+            Events = new long[] { 94, 64, 3, 0, 42, 29, 14, 13 }
+                .Select((id, i) => new HubEventInput
+                {
+                    TrackId = id,
+                    EventType = "completed",
+                    PlayedAt = DateTimeOffset.UtcNow.AddHours(-i - 1),
+                })
+                .ToList(),
+        });
+
+        var weeklyRes = await _client.PostAsJsonAsync("/api/v1/recommend/mix", new HubMixRequest
+        {
+            ServerId = serverId,
+            UserId = "mix-user",
+            Type = "discover_weekly",
+            Limit = 10,
+        });
+        weeklyRes.EnsureSuccessStatusCode();
+        var weekly = await weeklyRes.Content.ReadFromJsonAsync<HubMixResponse>();
+        Assert.NotNull(weekly);
+        Assert.Equal("discover_weekly", weekly!.Type);
+        Assert.NotEmpty(weekly.Items);
+
+        var dailyRes = await _client.PostAsJsonAsync("/api/v1/recommend/mix", new HubMixRequest
+        {
+            ServerId = serverId,
+            UserId = "mix-user",
+            Type = "daily_mix",
+            MixCount = 3,
+            TracksPerMix = 6,
+        });
+        dailyRes.EnsureSuccessStatusCode();
+        var daily = await dailyRes.Content.ReadFromJsonAsync<HubMixResponse>();
+        Assert.NotNull(daily);
+        Assert.Equal("daily_mix", daily!.Type);
+        Assert.NotEmpty(daily.Mixes);
+    }
+
+    [Fact]
+    public async Task PlaylistExtendAndSmartShuffle_SupportCreateCopyUpdateExisting_PluginLifecycleAndUndo()
+    {
+        var serverId = "jf-pl-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Playlist Server",
+        });
+
+        var store = _factory.Services.GetRequiredService<MelodyBrain.Api.Engine.BrainStore>();
+        List<HubLibraryItemInput> libItems;
+        using (var lease = store.Acquire())
+        {
+            libItems = lease.Snapshot.GetPopularTracks(120)
+                .Concat([lease.Snapshot.GetTrack(94)!, lease.Snapshot.GetTrack(64)!, lease.Snapshot.GetTrack(3)!])
+                .GroupBy(t => t.TrackId)
+                .Select(g => g.First())
+                .Select(t => new HubLibraryItemInput
+                {
+                    ServerItemId = $"srv-{t.TrackId}",
+                    Artist = t.ArtistName,
+                    Title = t.Title,
+                    Mbid = t.RecordingMbid,
+                    Isrc = t.Isrc,
+                })
+                .ToList();
+        }
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = libItems,
+        });
+
+        var syncPl = await _client.PostAsJsonAsync("/api/v1/playlists/sync", new HubPlaylistsSyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Playlists =
+            [
+                new HubPlaylistSyncItem
+                {
+                    PlaylistId = "pl-drive",
+                    Name = "Night Drive",
+                    Tracks =
+                    [
+                        new HubPlaylistTrackInput { ServerItemId = "srv-94", TrackId = 94, Artist = "Daft Punk", Title = "One More Time" },
+                        new HubPlaylistTrackInput { ServerItemId = "srv-64", TrackId = 64, Artist = "Daft Punk", Title = "Track 64" },
+                        new HubPlaylistTrackInput { ServerItemId = "srv-3", TrackId = 3, Artist = "Artist 3", Title = "Track 3" },
+                    ],
+                },
+            ],
+        });
+        syncPl.EnsureSuccessStatusCode();
+
+        // 1. Default mode = create_copy on Extend
+        var extRes = await _client.PostAsJsonAsync("/api/v1/playlists/extend", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-drive",
+            Limit = 5,
+            PreviewOnly = false,
+        });
+        extRes.EnsureSuccessStatusCode();
+        var ext = await extRes.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+        Assert.NotNull(ext);
+        Assert.Equal("create_copy", ext!.Mode);
+        Assert.Equal("Night Drive (Extended)", ext.TargetPlaylistName);
+        Assert.NotNull(ext.SnapshotId);
+        Assert.NotNull(ext.PendingActionId);
+
+        // Pending action delivered to plugin & completed with real plugin playlist id
+        var pending = await _client.GetFromJsonAsync<List<PluginPendingActionDto>>(
+            $"/api/v1/plugins/{serverId}/pending-actions");
+        Assert.NotNull(pending);
+        var createAction = Assert.Single(pending!, a => a.Id == ext.PendingActionId);
+        Assert.Equal("create_playlist", createAction.ActionType);
+
+        var complete = await _client.PostAsJsonAsync(
+            $"/api/v1/plugins/{serverId}/actions/{createAction.Id}/complete",
+            new PluginActionCompleteRequest { Ok = true, TargetPlaylistId = "real-jf-copy-id" });
+        complete.EnsureSuccessStatusCode();
+
+        // Undo create_copy queues delete_playlist using real-jf-copy-id
+        var undoRes = await _client.PostAsync($"/api/v1/playlists/actions/{ext.SnapshotId}/undo", null);
+        undoRes.EnsureSuccessStatusCode();
+        var undo = await undoRes.Content.ReadFromJsonAsync<HubUndoResponse>();
+        Assert.True(undo!.Undone);
+
+        var pendingAfterUndo = await _client.GetFromJsonAsync<List<PluginPendingActionDto>>(
+            $"/api/v1/plugins/{serverId}/pending-actions");
+        var deleteAction = Assert.Single(pendingAfterUndo!, a => a.Id == undo.PendingActionId);
+        Assert.Equal("delete_playlist", deleteAction.ActionType);
+
+        // Second undo returns 409 Conflict
+        var secondUndo = await _client.PostAsync($"/api/v1/playlists/actions/{ext.SnapshotId}/undo", null);
+        Assert.Equal(HttpStatusCode.Conflict, secondUndo.StatusCode);
+
+        // Complete delete so pending queue is clean
+        await _client.PostAsJsonAsync(
+            $"/api/v1/plugins/{serverId}/actions/{deleteAction.Id}/complete",
+            new PluginActionCompleteRequest { Ok = true });
+
+        // 2. Smart Shuffle in update_existing mode + undo restores previous tracks
+        var shuffleRes = await _client.PostAsJsonAsync("/api/v1/playlists/smart-shuffle", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-drive",
+            Mode = "update_existing",
+            InsertEvery = 2,
+            PreviewOnly = false,
+        });
+        shuffleRes.EnsureSuccessStatusCode();
+        var shuffled = await shuffleRes.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+        Assert.NotNull(shuffled);
+        Assert.Equal("update_existing", shuffled!.Mode);
+        Assert.Equal("Night Drive", shuffled.TargetPlaylistName);
+        Assert.True(shuffled.ResultTracks.Count >= 3);
+
+        var undoShuffle = await _client.PostAsync($"/api/v1/playlists/actions/{shuffled.SnapshotId}/undo", null);
+        undoShuffle.EnsureSuccessStatusCode();
+
+        var detailAfterUndo = await _client.GetFromJsonAsync<PlaylistDetailDto>(
+            $"/api/v1/playlists/pl-drive?serverId={serverId}");
+        Assert.NotNull(detailAfterUndo);
+        Assert.Equal(3, detailAfterUndo!.Tracks.Count);
+        Assert.Equal(["srv-94", "srv-64", "srv-3"], detailAfterUndo.Tracks.Select(t => t.ServerId).ToArray());
+
+        // Recent actions list shows both snapshots as undone
+        var history = await _client.GetFromJsonAsync<List<PlaylistSnapshotSummaryDto>>("/api/v1/playlists/actions");
+        Assert.NotNull(history);
+        Assert.Contains(history!, h => h.SnapshotId == ext.SnapshotId && h.Undone);
+        Assert.Contains(history!, h => h.SnapshotId == shuffled.SnapshotId && h.Undone);
+    }
+
+    [Fact]
+    public async Task FeedbackAndUndo_ImmediatelyAffectSimilarReranking()
+    {
+        var initial = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+        });
+        initial.EnsureSuccessStatusCode();
+        var initialBody = await initial.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        var firstRec = initialBody!.Items.First();
+
+        var fbRes = await _client.PostAsJsonAsync("/api/v1/feedback", new FeedbackRequest
+        {
+            TrackId = firstRec.TrackId,
+            Action = FeedbackActions.LessLike,
+        });
+        fbRes.EnsureSuccessStatusCode();
+        var fb = await fbRes.Content.ReadFromJsonAsync<FeedbackResponse>();
+
+        var suppressed = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+        });
+        suppressed.EnsureSuccessStatusCode();
+        var suppressedBody = await suppressed.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.DoesNotContain(suppressedBody!.Items.Take(3), item => item.TrackId == firstRec.TrackId);
+
+        var undo = await _client.DeleteAsync($"/api/v1/feedback/{fb!.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, undo.StatusCode);
+
+        var restored = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+        });
+        restored.EnsureSuccessStatusCode();
+        var restoredBody = await restored.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.Contains(restoredBody!.Items, item => item.TrackId == firstRec.TrackId);
+    }
+}

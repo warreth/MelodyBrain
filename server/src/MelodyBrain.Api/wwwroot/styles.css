@@ -215,18 +215,18 @@ html[data-theme="light"] .icon-sun {
 }
 
 .status-pill.is-ok {
-  background: var(--status-green-bg);
-  color: var(--status-green);
+  background: var(--status-green-soft);
+  color: var(--status-green-ink);
 }
 
 .status-pill.is-warn {
-  background: var(--status-amber-bg);
-  color: var(--status-amber);
+  background: var(--status-amber-soft);
+  color: var(--status-amber-ink);
 }
 
 .status-pill.is-err {
-  background: var(--status-red-bg);
-  color: var(--status-red);
+  background: var(--status-red-soft);
+  color: var(--status-red-ink);
 }
 
 .status-pill.is-neutral {
@@ -286,7 +286,7 @@ html[data-theme="light"] .icon-sun {
 }
 
 .btn-secondary:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  border-color: var(--text-muted);
 }
 
 .btn-ghost {
@@ -398,9 +398,10 @@ html[data-theme="light"] .icon-sun {
   height: 24px;
   flex: 0 0 42px;
   border-radius: 999px;
-  background: var(--border-strong);
+  background: var(--bg-subtle);
+  border: 1px solid var(--text-muted);
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
   margin: 0;
 }
 
@@ -413,13 +414,13 @@ html[data-theme="light"] .icon-sun {
 .switch-input::after {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: 2px;
+  left: 2px;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #ffffff;
-  transition: transform 0.15s ease;
+  background: var(--text-secondary);
+  transition: transform 0.15s ease, background 0.15s ease;
 }
 
 .switch-input.switch-sm::after {
@@ -429,9 +430,11 @@ html[data-theme="light"] .icon-sun {
 
 .switch-input:checked {
   background: var(--accent);
+  border-color: var(--accent);
 }
 
 .switch-input:checked::after {
+  background: #ffffff;
   transform: translateX(18px);
 }
 
@@ -539,7 +542,7 @@ html[data-theme="light"] .icon-sun {
 }
 
 .switch-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--text-muted);
 }
 
 .switch-card-text {
@@ -613,7 +616,7 @@ html[data-theme="light"] .icon-sun {
   right: 0;
   z-index: 30;
   background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-raised);
   max-height: 290px;
@@ -724,15 +727,15 @@ html[data-theme="light"] .icon-sun {
 .notice-banner {
   padding: 10px 14px;
   border-radius: var(--radius-md);
-  background: var(--status-amber-bg);
-  color: var(--status-amber);
+  background: var(--status-amber-soft);
+  color: var(--status-amber-ink);
   font-size: 13px;
   margin-bottom: 12px;
 }
 
 .notice-banner.is-success {
-  background: var(--status-green-bg);
-  color: var(--status-green);
+  background: var(--status-green-soft);
+  color: var(--status-green-ink);
 }
 
 .track-list {
@@ -878,7 +881,7 @@ html[data-theme="light"] .icon-sun {
   justify-content: center;
   gap: 4px;
   padding: 24px 16px;
-  border: 2px dashed var(--border-strong);
+  border: 2px dashed var(--text-muted);
   border-radius: var(--radius-lg);
   text-align: center;
   cursor: pointer;
@@ -1154,7 +1157,7 @@ html[data-theme="light"] .icon-sun {
   max-height: 92vh;
   overflow-y: auto;
   background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-raised);
   padding: 22px;
@@ -1304,7 +1307,7 @@ html[data-theme="light"] .icon-sun {
 .toast {
   background: var(--bg-surface);
   color: var(--text-primary);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   padding: 11px 14px;
   box-shadow: var(--shadow-raised);
@@ -1378,5 +1381,12 @@ html[data-theme="light"] .icon-sun {
   .track-actions {
     width: 100%;
     padding-left: 68px;
+  }
+
+  .toast-region {
+    left: 14px;
+    right: 14px;
+    bottom: 14px;
+    max-width: none;
   }
 }

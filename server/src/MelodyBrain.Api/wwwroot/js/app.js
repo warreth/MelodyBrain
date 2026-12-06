@@ -90,10 +90,13 @@ function showToast(message, options = {}) {
     toast.appendChild(actionBtn);
   }
 
+  while (region.children.length >= 2) {
+    region.firstElementChild?.remove();
+  }
   region.appendChild(toast);
   setTimeout(() => {
     toast.remove();
-  }, options.durationMs || 5200);
+  }, options.durationMs || (options.actionLabel ? 5200 : 2500));
 }
 
 function formatNumber(n) {
@@ -742,8 +745,11 @@ async function handleHistoryUpload(file) {
 
   try {
     const res = await api.importHistoryFile(file);
+    const headline = (res.imported === 0 && res.matched > 0)
+      ? `All ${formatNumber(res.matched)} matched plays were already imported.`
+      : (res.message || 'Import complete');
     box.replaceChildren(
-      el('strong', { text: res.message || 'Import complete' }),
+      el('strong', { text: headline }),
       el('div', {
         className: 'small-text',
         text: `Imported ${formatNumber(res.imported)} plays (${formatNumber(res.matched)} matched, ${formatNumber(res.skipped)} skipped).`,

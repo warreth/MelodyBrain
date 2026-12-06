@@ -14,6 +14,7 @@ public sealed record RerankCandidate(
 public sealed record RerankResult(
     TrackRecord Track,
     double Score,
+    double RawScore,
     string Reason,
     bool InLibrary,
     bool IsKnown);
@@ -168,14 +169,15 @@ public sealed class PersonalReranker
             }
             results.Add(new RerankResult(
                 candidate.Track,
-                Math.Clamp(score, -1, 1),
+                ScoreCalibration.Calibrate(score),
+                score,
                 reason,
                 candidate.InLibrary,
                 candidate.InLibrary || profile.KnownTracks.Contains(candidate.Track.TrackId)));
         }
 
         var ordered = results
-            .OrderByDescending(item => item.Score)
+            .OrderByDescending(item => item.RawScore)
             .ThenByDescending(item => item.Track.Popularity)
             .ToList();
         if (request.Limit <= 0 || ordered.Count == 0)

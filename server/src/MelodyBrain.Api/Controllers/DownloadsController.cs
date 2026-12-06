@@ -9,6 +9,7 @@ namespace MelodyBrain.Api.Controllers;
 
 [ApiController]
 [Route("api/downloads")]
+[Route("api/v1/downloads")]
 [Produces("application/json")]
 public sealed class DownloadsController : ControllerBase
 {

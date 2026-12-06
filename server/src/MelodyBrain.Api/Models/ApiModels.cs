@@ -86,6 +86,7 @@ public sealed class RecommendationItem
     public double Popularity { get; init; }
     public string? Tags { get; init; }
     public double Score { get; init; }
+    public int MatchPercent { get; init; }
     public bool InLibrary { get; init; }
     public string Reason { get; init; } = "radio";
 }

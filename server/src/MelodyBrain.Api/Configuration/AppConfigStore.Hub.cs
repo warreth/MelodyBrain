@@ -1,0 +1,967 @@
+using System.Globalization;
+using System.Text.Json;
+using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Hub;
+using Microsoft.Data.Sqlite;
+
+namespace MelodyBrain.Api.Configuration;
+
+public sealed record PlaylistSnapshotRecord
+{
+    public string SnapshotId { get; init; } = string.Empty;
+    public string ServerId { get; init; } = string.Empty;
+    public string ActionType { get; init; } = string.Empty;
+    public string Mode { get; init; } = string.Empty;
+    public string SourcePlaylistId { get; init; } = string.Empty;
+    public string SourcePlaylistName { get; init; } = string.Empty;
+    public string? TargetPlaylistId { get; set; }
+    public string TargetPlaylistName { get; init; } = string.Empty;
+    public string PreviousTracksJson { get; init; } = "[]";
+    public string NewTracksJson { get; init; } = "[]";
+    public bool Undone { get; set; }
+    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? UndoneAt { get; set; }
+}
+
+public sealed record StoredPlaylistTrack(
+    string ServerItemId,
+    long? TrackId,
+    string? RecordingMbid,
+    string? Isrc,
+    string Artist,
+    string Title);
+
+public sealed record StoredPlaylistDetail(
+    string ServerId,
+    string PlaylistId,
+    string Name,
+    DateTimeOffset UpdatedAt,
+    IReadOnlyList<StoredPlaylistTrack> Tracks);
+
+public sealed partial class AppConfigStore
+{
+    private static void InitializeHubTables(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS registered_servers (
+                server_id TEXT PRIMARY KEY,
+                server_type TEXT NOT NULL,
+                server_name TEXT NOT NULL,
+                plugin_version TEXT,
+                capabilities_json TEXT,
+                last_seen_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS server_library_map (
+                server_id TEXT NOT NULL,
+                server_item_id TEXT NOT NULL,
+                track_id INTEGER,
+                recording_mbid TEXT,
+                isrc TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                album TEXT,
+                year INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (server_id, server_item_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_server_library_track_id
+                ON server_library_map(track_id);
+            CREATE INDEX IF NOT EXISTS idx_server_library_server
+                ON server_library_map(server_id);
+            CREATE TABLE IF NOT EXISTS server_playlists (
+                server_id TEXT NOT NULL,
+                playlist_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                track_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (server_id, playlist_id)
+            );
+            CREATE TABLE IF NOT EXISTS server_playlist_tracks (
+                server_id TEXT NOT NULL,
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                server_item_id TEXT NOT NULL,
+                track_id INTEGER,
+                recording_mbid TEXT,
+                isrc TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (server_id, playlist_id, position)
+            );
+            CREATE TABLE IF NOT EXISTS server_favorites (
+                server_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                server_item_id TEXT NOT NULL,
+                track_id INTEGER,
+                artist TEXT,
+                title TEXT,
+                synced_at TEXT NOT NULL,
+                PRIMARY KEY (server_id, user_id, server_item_id)
+            );
+            CREATE TABLE IF NOT EXISTS playlist_action_snapshots (
+                snapshot_id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                source_playlist_id TEXT NOT NULL,
+                source_playlist_name TEXT NOT NULL,
+                target_playlist_id TEXT,
+                target_playlist_name TEXT NOT NULL,
+                previous_tracks_json TEXT NOT NULL,
+                new_tracks_json TEXT NOT NULL,
+                undone INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                undone_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS plugin_pending_actions (
+                id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                snapshot_id TEXT,
+                action_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT,
+                created_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_plugin_pending_server_status
+                ON plugin_pending_actions(server_id, status, created_at);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    public RegisteredServerDto UpsertServer(ServerRegisterRequest request)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var caps = request.Capabilities ?? new List<string>();
+        var capsJson = JsonSerializer.Serialize(caps, JsonOptions);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO registered_servers(
+                    server_id, server_type, server_name, plugin_version,
+                    capabilities_json, last_seen_at, created_at)
+                VALUES ($id, $type, $name, $version, $caps, $now, $now)
+                ON CONFLICT(server_id) DO UPDATE SET
+                    server_type = excluded.server_type,
+                    server_name = excluded.server_name,
+                    plugin_version = excluded.plugin_version,
+                    capabilities_json = excluded.capabilities_json,
+                    last_seen_at = excluded.last_seen_at
+                """;
+            command.Parameters.AddWithValue("$id", request.ServerId);
+            command.Parameters.AddWithValue("$type", request.ServerType);
+            command.Parameters.AddWithValue("$name", request.ServerName);
+            command.Parameters.AddWithValue("$version", (object?)request.PluginVersion ?? DBNull.Value);
+            command.Parameters.AddWithValue("$caps", capsJson);
+            command.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+        return GetRegisteredServer(request.ServerId)
+               ?? new RegisteredServerDto
+               {
+                   ServerId = request.ServerId,
+                   ServerType = request.ServerType,
+                   ServerName = request.ServerName,
+                   PluginVersion = request.PluginVersion,
+                   Capabilities = caps,
+                   LastSeenAt = now,
+               };
+    }
+
+    public RegisteredServerDto? GetRegisteredServer(string serverId)
+    {
+        return ListRegisteredServers()
+            .FirstOrDefault(server => string.Equals(server.ServerId, serverId, StringComparison.Ordinal));
+    }
+
+    public IReadOnlyList<RegisteredServerDto> ListRegisteredServers()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT
+                s.server_id,
+                s.server_type,
+                s.server_name,
+                s.plugin_version,
+                s.capabilities_json,
+                s.last_seen_at,
+                (SELECT count(*) FROM server_library_map m WHERE m.server_id = s.server_id),
+                (SELECT count(*) FROM server_library_map m WHERE m.server_id = s.server_id AND m.track_id IS NOT NULL),
+                (SELECT count(*) FROM server_playlists p WHERE p.server_id = s.server_id)
+            FROM registered_servers s
+            ORDER BY s.last_seen_at DESC
+            """;
+        using var reader = command.ExecuteReader();
+        var list = new List<RegisteredServerDto>();
+        while (reader.Read())
+        {
+            var capsRaw = reader.IsDBNull(4) ? "[]" : reader.GetString(4);
+            IReadOnlyList<string> caps;
+            try
+            {
+                caps = JsonSerializer.Deserialize<List<string>>(capsRaw, JsonOptions) ?? new List<string>();
+            }
+            catch (JsonException)
+            {
+                caps = Array.Empty<string>();
+            }
+            list.Add(new RegisteredServerDto
+            {
+                ServerId = reader.GetString(0),
+                ServerType = reader.GetString(1),
+                ServerName = reader.GetString(2),
+                PluginVersion = reader.IsDBNull(3) ? null : reader.GetString(3),
+                Capabilities = caps,
+                LastSeenAt = ParseTime(reader.GetString(5)),
+                SyncedTrackCount = reader.GetInt32(6),
+                MatchedTrackCount = reader.GetInt32(7),
+                PlaylistCount = reader.GetInt32(8),
+            });
+        }
+        return list;
+    }
+
+    public void TouchServerLastSeen(string serverId)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE registered_servers SET last_seen_at = $now WHERE server_id = $id";
+            command.Parameters.AddWithValue("$id", serverId);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void ReplaceServerLibrary(
+        string serverId,
+        IReadOnlyList<(HubLibraryItemInput Item, long? TrackId, string? Mbid, string? Isrc)> rows)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = tx;
+                delete.CommandText = "DELETE FROM server_library_map WHERE server_id = $serverId";
+                delete.Parameters.AddWithValue("$serverId", serverId);
+                delete.ExecuteNonQuery();
+            }
+            InsertOrUpdateServerLibraryCore(connection, tx, serverId, rows, now);
+            tx.Commit();
+        }
+    }
+
+    public void UpsertServerLibraryItems(
+        string serverId,
+        IReadOnlyList<(HubLibraryItemInput Item, long? TrackId, string? Mbid, string? Isrc)> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return;
+        }
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            InsertOrUpdateServerLibraryCore(connection, tx, serverId, rows, now);
+            tx.Commit();
+        }
+    }
+
+    private static void InsertOrUpdateServerLibraryCore(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string serverId,
+        IReadOnlyList<(HubLibraryItemInput Item, long? TrackId, string? Mbid, string? Isrc)> rows,
+        string now)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            INSERT INTO server_library_map(
+                server_id, server_item_id, track_id, recording_mbid, isrc,
+                artist, title, album, year, updated_at)
+            VALUES ($serverId, $itemId, $trackId, $mbid, $isrc, $artist, $title, $album, $year, $now)
+            ON CONFLICT(server_id, server_item_id) DO UPDATE SET
+                track_id = excluded.track_id,
+                recording_mbid = excluded.recording_mbid,
+                isrc = excluded.isrc,
+                artist = excluded.artist,
+                title = excluded.title,
+                album = excluded.album,
+                year = excluded.year,
+                updated_at = excluded.updated_at
+            """;
+        var pServerId = command.Parameters.Add("$serverId", SqliteType.Text);
+        var pItemId = command.Parameters.Add("$itemId", SqliteType.Text);
+        var pTrackId = command.Parameters.Add("$trackId", SqliteType.Integer);
+        var pMbid = command.Parameters.Add("$mbid", SqliteType.Text);
+        var pIsrc = command.Parameters.Add("$isrc", SqliteType.Text);
+        var pArtist = command.Parameters.Add("$artist", SqliteType.Text);
+        var pTitle = command.Parameters.Add("$title", SqliteType.Text);
+        var pAlbum = command.Parameters.Add("$album", SqliteType.Text);
+        var pYear = command.Parameters.Add("$year", SqliteType.Integer);
+        var pNow = command.Parameters.Add("$now", SqliteType.Text);
+        pServerId.Value = serverId;
+        pNow.Value = now;
+
+        foreach (var row in rows)
+        {
+            pItemId.Value = row.Item.ServerItemId;
+            pTrackId.Value = (object?)row.TrackId ?? DBNull.Value;
+            pMbid.Value = (object?)row.Mbid ?? DBNull.Value;
+            pIsrc.Value = (object?)row.Isrc ?? DBNull.Value;
+            pArtist.Value = row.Item.Artist ?? string.Empty;
+            pTitle.Value = row.Item.Title ?? string.Empty;
+            pAlbum.Value = (object?)row.Item.Album ?? DBNull.Value;
+            pYear.Value = (object?)row.Item.Year ?? DBNull.Value;
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public int DeleteServerLibraryItems(string serverId, IReadOnlyList<string> serverItemIds)
+    {
+        if (serverItemIds.Count == 0)
+        {
+            return 0;
+        }
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            var removed = 0;
+            using var command = connection.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = "DELETE FROM server_library_map WHERE server_id = $serverId AND server_item_id = $itemId";
+            var pServerId = command.Parameters.Add("$serverId", SqliteType.Text);
+            var pItemId = command.Parameters.Add("$itemId", SqliteType.Text);
+            pServerId.Value = serverId;
+            foreach (var itemId in serverItemIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal))
+            {
+                pItemId.Value = itemId;
+                removed += command.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return removed;
+        }
+    }
+
+    public HashSet<long> GetServerLibraryTrackIds(string? serverId = null)
+    {
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            return GetLibraryTrackIds();
+        }
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT track_id
+            FROM server_library_map
+            WHERE server_id = $serverId AND track_id IS NOT NULL
+            """;
+        command.Parameters.AddWithValue("$serverId", serverId);
+        using var reader = command.ExecuteReader();
+        var ids = new HashSet<long>();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
+    }
+
+    public IReadOnlyDictionary<long, string> GetServerItemIdsByTrackId(string? serverId = null)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = string.IsNullOrWhiteSpace(serverId)
+            ? """
+              SELECT track_id, server_item_id
+              FROM server_library_map
+              WHERE track_id IS NOT NULL
+              """
+            : """
+              SELECT track_id, server_item_id
+              FROM server_library_map
+              WHERE server_id = $serverId AND track_id IS NOT NULL
+              """;
+        if (!string.IsNullOrWhiteSpace(serverId))
+        {
+            command.Parameters.AddWithValue("$serverId", serverId);
+        }
+        using var reader = command.ExecuteReader();
+        var map = new Dictionary<long, string>();
+        while (reader.Read())
+        {
+            var trackId = reader.GetInt64(0);
+            if (!map.ContainsKey(trackId))
+            {
+                map[trackId] = reader.GetString(1);
+            }
+        }
+        return map;
+    }
+
+    public long? FindTrackIdByServerItemId(string? serverId, string? serverItemId)
+    {
+        if (string.IsNullOrWhiteSpace(serverItemId))
+        {
+            return null;
+        }
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = string.IsNullOrWhiteSpace(serverId)
+            ? """
+              SELECT track_id FROM server_library_map
+              WHERE server_item_id = $itemId AND track_id IS NOT NULL
+              LIMIT 1
+              """
+            : """
+              SELECT track_id FROM server_library_map
+              WHERE server_id = $serverId AND server_item_id = $itemId AND track_id IS NOT NULL
+              LIMIT 1
+              """;
+        if (!string.IsNullOrWhiteSpace(serverId))
+        {
+            command.Parameters.AddWithValue("$serverId", serverId);
+        }
+        command.Parameters.AddWithValue("$itemId", serverItemId);
+        var scalar = command.ExecuteScalar();
+        return scalar is null || scalar is DBNull ? null : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
+    }
+
+    public void SaveServerPlaylists(
+        string serverId,
+        bool replaceAll,
+        IReadOnlyList<StoredPlaylistDetail> playlists)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            if (replaceAll)
+            {
+                using var delTracks = connection.CreateCommand();
+                delTracks.Transaction = tx;
+                delTracks.CommandText = "DELETE FROM server_playlist_tracks WHERE server_id = $serverId";
+                delTracks.Parameters.AddWithValue("$serverId", serverId);
+                delTracks.ExecuteNonQuery();
+
+                using var delPlaylists = connection.CreateCommand();
+                delPlaylists.Transaction = tx;
+                delPlaylists.CommandText = "DELETE FROM server_playlists WHERE server_id = $serverId";
+                delPlaylists.Parameters.AddWithValue("$serverId", serverId);
+                delPlaylists.ExecuteNonQuery();
+            }
+
+            foreach (var playlist in playlists)
+            {
+                UpsertPlaylistInTransaction(connection, tx, playlist with { UpdatedAt = DateTimeOffset.Parse(now, CultureInfo.InvariantCulture) });
+            }
+            tx.Commit();
+        }
+    }
+
+    public void UpsertServerPlaylist(StoredPlaylistDetail playlist)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            UpsertPlaylistInTransaction(connection, tx, playlist);
+            tx.Commit();
+        }
+    }
+
+    public void DeleteServerPlaylist(string serverId, string playlistId)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            using (var delTracks = connection.CreateCommand())
+            {
+                delTracks.Transaction = tx;
+                delTracks.CommandText = """
+                    DELETE FROM server_playlist_tracks
+                    WHERE server_id = $serverId AND playlist_id = $playlistId
+                    """;
+                delTracks.Parameters.AddWithValue("$serverId", serverId);
+                delTracks.Parameters.AddWithValue("$playlistId", playlistId);
+                delTracks.ExecuteNonQuery();
+            }
+            using (var delPlaylist = connection.CreateCommand())
+            {
+                delPlaylist.Transaction = tx;
+                delPlaylist.CommandText = """
+                    DELETE FROM server_playlists
+                    WHERE server_id = $serverId AND playlist_id = $playlistId
+                    """;
+                delPlaylist.Parameters.AddWithValue("$serverId", serverId);
+                delPlaylist.Parameters.AddWithValue("$playlistId", playlistId);
+                delPlaylist.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    private static void UpsertPlaylistInTransaction(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        StoredPlaylistDetail playlist)
+    {
+        using (var delTracks = connection.CreateCommand())
+        {
+            delTracks.Transaction = tx;
+            delTracks.CommandText = """
+                DELETE FROM server_playlist_tracks
+                WHERE server_id = $serverId AND playlist_id = $playlistId
+                """;
+            delTracks.Parameters.AddWithValue("$serverId", playlist.ServerId);
+            delTracks.Parameters.AddWithValue("$playlistId", playlist.PlaylistId);
+            delTracks.ExecuteNonQuery();
+        }
+
+        using (var upsert = connection.CreateCommand())
+        {
+            upsert.Transaction = tx;
+            upsert.CommandText = """
+                INSERT INTO server_playlists(server_id, playlist_id, name, track_count, updated_at)
+                VALUES ($serverId, $playlistId, $name, $count, $now)
+                ON CONFLICT(server_id, playlist_id) DO UPDATE SET
+                    name = excluded.name,
+                    track_count = excluded.track_count,
+                    updated_at = excluded.updated_at
+                """;
+            upsert.Parameters.AddWithValue("$serverId", playlist.ServerId);
+            upsert.Parameters.AddWithValue("$playlistId", playlist.PlaylistId);
+            upsert.Parameters.AddWithValue("$name", playlist.Name);
+            upsert.Parameters.AddWithValue("$count", playlist.Tracks.Count);
+            upsert.Parameters.AddWithValue("$now", playlist.UpdatedAt.ToString("O", CultureInfo.InvariantCulture));
+            upsert.ExecuteNonQuery();
+        }
+
+        using var insertTrack = connection.CreateCommand();
+        insertTrack.Transaction = tx;
+        insertTrack.CommandText = """
+            INSERT INTO server_playlist_tracks(
+                server_id, playlist_id, position, server_item_id, track_id,
+                recording_mbid, isrc, artist, title)
+            VALUES ($serverId, $playlistId, $pos, $itemId, $trackId, $mbid, $isrc, $artist, $title)
+            """;
+        var pServer = insertTrack.Parameters.Add("$serverId", SqliteType.Text);
+        var pPlaylist = insertTrack.Parameters.Add("$playlistId", SqliteType.Text);
+        var pPos = insertTrack.Parameters.Add("$pos", SqliteType.Integer);
+        var pItem = insertTrack.Parameters.Add("$itemId", SqliteType.Text);
+        var pTrack = insertTrack.Parameters.Add("$trackId", SqliteType.Integer);
+        var pMbid = insertTrack.Parameters.Add("$mbid", SqliteType.Text);
+        var pIsrc = insertTrack.Parameters.Add("$isrc", SqliteType.Text);
+        var pArtist = insertTrack.Parameters.Add("$artist", SqliteType.Text);
+        var pTitle = insertTrack.Parameters.Add("$title", SqliteType.Text);
+        pServer.Value = playlist.ServerId;
+        pPlaylist.Value = playlist.PlaylistId;
+
+        for (var i = 0; i < playlist.Tracks.Count; i++)
+        {
+            var t = playlist.Tracks[i];
+            pPos.Value = i;
+            pItem.Value = t.ServerItemId;
+            pTrack.Value = (object?)t.TrackId ?? DBNull.Value;
+            pMbid.Value = (object?)t.RecordingMbid ?? DBNull.Value;
+            pIsrc.Value = (object?)t.Isrc ?? DBNull.Value;
+            pArtist.Value = t.Artist ?? string.Empty;
+            pTitle.Value = t.Title ?? string.Empty;
+            insertTrack.ExecuteNonQuery();
+        }
+    }
+
+    public IReadOnlyList<PlaylistSummaryDto> ListServerPlaylists(string? serverId = null)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT p.server_id, p.playlist_id, p.name, p.track_count,
+                   coalesce(s.server_type, 'plugin'), p.updated_at
+            FROM server_playlists p
+            LEFT JOIN registered_servers s ON s.server_id = p.server_id
+            WHERE ($serverId IS NULL OR p.server_id = $serverId)
+            ORDER BY p.name ASC
+            """;
+        command.Parameters.AddWithValue("$serverId", string.IsNullOrWhiteSpace(serverId) ? (object)DBNull.Value : serverId);
+        using var reader = command.ExecuteReader();
+        var list = new List<PlaylistSummaryDto>();
+        while (reader.Read())
+        {
+            list.Add(new PlaylistSummaryDto(
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetInt32(3),
+                reader.GetString(4),
+                reader.GetString(0),
+                ParseTime(reader.GetString(5))));
+        }
+        return list;
+    }
+
+    public StoredPlaylistDetail? GetServerPlaylist(string playlistId, string? serverId = null)
+    {
+        using var connection = Open();
+        string resolvedServerId;
+        string name;
+        DateTimeOffset updatedAt;
+        using (var head = connection.CreateCommand())
+        {
+            head.CommandText = """
+                SELECT server_id, name, updated_at
+                FROM server_playlists
+                WHERE playlist_id = $playlistId
+                  AND ($serverId IS NULL OR server_id = $serverId)
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """;
+            head.Parameters.AddWithValue("$playlistId", playlistId);
+            head.Parameters.AddWithValue("$serverId", string.IsNullOrWhiteSpace(serverId) ? (object)DBNull.Value : serverId);
+            using var reader = head.ExecuteReader();
+            if (!reader.Read())
+            {
+                return null;
+            }
+            resolvedServerId = reader.GetString(0);
+            name = reader.GetString(1);
+            updatedAt = ParseTime(reader.GetString(2));
+        }
+
+        var tracks = new List<StoredPlaylistTrack>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT server_item_id, track_id, recording_mbid, isrc, artist, title
+                FROM server_playlist_tracks
+                WHERE server_id = $serverId AND playlist_id = $playlistId
+                ORDER BY position ASC
+                """;
+            cmd.Parameters.AddWithValue("$serverId", resolvedServerId);
+            cmd.Parameters.AddWithValue("$playlistId", playlistId);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                tracks.Add(new StoredPlaylistTrack(
+                    reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.GetString(4),
+                    reader.GetString(5)));
+            }
+        }
+        return new StoredPlaylistDetail(resolvedServerId, playlistId, name, updatedAt, tracks);
+    }
+
+    public void ReplaceServerFavorites(
+        string serverId,
+        string userId,
+        IReadOnlyList<(string ServerItemId, long? TrackId, string Artist, string Title)> items)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = tx;
+                delete.CommandText = """
+                    DELETE FROM server_favorites
+                    WHERE server_id = $serverId AND user_id = $userId
+                    """;
+                delete.Parameters.AddWithValue("$serverId", serverId);
+                delete.Parameters.AddWithValue("$userId", userId);
+                delete.ExecuteNonQuery();
+            }
+            using (var insert = connection.CreateCommand())
+            {
+                insert.Transaction = tx;
+                insert.CommandText = """
+                    INSERT INTO server_favorites(
+                        server_id, user_id, server_item_id, track_id, artist, title, synced_at)
+                    VALUES ($serverId, $userId, $itemId, $trackId, $artist, $title, $now)
+                    """;
+                var pServer = insert.Parameters.Add("$serverId", SqliteType.Text);
+                var pUser = insert.Parameters.Add("$userId", SqliteType.Text);
+                var pItem = insert.Parameters.Add("$itemId", SqliteType.Text);
+                var pTrack = insert.Parameters.Add("$trackId", SqliteType.Integer);
+                var pArtist = insert.Parameters.Add("$artist", SqliteType.Text);
+                var pTitle = insert.Parameters.Add("$title", SqliteType.Text);
+                var pNow = insert.Parameters.Add("$now", SqliteType.Text);
+                pServer.Value = serverId;
+                pUser.Value = userId;
+                pNow.Value = now;
+                foreach (var item in items)
+                {
+                    pItem.Value = item.ServerItemId;
+                    pTrack.Value = (object?)item.TrackId ?? DBNull.Value;
+                    pArtist.Value = item.Artist ?? string.Empty;
+                    pTitle.Value = item.Title ?? string.Empty;
+                    insert.ExecuteNonQuery();
+                }
+            }
+            tx.Commit();
+        }
+    }
+
+    public void SavePlaylistSnapshot(PlaylistSnapshotRecord snapshot)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO playlist_action_snapshots(
+                    snapshot_id, server_id, action_type, mode, source_playlist_id,
+                    source_playlist_name, target_playlist_id, target_playlist_name,
+                    previous_tracks_json, new_tracks_json, undone, created_at, undone_at)
+                VALUES ($id, $serverId, $actionType, $mode, $srcId, $srcName,
+                    $tgtId, $tgtName, $prevJson, $newJson, $undone, $createdAt, $undoneAt)
+                """;
+            cmd.Parameters.AddWithValue("$id", snapshot.SnapshotId);
+            cmd.Parameters.AddWithValue("$serverId", snapshot.ServerId);
+            cmd.Parameters.AddWithValue("$actionType", snapshot.ActionType);
+            cmd.Parameters.AddWithValue("$mode", snapshot.Mode);
+            cmd.Parameters.AddWithValue("$srcId", snapshot.SourcePlaylistId);
+            cmd.Parameters.AddWithValue("$srcName", snapshot.SourcePlaylistName);
+            cmd.Parameters.AddWithValue("$tgtId", (object?)snapshot.TargetPlaylistId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$tgtName", snapshot.TargetPlaylistName);
+            cmd.Parameters.AddWithValue("$prevJson", snapshot.PreviousTracksJson);
+            cmd.Parameters.AddWithValue("$newJson", snapshot.NewTracksJson);
+            cmd.Parameters.AddWithValue("$undone", snapshot.Undone ? 1 : 0);
+            cmd.Parameters.AddWithValue("$createdAt", snapshot.CreatedAt.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$undoneAt", snapshot.UndoneAt?.ToString("O", CultureInfo.InvariantCulture) ?? (object)DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public PlaylistSnapshotRecord? GetPlaylistSnapshot(string snapshotId)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT snapshot_id, server_id, action_type, mode, source_playlist_id,
+                   source_playlist_name, target_playlist_id, target_playlist_name,
+                   previous_tracks_json, new_tracks_json, undone, created_at, undone_at
+            FROM playlist_action_snapshots
+            WHERE snapshot_id = $id
+            LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$id", snapshotId);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadPlaylistSnapshot(reader) : null;
+    }
+
+    public IReadOnlyList<PlaylistSnapshotRecord> ListPlaylistSnapshots(int limit = 25)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT snapshot_id, server_id, action_type, mode, source_playlist_id,
+                   source_playlist_name, target_playlist_id, target_playlist_name,
+                   previous_tracks_json, new_tracks_json, undone, created_at, undone_at
+            FROM playlist_action_snapshots
+            ORDER BY created_at DESC
+            LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100));
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<PlaylistSnapshotRecord>();
+        while (reader.Read())
+        {
+            rows.Add(ReadPlaylistSnapshot(reader));
+        }
+        return rows;
+    }
+
+    public bool MarkPlaylistSnapshotUndone(string snapshotId)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE playlist_action_snapshots
+                SET undone = 1, undone_at = $now
+                WHERE snapshot_id = $id AND undone = 0
+                """;
+            cmd.Parameters.AddWithValue("$id", snapshotId);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public void UpdatePlaylistSnapshotTargetId(string snapshotId, string targetPlaylistId)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE playlist_action_snapshots
+                SET target_playlist_id = $targetId
+                WHERE snapshot_id = $id
+                """;
+            cmd.Parameters.AddWithValue("$id", snapshotId);
+            cmd.Parameters.AddWithValue("$targetId", targetPlaylistId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public string QueuePluginAction(
+        string serverId,
+        string? snapshotId,
+        string actionType,
+        object payload)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO plugin_pending_actions(
+                    id, server_id, snapshot_id, action_type, payload_json, status, created_at)
+                VALUES ($id, $serverId, $snapshotId, $actionType, $payloadJson, 'pending', $now)
+                """;
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$serverId", serverId);
+            cmd.Parameters.AddWithValue("$snapshotId", (object?)snapshotId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$actionType", actionType);
+            cmd.Parameters.AddWithValue("$payloadJson", json);
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.ExecuteNonQuery();
+        }
+        return id;
+    }
+
+    public IReadOnlyList<PluginPendingActionDto> ListPendingPluginActions(string serverId)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, server_id, snapshot_id, action_type, payload_json, status, created_at
+            FROM plugin_pending_actions
+            WHERE server_id = $serverId AND status = 'pending'
+            ORDER BY created_at ASC
+            """;
+        cmd.Parameters.AddWithValue("$serverId", serverId);
+        using var reader = cmd.ExecuteReader();
+        var list = new List<PluginPendingActionDto>();
+        while (reader.Read())
+        {
+            object payload;
+            try
+            {
+                payload = JsonSerializer.Deserialize<JsonElement>(reader.GetString(4));
+            }
+            catch (JsonException)
+            {
+                payload = new { raw = reader.GetString(4) };
+            }
+            list.Add(new PluginPendingActionDto
+            {
+                Id = reader.GetString(0),
+                ServerId = reader.GetString(1),
+                SnapshotId = reader.IsDBNull(2) ? null : reader.GetString(2),
+                ActionType = reader.GetString(3),
+                Payload = payload,
+                Status = reader.GetString(5),
+                CreatedAt = ParseTime(reader.GetString(6)),
+            });
+        }
+        return list;
+    }
+
+    public bool CompletePluginAction(
+        string serverId,
+        string actionId,
+        bool ok,
+        string? targetPlaylistId,
+        string? error,
+        out string? snapshotId)
+    {
+        snapshotId = null;
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var read = connection.CreateCommand();
+            read.CommandText = """
+                SELECT snapshot_id FROM plugin_pending_actions
+                WHERE id = $id AND server_id = $serverId
+                LIMIT 1
+                """;
+            read.Parameters.AddWithValue("$id", actionId);
+            read.Parameters.AddWithValue("$serverId", serverId);
+            var raw = read.ExecuteScalar();
+            if (raw is null)
+            {
+                return false;
+            }
+            snapshotId = raw is DBNull ? null : Convert.ToString(raw, CultureInfo.InvariantCulture);
+
+            using var update = connection.CreateCommand();
+            update.CommandText = """
+                UPDATE plugin_pending_actions
+                SET status = $status, error = $error, completed_at = $now
+                WHERE id = $id AND server_id = $serverId
+                """;
+            update.Parameters.AddWithValue("$status", ok ? "completed" : "failed");
+            update.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+            update.Parameters.AddWithValue("$now", now);
+            update.Parameters.AddWithValue("$id", actionId);
+            update.Parameters.AddWithValue("$serverId", serverId);
+            update.ExecuteNonQuery();
+
+            if (ok && !string.IsNullOrWhiteSpace(snapshotId) && !string.IsNullOrWhiteSpace(targetPlaylistId))
+            {
+                using var snap = connection.CreateCommand();
+                snap.CommandText = """
+                    UPDATE playlist_action_snapshots
+                    SET target_playlist_id = $targetId
+                    WHERE snapshot_id = $snapshotId
+                    """;
+                snap.Parameters.AddWithValue("$targetId", targetPlaylistId);
+                snap.Parameters.AddWithValue("$snapshotId", snapshotId);
+                snap.ExecuteNonQuery();
+            }
+            return true;
+        }
+    }
+
+    private static PlaylistSnapshotRecord ReadPlaylistSnapshot(SqliteDataReader reader) => new()
+    {
+        SnapshotId = reader.GetString(0),
+        ServerId = reader.GetString(1),
+        ActionType = reader.GetString(2),
+        Mode = reader.GetString(3),
+        SourcePlaylistId = reader.GetString(4),
+        SourcePlaylistName = reader.GetString(5),
+        TargetPlaylistId = reader.IsDBNull(6) ? null : reader.GetString(6),
+        TargetPlaylistName = reader.GetString(7),
+        PreviousTracksJson = reader.GetString(8),
+        NewTracksJson = reader.GetString(9),
+        Undone = reader.GetInt32(10) != 0,
+        CreatedAt = ParseTime(reader.GetString(11)),
+        UndoneAt = reader.IsDBNull(12) ? null : ParseTime(reader.GetString(12)),
+    };
+}

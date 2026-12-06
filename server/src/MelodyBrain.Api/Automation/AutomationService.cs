@@ -183,6 +183,7 @@ public sealed class AutomationService
                 });
                 trackCount = result.Items.Count;
                 EnqueueMissing(config, settings, librarySet, result.Items, budget);
+                QueuePlaylistUpsertForServers("MelodyBrain Discover Weekly", result.Items);
             }
             else if (task == AutomationTaskNames.DailyMixes)
             {
@@ -199,6 +200,7 @@ public sealed class AutomationService
                 {
                     trackCount += mix.Items.Count;
                     EnqueueMissing(config, settings, librarySet, mix.Items, budget);
+                    QueuePlaylistUpsertForServers($"MelodyBrain Daily Mix {mix.Cluster + 1}", mix.Items);
                 }
             }
             else
@@ -271,6 +273,38 @@ public sealed class AutomationService
                     ? "downloads"
                     : settings.DownloadTargetPlaylist,
             }, item.TrackId);
+        }
+    }
+
+    private void QueuePlaylistUpsertForServers(string playlistName, IReadOnlyList<RecommendationItem> items)
+    {
+        var servers = _config.ListRegisteredServers();
+        foreach (var server in servers)
+        {
+            var serverMap = _config.GetServerItemIdsByTrackId(server.ServerId);
+            var tracks = items.Select(item =>
+            {
+                serverMap.TryGetValue(item.TrackId, out var serverItemId);
+                return new
+                {
+                    serverItemId,
+                    trackId = item.TrackId,
+                    artist = item.ArtistName,
+                    title = item.Title,
+                    recordingMbid = item.RecordingMbid,
+                    isrc = item.Isrc,
+                };
+            }).ToList();
+            _config.QueuePluginAction(
+                server.ServerId,
+                null,
+                "upsert_playlist",
+                new
+                {
+                    name = playlistName,
+                    trackIds = tracks.Where(t => !string.IsNullOrWhiteSpace(t.serverItemId)).Select(t => t.serverItemId!).ToList(),
+                    tracks,
+                });
         }
     }
 }

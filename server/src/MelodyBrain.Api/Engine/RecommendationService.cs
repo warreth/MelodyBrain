@@ -491,7 +491,7 @@ public sealed class RecommendationService
         return new Candidate
         {
             Track = track,
-            Score = Math.Clamp(adjusted, -1.0, 1.0),
+            Score = adjusted,
             Reason = reason,
             InLibrary = inLibrary,
         };
@@ -527,7 +527,7 @@ public sealed class RecommendationService
             .Select(item => new Candidate
             {
                 Track = item.Track,
-                Score = item.Score,
+                Score = item.RawScore,
                 Reason = item.Reason,
                 InLibrary = item.InLibrary,
                 Vector = byId[item.Track.TrackId].Vector,
@@ -680,21 +680,26 @@ public sealed class RecommendationService
         return key.Length > 0 ? key : $"id:{artistId}";
     }
 
-    private static RecommendationItem ToItem(Candidate candidate) => new()
+    private static RecommendationItem ToItem(Candidate candidate)
     {
-        TrackId = candidate.Track.TrackId,
-        RecordingMbid = candidate.Track.RecordingMbid,
-        Isrc = candidate.Track.Isrc,
-        ArtistId = candidate.Track.ArtistId,
-        ArtistName = candidate.Track.ArtistName,
-        Title = candidate.Track.Title,
-        ReleaseYear = candidate.Track.ReleaseYear,
-        Popularity = candidate.Track.Popularity,
-        Tags = candidate.Track.Tags,
-        Score = Math.Round(candidate.Score, 6),
-        InLibrary = candidate.InLibrary,
-        Reason = candidate.Reason,
-    };
+        var calibrated = ScoreCalibration.Calibrate(candidate.Score);
+        return new RecommendationItem
+        {
+            TrackId = candidate.Track.TrackId,
+            RecordingMbid = candidate.Track.RecordingMbid,
+            Isrc = candidate.Track.Isrc,
+            ArtistId = candidate.Track.ArtistId,
+            ArtistName = candidate.Track.ArtistName,
+            Title = candidate.Track.Title,
+            ReleaseYear = candidate.Track.ReleaseYear,
+            Popularity = candidate.Track.Popularity,
+            Tags = candidate.Track.Tags,
+            Score = calibrated,
+            MatchPercent = ScoreCalibration.ToMatchPercent(calibrated),
+            InLibrary = candidate.InLibrary,
+            Reason = candidate.Reason,
+        };
+    }
 
     private static IReadOnlyDictionary<long, TrackRecord> LoadTracks(
         BrainSnapshot snapshot,

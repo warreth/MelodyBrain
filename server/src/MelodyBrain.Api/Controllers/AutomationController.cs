@@ -6,6 +6,7 @@ namespace MelodyBrain.Api.Controllers;
 
 [ApiController]
 [Route("api/automation")]
+[Route("api/v1/automation")]
 [Produces("application/json")]
 public sealed class AutomationController : ControllerBase
 {

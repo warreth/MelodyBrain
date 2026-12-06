@@ -7,6 +7,7 @@ namespace MelodyBrain.Api.Controllers;
 
 [ApiController]
 [Route("api/recommend")]
+[Route("api/v1/recommend")]
 [Produces("application/json")]
 public sealed class RecommendationsController : ControllerBase
 {

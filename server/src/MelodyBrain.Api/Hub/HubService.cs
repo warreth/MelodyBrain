@@ -1,0 +1,1041 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Connectors.Downloaders;
+using MelodyBrain.Api.Downloads;
+using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
+
+namespace MelodyBrain.Api.Hub;
+
+public sealed class HubService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly AppConfigStore _config;
+    private readonly BrainStore _store;
+    private readonly TrackResolver _resolver;
+    private readonly RecommendationService _recommendations;
+    private readonly ListeningHistoryService _history;
+    private readonly DownloadQueue _downloads;
+    private readonly DownloaderFactory _downloaders;
+    private readonly ILogger<HubService> _logger;
+
+    public HubService(
+        AppConfigStore config,
+        BrainStore store,
+        TrackResolver resolver,
+        RecommendationService recommendations,
+        ListeningHistoryService history,
+        DownloadQueue downloads,
+        DownloaderFactory downloaders,
+        ILogger<HubService> logger)
+    {
+        _config = config;
+        _store = store;
+        _resolver = resolver;
+        _recommendations = recommendations;
+        _history = history;
+        _downloads = downloads;
+        _downloaders = downloaders;
+        _logger = logger;
+    }
+
+    public async Task<HubStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var model = _store.CurrentInfo;
+        var modelReady = _store.HasModel;
+        var settings = _config.GetSettings();
+        var servers = _config.ListRegisteredServers();
+
+        MelodyBridgeStatusDto bridgeStatus;
+        var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider != "melodybridge")
+        {
+            bridgeStatus = new MelodyBridgeStatusDto
+            {
+                Configured = provider is "webhook" or "generic",
+                Url = settings.DownloaderUrl,
+                PublicUrl = settings.DownloaderPublicUrl,
+                Reachable = false,
+                Message = provider is "webhook" or "generic"
+                    ? "Custom downloader webhook configured."
+                    : "Not configured.",
+            };
+        }
+        else
+        {
+            try
+            {
+                var client = _downloaders.CreateMelodyBridge(settings);
+                if (client is null)
+                {
+                    bridgeStatus = new MelodyBridgeStatusDto { Configured = false, Message = "Not configured." };
+                }
+                else
+                {
+                    var test = await client.TestConnectionAsync(cancellationToken);
+                    bridgeStatus = new MelodyBridgeStatusDto
+                    {
+                        Configured = true,
+                        Url = settings.DownloaderUrl,
+                        PublicUrl = settings.DownloaderPublicUrl,
+                        Reachable = test.Ok,
+                        Version = test.Version,
+                        Message = test.Message,
+                    };
+                }
+            }
+            catch (Exception exception)
+            {
+                bridgeStatus = new MelodyBridgeStatusDto
+                {
+                    Configured = true,
+                    Url = settings.DownloaderUrl,
+                    PublicUrl = settings.DownloaderPublicUrl,
+                    Reachable = false,
+                    Message = exception.Message,
+                };
+            }
+        }
+
+        return new HubStatusResponse
+        {
+            ModelReady = modelReady,
+            ActiveTier = modelReady ? model.Tier : "none",
+            Model = model,
+            Servers = servers,
+            MelodyBridge = bridgeStatus,
+        };
+    }
+
+    public HubLibrarySyncResponse SyncLibrary(HubLibrarySyncRequest request)
+    {
+        var serverId = request.ServerId.Trim();
+        var rows = new List<(HubLibraryItemInput Item, long? TrackId, string? Mbid, string? Isrc)>(request.Items.Count);
+        var matched = 0;
+
+        if (_store.HasModel)
+        {
+            using var lease = _store.Acquire();
+            var snapshot = lease.Snapshot;
+            foreach (var item in request.Items)
+            {
+                if (string.IsNullOrWhiteSpace(item.ServerItemId))
+                {
+                    continue;
+                }
+                var resolved = _resolver.Resolve(snapshot, new SeedInput
+                {
+                    Mbid = item.Mbid,
+                    Isrc = item.Isrc,
+                    Artist = item.Artist,
+                    Title = item.Title,
+                });
+                if (resolved?.Track is not null)
+                {
+                    matched++;
+                }
+                rows.Add((
+                    item,
+                    resolved?.Track?.TrackId,
+                    resolved?.Track?.RecordingMbid ?? item.Mbid,
+                    resolved?.Track?.Isrc ?? item.Isrc));
+            }
+        }
+        else
+        {
+            foreach (var item in request.Items)
+            {
+                if (string.IsNullOrWhiteSpace(item.ServerItemId))
+                {
+                    continue;
+                }
+                rows.Add((item, null, item.Mbid, item.Isrc));
+            }
+        }
+
+        if (request.ReplaceAll)
+        {
+            _config.ReplaceServerLibrary(serverId, rows);
+        }
+        else
+        {
+            _config.UpsertServerLibraryItems(serverId, rows);
+        }
+        _config.TouchServerLastSeen(serverId);
+
+        _logger.LogInformation(
+            "Plugin library sync for {ServerId}: {Matched}/{Total} tracks matched (replaceAll={ReplaceAll})",
+            serverId, matched, rows.Count, request.ReplaceAll);
+        return new HubLibrarySyncResponse
+        {
+            ServerId = serverId,
+            Total = rows.Count,
+            Matched = matched,
+            Unmatched = rows.Count - matched,
+        };
+    }
+
+    public int DeleteLibraryItems(string serverId, IReadOnlyList<string> itemIds)
+    {
+        var removed = _config.DeleteServerLibraryItems(serverId.Trim(), itemIds);
+        _config.TouchServerLastSeen(serverId.Trim());
+        return removed;
+    }
+
+    public int SyncPlaylists(HubPlaylistsSyncRequest request)
+    {
+        var serverId = request.ServerId.Trim();
+        var itemToTrack = _store.HasModel
+            ? null
+            : new Dictionary<string, long>();
+        BrainLease? lease = _store.HasModel ? _store.Acquire() : null;
+        try
+        {
+            var stored = new List<StoredPlaylistDetail>(request.Playlists.Count);
+            foreach (var playlist in request.Playlists)
+            {
+                if (string.IsNullOrWhiteSpace(playlist.PlaylistId) || string.IsNullOrWhiteSpace(playlist.Name))
+                {
+                    continue;
+                }
+                var tracks = new List<StoredPlaylistTrack>(playlist.Tracks.Count);
+                foreach (var t in playlist.Tracks)
+                {
+                    if (string.IsNullOrWhiteSpace(t.ServerItemId))
+                    {
+                        continue;
+                    }
+                    long? trackId = t.TrackId ?? _config.FindTrackIdByServerItemId(serverId, t.ServerItemId);
+                    if (trackId is null && lease is not null)
+                    {
+                        var resolved = _resolver.Resolve(lease.Snapshot, new SeedInput
+                        {
+                            Mbid = t.Mbid,
+                            Isrc = t.Isrc,
+                            Artist = t.Artist,
+                            Title = t.Title,
+                        });
+                        trackId = resolved?.Track?.TrackId;
+                    }
+                    tracks.Add(new StoredPlaylistTrack(
+                        t.ServerItemId,
+                        trackId,
+                        t.Mbid,
+                        t.Isrc,
+                        t.Artist ?? string.Empty,
+                        t.Title ?? string.Empty));
+                }
+                stored.Add(new StoredPlaylistDetail(
+                    serverId, playlist.PlaylistId.Trim(), playlist.Name.Trim(), DateTimeOffset.UtcNow, tracks));
+            }
+            _config.SaveServerPlaylists(serverId, request.ReplaceAll, stored);
+            _config.TouchServerLastSeen(serverId);
+            _ = itemToTrack;
+            return stored.Count;
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
+
+    public HubEventsResponse RecordEvents(HubEventInput input)
+    {
+        var list = input.Events is { Count: > 0 }
+            ? input.Events
+            : [input];
+        var settings = _config.GetSettings();
+        if (!settings.TrackingEnabled)
+        {
+            return new HubEventsResponse { Accepted = 0, Deduplicated = 0, Unmatched = 0 };
+        }
+
+        var accepted = 0;
+        var deduplicated = 0;
+        var unmatched = 0;
+        BrainLease? lease = _store.HasModel ? _store.Acquire() : null;
+        try
+        {
+            foreach (var item in list)
+            {
+                var eventType = (item.EventType ?? ListeningEventTypes.Completed).Trim().ToLowerInvariant();
+                if (!ListeningEventTypes.IsValid(eventType))
+                {
+                    throw new ArgumentException($"Unsupported eventType '{item.EventType}'.");
+                }
+                var serverId = (item.ServerId ?? input.ServerId)?.Trim();
+                var userId = (item.UserId ?? input.UserId)?.Trim();
+                var playedAt = item.PlayedAt ?? DateTimeOffset.UtcNow;
+
+                long? trackId = item.TrackId
+                                ?? _config.FindTrackIdByServerItemId(serverId, item.ServerItemId);
+                TrackRecord? resolvedTrack = null;
+                if (lease is not null)
+                {
+                    if (trackId is { } knownId)
+                    {
+                        resolvedTrack = lease.Snapshot.GetTrack(knownId);
+                    }
+                    if (resolvedTrack is null)
+                    {
+                        resolvedTrack = _resolver.Resolve(lease.Snapshot, new SeedInput
+                        {
+                            TrackId = trackId,
+                            Mbid = item.Mbid,
+                            Isrc = item.Isrc,
+                            Artist = item.Artist,
+                            Title = item.Title,
+                        })?.Track;
+                        trackId = resolvedTrack?.TrackId;
+                    }
+                }
+
+                if (trackId is null && string.IsNullOrWhiteSpace(item.Artist) && string.IsNullOrWhiteSpace(item.Title))
+                {
+                    unmatched++;
+                    continue;
+                }
+                if (trackId is null)
+                {
+                    unmatched++;
+                }
+
+                if (trackId is { } tid && _config.HasTrackEventNear(tid, playedAt, TimeSpan.FromMinutes(2)))
+                {
+                    deduplicated++;
+                    continue;
+                }
+                if (!string.IsNullOrWhiteSpace(item.ServerItemId)
+                    && _config.HasListeningEventNear(item.ServerItemId, playedAt, TimeSpan.FromMinutes(2)))
+                {
+                    deduplicated++;
+                    continue;
+                }
+
+                var duration = item.DurationSeconds;
+                var listened = item.ListenedSeconds ?? (duration ?? 0);
+                var ratio = duration is > 0
+                    ? Math.Clamp((double)listened / duration.Value, 0, 1)
+                    : (eventType == ListeningEventTypes.EarlySkip ? 0.1 : 1.0);
+                var local = playedAt.ToLocalTime();
+                var artist = resolvedTrack?.ArtistName ?? item.Artist ?? "Unknown artist";
+                var title = resolvedTrack?.Title ?? item.Title ?? "Unknown title";
+
+                _config.AddListeningEvent(new ListeningEventRecord
+                {
+                    ServerUserId = userId,
+                    TrackId = trackId,
+                    TrackMbid = resolvedTrack?.RecordingMbid ?? item.Mbid,
+                    ServerItemId = item.ServerItemId,
+                    Artist = artist,
+                    Title = title,
+                    ArtistKey = TextNormalizer.PrimaryArtistKey(artist),
+                    StartedAt = playedAt,
+                    EndedAt = duration is > 0 ? playedAt.AddSeconds(duration.Value) : null,
+                    ListenedSeconds = Math.Max(0, listened),
+                    DurationSeconds = duration,
+                    CompletionRatio = ratio,
+                    EventType = eventType,
+                    HourOfDay = local.Hour,
+                    DayOfWeek = (int)local.DayOfWeek,
+                    Source = string.IsNullOrWhiteSpace(serverId) ? "plugin" : $"plugin:{serverId}",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                });
+                accepted++;
+                if (!string.IsNullOrWhiteSpace(serverId))
+                {
+                    _config.TouchServerLastSeen(serverId);
+                }
+            }
+            if (accepted > 0)
+            {
+                _history.InvalidateProfileCache();
+            }
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+
+        return new HubEventsResponse
+        {
+            Accepted = accepted,
+            Deduplicated = deduplicated,
+            Unmatched = unmatched,
+        };
+    }
+
+    public HubLibrarySyncResponse SyncFavorites(HubFavoritesSyncRequest request)
+    {
+        var serverId = request.ServerId.Trim();
+        var userId = string.IsNullOrWhiteSpace(request.UserId) ? "default" : request.UserId.Trim();
+        var mapped = new List<(string ServerItemId, long? TrackId, string Artist, string Title)>(request.Items.Count);
+        var matched = 0;
+
+        BrainLease? lease = _store.HasModel ? _store.Acquire() : null;
+        try
+        {
+            foreach (var item in request.Items)
+            {
+                if (string.IsNullOrWhiteSpace(item.ServerItemId))
+                {
+                    continue;
+                }
+                long? trackId = item.TrackId ?? _config.FindTrackIdByServerItemId(serverId, item.ServerItemId);
+                if (trackId is null && lease is not null)
+                {
+                    trackId = _resolver.Resolve(lease.Snapshot, new SeedInput
+                    {
+                        Mbid = item.Mbid,
+                        Isrc = item.Isrc,
+                        Artist = item.Artist,
+                        Title = item.Title,
+                    })?.Track?.TrackId;
+                }
+                if (trackId is not null)
+                {
+                    matched++;
+                }
+                mapped.Add((item.ServerItemId, trackId, item.Artist ?? string.Empty, item.Title ?? string.Empty));
+            }
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+
+        _config.ReplaceServerFavorites(serverId, userId, mapped);
+        _config.TouchServerLastSeen(serverId);
+        _history.InvalidateProfileCache();
+        return new HubLibrarySyncResponse
+        {
+            ServerId = serverId,
+            Total = mapped.Count,
+            Matched = matched,
+            Unmatched = mapped.Count - matched,
+        };
+    }
+
+    public HubSimilarResponse RecommendSimilar(HubSimilarRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var settings = _config.GetSettings();
+        var seeds = new List<SeedInput>(request.Seeds);
+        if (request.Seed is not null)
+        {
+            seeds.Add(request.Seed);
+        }
+        if (request.SeedTrackId is >= 0)
+        {
+            seeds.Add(new SeedInput { TrackId = request.SeedTrackId });
+        }
+
+        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
+        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        var libraryOnly = request.LibraryOnly || !request.IncludeMissing;
+        var limit = Math.Clamp(request.Limit, 1, 100);
+
+        var recRequest = new RadioRequest
+        {
+            Seeds = seeds,
+            Limit = libraryOnly ? Math.Min(500, Math.Max(limit * 4, 80)) : limit,
+            Adventure = request.Adventure,
+            GenreFilter = request.GenreFilter,
+            ExcludeLibrary = false,
+            LibraryTrackIds = libraryIds,
+            FamiliarityMix = libraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix),
+            UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
+        };
+
+        var result = _recommendations.Radio(recRequest);
+        IEnumerable<RecommendationItem> sequence = result.Items;
+        if (libraryOnly)
+        {
+            var librarySet = new HashSet<long>(libraryIds);
+            sequence = sequence.Where(item => librarySet.Contains(item.TrackId));
+        }
+        var picked = sequence.Take(limit).ToList();
+
+        var prefetchQueued = 0;
+        if (!libraryOnly && request.PrefetchMissingCount > 0)
+        {
+            prefetchQueued = EnqueueMissingPrefetch(picked, request.PrefetchMissingCount, "autoplay");
+        }
+
+        return new HubSimilarResponse
+        {
+            Mode = "similar",
+            Model = result.Model,
+            SeedMethod = result.SeedMethod,
+            SeedTrackId = result.SeedTrackId,
+            Count = picked.Count,
+            PrefetchQueued = prefetchQueued,
+            Items = picked.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+            Warnings = result.Warnings,
+            ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    public HubMixResponse RecommendMix(HubMixRequest request)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var settings = _config.GetSettings();
+        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
+        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        var history = BuildHistoryInputs(request.UserId, 80);
+
+        if (history.Count == 0 && libraryIds.Count > 0)
+        {
+            history = libraryIds.Take(12).Select(id => new HistoryInput { TrackId = id }).ToList();
+        }
+        if (history.Count == 0)
+        {
+            throw new RecommendationException(
+                "No listening history or library items are available yet. Import listening history or sync a server first.");
+        }
+
+        var type = (request.Type ?? "discover_weekly").Trim().ToLowerInvariant();
+        if (type is "daily_mix" or "daily_mixes" or "daily-mixes")
+        {
+            var daily = _recommendations.DailyMixes(new DailyMixesRequest
+            {
+                History = history,
+                MixCount = Math.Clamp(request.MixCount, 1, 5),
+                TracksPerMix = Math.Clamp(request.TracksPerMix, 5, 50),
+                Adventure = request.Adventure,
+                GenreFilter = request.GenreFilter,
+                FamiliarityMix = request.FamiliarityMix ?? settings.FamiliarityMix,
+                UsePersonalization = settings.PersonalizationEnabled,
+                LibraryTrackIds = libraryIds,
+            });
+            return new HubMixResponse
+            {
+                Type = "daily_mix",
+                Model = daily.Model,
+                Count = daily.Count,
+                Items = daily.Items.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+                Mixes = daily.Mixes.Select(mix => new HubDailyMixDto
+                {
+                    Name = mix.Name,
+                    Cluster = mix.Cluster,
+                    Items = mix.Items.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+                }).ToList(),
+                Warnings = daily.Warnings,
+                ElapsedMs = stopwatch.ElapsedMilliseconds,
+            };
+        }
+
+        var weekly = _recommendations.DiscoverWeekly(new DiscoverWeeklyRequest
+        {
+            History = history,
+            Limit = Math.Clamp(request.Limit, 1, 100),
+            Adventure = request.Adventure,
+            GenreFilter = request.GenreFilter,
+            ExcludeLibrary = true,
+            FamiliarityMix = request.FamiliarityMix ?? 20,
+            UsePersonalization = settings.PersonalizationEnabled,
+            LibraryTrackIds = libraryIds,
+        });
+        return new HubMixResponse
+        {
+            Type = "discover_weekly",
+            Model = weekly.Model,
+            Count = weekly.Count,
+            Items = weekly.Items.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+            Warnings = weekly.Warnings,
+            ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    public HubPlaylistActionResponse RunPlaylistAction(string actionType, HubPlaylistActionRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.PlaylistId))
+        {
+            throw new RecommendationException("A playlist id is required.");
+        }
+        var mode = string.IsNullOrWhiteSpace(request.Mode)
+            ? "create_copy"
+            : request.Mode.Trim().ToLowerInvariant();
+        if (mode is not ("create_copy" or "update_existing"))
+        {
+            throw new RecommendationException("Mode must be 'create_copy' or 'update_existing'.");
+        }
+
+        var playlist = _config.GetServerPlaylist(request.PlaylistId.Trim(), request.ServerId)
+                       ?? throw new RecommendationException($"Playlist '{request.PlaylistId}' was not found.", 404);
+        var serverId = playlist.ServerId;
+        var settings = _config.GetSettings();
+        var serverItemMap = _config.GetServerItemIdsByTrackId(serverId);
+        var librarySet = new HashSet<long>(_config.GetServerLibraryTrackIds(serverId));
+
+        var existing = playlist.Tracks.Select(track => new HubPlaylistActionTrackDto
+        {
+            ServerItemId = track.ServerItemId,
+            TrackId = track.TrackId,
+            RecordingMbid = track.RecordingMbid,
+            Isrc = track.Isrc,
+            Artist = track.Artist,
+            Title = track.Title,
+            Source = "existing",
+            InLibrary = true,
+        }).ToList();
+
+        var seedIds = playlist.Tracks
+            .Where(t => t.TrackId is not null)
+            .Select(t => t.TrackId!.Value)
+            .Distinct()
+            .ToList();
+        var existingTrackIds = new HashSet<long>(seedIds);
+
+        var recItems = new List<RecommendationItem>();
+        if (request.SelectedTrackIds is { Count: > 0 } && _store.HasModel)
+        {
+            using var lease = _store.Acquire();
+            var byId = lease.Snapshot.GetTracksByIds(request.SelectedTrackIds);
+            foreach (var tid in request.SelectedTrackIds.Distinct())
+            {
+                if (!byId.TryGetValue(tid, out var t) || existingTrackIds.Contains(tid))
+                {
+                    continue;
+                }
+                recItems.Add(new RecommendationItem
+                {
+                    TrackId = t.TrackId,
+                    RecordingMbid = t.RecordingMbid,
+                    Isrc = t.Isrc,
+                    ArtistId = t.ArtistId,
+                    ArtistName = t.ArtistName,
+                    Title = t.Title,
+                    ReleaseYear = t.ReleaseYear,
+                    Popularity = t.Popularity,
+                    Tags = t.Tags,
+                    Score = 0.78,
+                    MatchPercent = 78,
+                    InLibrary = librarySet.Contains(t.TrackId),
+                    Reason = "Selected addition",
+                });
+            }
+        }
+        else if (seedIds.Count > 0 && _store.HasModel)
+        {
+            var requestedLimit = actionType == "smart_shuffle"
+                ? Math.Min(120, Math.Max(4, (int)Math.Ceiling(existing.Count / (double)Math.Clamp(request.InsertEvery, 1, 20)) + 4))
+                : Math.Clamp(request.Limit, 1, 100);
+            var ext = _recommendations.PlaylistExtend(new PlaylistExtendRequest
+            {
+                Seeds = seedIds.Select(id => new SeedInput { TrackId = id }).ToList(),
+                Limit = Math.Min(250, requestedLimit + existingTrackIds.Count + 10),
+                Clusters = 3,
+                Adventure = request.Adventure,
+                GenreFilter = request.GenreFilter,
+                FamiliarityMix = request.FamiliarityMix
+                                 ?? (actionType == "smart_shuffle" ? settings.SmartShuffleFamiliarityMix : settings.FamiliarityMix),
+                UsePersonalization = settings.PersonalizationEnabled,
+                ExcludeLibrary = false,
+                LibraryTrackIds = librarySet.ToList(),
+            });
+            recItems = ext.Items
+                .Where(item => !existingTrackIds.Contains(item.TrackId))
+                .Take(requestedLimit)
+                .ToList();
+        }
+
+        var addedLibrary = new List<HubPlaylistActionTrackDto>();
+        var missing = new List<HubPlaylistActionTrackDto>();
+        foreach (var item in recItems)
+        {
+            var mappedItemId = serverItemMap.GetValueOrDefault(item.TrackId);
+            var dto = new HubPlaylistActionTrackDto
+            {
+                ServerItemId = mappedItemId,
+                TrackId = item.TrackId,
+                RecordingMbid = item.RecordingMbid,
+                Isrc = item.Isrc,
+                Artist = item.ArtistName,
+                Title = item.Title,
+                Source = "recommendation",
+                InLibrary = mappedItemId is not null || librarySet.Contains(item.TrackId),
+                MatchPercent = item.MatchPercent > 0 ? item.MatchPercent : ScoreCalibration.ToMatchPercent(item.Score),
+                Reason = HumanizeReason(item.Reason, item.InLibrary),
+            };
+            if (mappedItemId is not null)
+            {
+                addedLibrary.Add(dto);
+            }
+            else
+            {
+                missing.Add(dto);
+            }
+        }
+
+        List<HubPlaylistActionTrackDto> resultTracks;
+        if (actionType == "smart_shuffle")
+        {
+            var shuffledOriginal = SmartShuffleService.Shuffle(
+                existing.Select(t => new SmartShuffleTrack
+                {
+                    ServerId = t.ServerItemId,
+                    TrackId = t.TrackId,
+                    Title = t.Title,
+                    Artist = t.Artist,
+                    Source = "original",
+                    InLibrary = true,
+                }).ToList());
+            var shuffledAdditions = addedLibrary.Select(t => new SmartShuffleTrack
+            {
+                ServerId = t.ServerItemId,
+                TrackId = t.TrackId,
+                Title = t.Title,
+                Artist = t.Artist,
+                Source = "recommendation",
+                InLibrary = true,
+            }).ToList();
+            var mixed = SmartShuffleService.Interleave(
+                shuffledOriginal,
+                shuffledAdditions,
+                Math.Clamp(request.InsertEvery, 1, 20));
+            var byServerId = existing.Concat(addedLibrary)
+                .Where(t => !string.IsNullOrWhiteSpace(t.ServerItemId))
+                .GroupBy(t => t.ServerItemId!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            resultTracks = mixed.Select(m =>
+                m.ServerId is not null && byServerId.TryGetValue(m.ServerId, out var full)
+                    ? full
+                    : new HubPlaylistActionTrackDto
+                    {
+                        ServerItemId = m.ServerId,
+                        TrackId = m.TrackId,
+                        Artist = m.Artist,
+                        Title = m.Title,
+                        Source = m.Source == "recommendation" ? "recommendation" : "existing",
+                        InLibrary = m.InLibrary,
+                    }).ToList();
+        }
+        else
+        {
+            resultTracks = existing.Concat(addedLibrary).ToList();
+        }
+
+        var defaultSuffix = actionType == "smart_shuffle" ? "Smart Shuffle" : "Extended";
+        var targetName = mode == "create_copy"
+            ? (!string.IsNullOrWhiteSpace(request.TargetName) ? request.TargetName.Trim() : $"{playlist.Name} ({defaultSuffix})")
+            : playlist.Name;
+
+        if (request.PreviewOnly)
+        {
+            return new HubPlaylistActionResponse
+            {
+                Ok = true,
+                ServerId = serverId,
+                ActionType = actionType,
+                Mode = mode,
+                PreviewOnly = true,
+                OriginalPlaylistId = playlist.PlaylistId,
+                OriginalPlaylistName = playlist.Name,
+                TargetPlaylistId = mode == "update_existing" ? playlist.PlaylistId : string.Empty,
+                TargetPlaylistName = targetName,
+                ExistingTracks = existing,
+                AddedTracks = addedLibrary,
+                MissingTracks = missing,
+                ResultTracks = resultTracks,
+            };
+        }
+
+        var snapshotId = Guid.NewGuid().ToString("N");
+        var targetPlaylistId = mode == "create_copy"
+            ? $"mb-{snapshotId[..12]}"
+            : playlist.PlaylistId;
+
+        var previousStored = playlist.Tracks.ToList();
+        var newStored = resultTracks
+            .Where(t => !string.IsNullOrWhiteSpace(t.ServerItemId))
+            .Select(t => new StoredPlaylistTrack(
+                t.ServerItemId!, t.TrackId, t.RecordingMbid, t.Isrc, t.Artist, t.Title))
+            .ToList();
+
+        var snapshot = new PlaylistSnapshotRecord
+        {
+            SnapshotId = snapshotId,
+            ServerId = serverId,
+            ActionType = actionType,
+            Mode = mode,
+            SourcePlaylistId = playlist.PlaylistId,
+            SourcePlaylistName = playlist.Name,
+            TargetPlaylistId = targetPlaylistId,
+            TargetPlaylistName = targetName,
+            PreviousTracksJson = JsonSerializer.Serialize(previousStored, JsonOptions),
+            NewTracksJson = JsonSerializer.Serialize(newStored, JsonOptions),
+            Undone = false,
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        _config.SavePlaylistSnapshot(snapshot);
+
+        var pendingActionType = mode == "create_copy" ? "create_playlist" : "replace_playlist_tracks";
+        var actionPayload = mode == "create_copy"
+            ? (object)new
+            {
+                snapshotId,
+                sourcePlaylistId = playlist.PlaylistId,
+                name = targetName,
+                trackIds = newStored.Select(t => t.ServerItemId).ToList(),
+                tracks = newStored,
+            }
+            : new
+            {
+                snapshotId,
+                playlistId = playlist.PlaylistId,
+                name = targetName,
+                trackIds = newStored.Select(t => t.ServerItemId).ToList(),
+                tracks = newStored,
+            };
+        var pendingActionId = _config.QueuePluginAction(serverId, snapshotId, pendingActionType, actionPayload);
+
+        _config.UpsertServerPlaylist(new StoredPlaylistDetail(
+            serverId, targetPlaylistId, targetName, DateTimeOffset.UtcNow, newStored));
+
+        var jobIds = new List<string>();
+        if (request.PrefetchMissing)
+        {
+            var dailyLimit = Math.Max(0, settings.AutoPrefetchDailyLimit);
+            var usedToday = _config.CountPrefetchJobsSince(StartOfTodayUtc());
+            foreach (var miss in missing)
+            {
+                if (usedToday >= dailyLimit || miss.TrackId is null)
+                {
+                    break;
+                }
+                var job = _downloads.Enqueue(new DownloadRequest
+                {
+                    RecordingMbid = miss.RecordingMbid,
+                    Isrc = miss.Isrc,
+                    Artist = miss.Artist,
+                    Title = miss.Title,
+                    Format = settings.DownloadFormat,
+                    Target = "library",
+                    TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                        ? "downloads"
+                        : settings.DownloadTargetPlaylist,
+                }, miss.TrackId, "smart_shuffle");
+                jobIds.Add(job.Id);
+                usedToday++;
+            }
+        }
+
+        return new HubPlaylistActionResponse
+        {
+            Ok = true,
+            SnapshotId = snapshotId,
+            PendingActionId = pendingActionId,
+            ServerId = serverId,
+            ActionType = actionType,
+            Mode = mode,
+            PreviewOnly = false,
+            OriginalPlaylistId = playlist.PlaylistId,
+            OriginalPlaylistName = playlist.Name,
+            TargetPlaylistId = targetPlaylistId,
+            TargetPlaylistName = targetName,
+            DownloadsQueued = jobIds.Count,
+            DownloadJobIds = jobIds,
+            ExistingTracks = existing,
+            AddedTracks = addedLibrary,
+            MissingTracks = missing,
+            ResultTracks = resultTracks,
+        };
+    }
+
+    public HubUndoResponse UndoPlaylistAction(string snapshotId)
+    {
+        var snapshot = _config.GetPlaylistSnapshot(snapshotId)
+                       ?? throw new RecommendationException("Snapshot not found.", 404);
+        if (snapshot.Undone)
+        {
+            throw new RecommendationException("This playlist change was already undone.", 409);
+        }
+
+        List<StoredPlaylistTrack> previousTracks;
+        try
+        {
+            previousTracks = JsonSerializer.Deserialize<List<StoredPlaylistTrack>>(
+                snapshot.PreviousTracksJson, JsonOptions) ?? new List<StoredPlaylistTrack>();
+        }
+        catch (JsonException)
+        {
+            previousTracks = new List<StoredPlaylistTrack>();
+        }
+
+        _config.MarkPlaylistSnapshotUndone(snapshotId);
+
+        string pendingActionId;
+        if (snapshot.Mode == "create_copy")
+        {
+            pendingActionId = _config.QueuePluginAction(
+                snapshot.ServerId,
+                snapshot.SnapshotId,
+                "delete_playlist",
+                new
+                {
+                    snapshotId = snapshot.SnapshotId,
+                    playlistId = snapshot.TargetPlaylistId,
+                    name = snapshot.TargetPlaylistName,
+                });
+            if (!string.IsNullOrWhiteSpace(snapshot.TargetPlaylistId))
+            {
+                _config.DeleteServerPlaylist(snapshot.ServerId, snapshot.TargetPlaylistId);
+            }
+        }
+        else
+        {
+            pendingActionId = _config.QueuePluginAction(
+                snapshot.ServerId,
+                snapshot.SnapshotId,
+                "replace_playlist_tracks",
+                new
+                {
+                    snapshotId = snapshot.SnapshotId,
+                    playlistId = snapshot.SourcePlaylistId,
+                    name = snapshot.SourcePlaylistName,
+                    trackIds = previousTracks.Select(t => t.ServerItemId).ToList(),
+                    tracks = previousTracks,
+                });
+            _config.UpsertServerPlaylist(new StoredPlaylistDetail(
+                snapshot.ServerId,
+                snapshot.SourcePlaylistId,
+                snapshot.SourcePlaylistName,
+                DateTimeOffset.UtcNow,
+                previousTracks));
+        }
+
+        return new HubUndoResponse
+        {
+            Ok = true,
+            SnapshotId = snapshot.SnapshotId,
+            PendingActionId = pendingActionId,
+            Undone = true,
+            Message = snapshot.Mode == "create_copy"
+                ? $"Queued removal of '{snapshot.TargetPlaylistName}'."
+                : $"Queued restore of '{snapshot.SourcePlaylistName}' ({previousTracks.Count} tracks).",
+        };
+    }
+
+    private List<HistoryInput> BuildHistoryInputs(string? userId, int limit)
+    {
+        var events = _config.ListListeningEvents(limit * 3)
+            .Where(item => string.IsNullOrWhiteSpace(userId)
+                           || string.IsNullOrWhiteSpace(item.ServerUserId)
+                           || string.Equals(item.ServerUserId, userId, StringComparison.OrdinalIgnoreCase))
+            .Where(item => item.EventType is not ListeningEventTypes.EarlySkip)
+            .Take(limit)
+            .Select(item => new HistoryInput
+            {
+                TrackId = item.TrackId,
+                Mbid = item.TrackMbid,
+                Artist = item.Artist,
+                Title = item.Title,
+                PlayedAt = item.StartedAt,
+            })
+            .ToList();
+
+        if (events.Count == 0)
+        {
+            foreach (var favTrackId in _config.GetFavoriteTrackIds().Take(limit))
+            {
+                events.Add(new HistoryInput { TrackId = favTrackId });
+            }
+        }
+        return events;
+    }
+
+    private int EnqueueMissingPrefetch(
+        IReadOnlyList<RecommendationItem> items,
+        int maxCount,
+        string source)
+    {
+        var settings = _config.GetSettings();
+        if (string.IsNullOrWhiteSpace(settings.DownloaderProvider)
+            || string.Equals(settings.DownloaderProvider, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+        var dailyLimit = Math.Max(0, settings.AutoPrefetchDailyLimit);
+        var usedToday = _config.CountPrefetchJobsSince(StartOfTodayUtc());
+        var cap = Math.Min(Math.Clamp(maxCount, 0, 50), Math.Max(0, dailyLimit - usedToday));
+        var queued = 0;
+        foreach (var item in items)
+        {
+            if (queued >= cap)
+            {
+                break;
+            }
+            if (item.InLibrary)
+            {
+                continue;
+            }
+            _downloads.Enqueue(new DownloadRequest
+            {
+                RecordingMbid = item.RecordingMbid,
+                Isrc = item.Isrc,
+                Artist = item.ArtistName,
+                Title = item.Title,
+                Format = settings.DownloadFormat,
+                Target = "discovery",
+                TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                    ? "downloads"
+                    : settings.DownloadTargetPlaylist,
+            }, item.TrackId, source);
+            queued++;
+        }
+        return queued;
+    }
+
+    private static HubRecommendItemDto ToHubItem(
+        RecommendationItem item,
+        IReadOnlyDictionary<long, string> serverItemMap)
+    {
+        serverItemMap.TryGetValue(item.TrackId, out var serverItemId);
+        var inLibrary = item.InLibrary || serverItemId is not null;
+        return new HubRecommendItemDto
+        {
+            TrackId = item.TrackId,
+            ServerItemId = serverItemId,
+            RecordingMbid = item.RecordingMbid,
+            Isrc = item.Isrc,
+            ArtistId = item.ArtistId,
+            ArtistName = item.ArtistName,
+            Title = item.Title,
+            ReleaseYear = item.ReleaseYear,
+            Popularity = item.Popularity,
+            Tags = item.Tags,
+            Score = item.Score,
+            MatchPercent = item.MatchPercent > 0 ? item.MatchPercent : ScoreCalibration.ToMatchPercent(item.Score),
+            InLibrary = inLibrary,
+            Reason = HumanizeReason(item.Reason, inLibrary),
+        };
+    }
+
+    internal static string HumanizeReason(string? reason, bool inLibrary)
+    {
+        var raw = (reason ?? string.Empty).Trim();
+        if (raw.StartsWith("cluster", StringComparison.OrdinalIgnoreCase))
+        {
+            return inLibrary ? "Fits this playlist and is in your library" : "Fits this playlist vibe";
+        }
+        return raw switch
+        {
+            "" or "radio" => inLibrary ? "Similar sound in your library" : "Similar vibe",
+            "known" => "Familiar favorite",
+            "new" => "Fresh discovery",
+            _ => raw,
+        };
+    }
+
+    private static DateTimeOffset StartOfTodayUtc()
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
+    }
+}

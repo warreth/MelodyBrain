@@ -121,7 +121,7 @@ public sealed class AppConfigUnavailableException : Exception
     public string DatabasePath { get; }
 }
 
-public sealed class AppConfigStore
+public sealed partial class AppConfigStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _connectionString;
@@ -371,6 +371,8 @@ public sealed class AppConfigStore
             update.Parameters.AddWithValue("$id", item.Id);
             update.ExecuteNonQuery();
         }
+
+        InitializeHubTables(connection);
     }
 
     private SqliteConnection Open()
@@ -584,7 +586,11 @@ public sealed class AppConfigStore
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT DISTINCT track_id FROM library_tracks WHERE track_id IS NOT NULL";
+        command.CommandText = """
+            SELECT DISTINCT track_id FROM server_library_map WHERE track_id IS NOT NULL
+            UNION
+            SELECT DISTINCT track_id FROM library_tracks WHERE track_id IS NOT NULL
+            """;
         using var reader = command.ExecuteReader();
         var ids = new HashSet<long>();
         while (reader.Read())
@@ -1108,6 +1114,9 @@ public sealed class AppConfigStore
         command.CommandText = """
             SELECT DISTINCT track_id FROM track_feedback
             WHERE source = 'favorite' AND track_id IS NOT NULL
+            UNION
+            SELECT DISTINCT track_id FROM server_favorites
+            WHERE track_id IS NOT NULL
             """;
         using var reader = command.ExecuteReader();
         var ids = new HashSet<long>();
@@ -1331,11 +1340,13 @@ public sealed class AppConfigStore
                         coalesce(max(updated_at), '') FROM listening_events),
                 (SELECT count(*) || ':' || coalesce(max(id), 0) FROM track_feedback),
                 (SELECT count(*) || ':' || coalesce(max(last_played_at), '')
-                 FROM listening_aggregates)
+                 FROM listening_aggregates),
+                (SELECT count(*) || ':' || coalesce(max(synced_at), '')
+                 FROM server_favorites)
             """;
         using var reader = command.ExecuteReader();
         reader.Read();
-        return $"{reader.GetString(0)}:{reader.GetString(1)}:{reader.GetString(2)}";
+        return $"{reader.GetString(0)}:{reader.GetString(1)}:{reader.GetString(2)}:{reader.GetString(3)}";
     }
 
     public (int Total, int Live, IReadOnlyDictionary<string, int> ByType) GetListeningCounts()

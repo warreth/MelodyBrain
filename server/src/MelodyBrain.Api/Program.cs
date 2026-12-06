@@ -6,6 +6,7 @@ using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Hub;
 using MelodyBrain.Api.Infrastructure;
 using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
@@ -125,6 +126,7 @@ builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddSingleton<ListeningHistoryService>();
 builder.Services.AddSingleton<PersonalReranker>();
 builder.Services.AddSingleton<SmartShuffleService>();
+builder.Services.AddSingleton<HubService>();
 builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
 {
     var factory = services.GetRequiredService<IHttpClientFactory>();

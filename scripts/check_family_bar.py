@@ -7,7 +7,6 @@ PRODUCTS = (
     "https://melodybridge.app",
     "https://brain.melodybridge.app",
 )
-SHOTS = ("song-radio.png", "taste-activity.png")
 
 failed = False
 text = SITE.read_text(encoding="utf-8")
@@ -15,7 +14,7 @@ text = SITE.read_text(encoding="utf-8")
 # The shared product bar has the two product links on the left and the guide
 # plus GitHub on the right. Keep the product order and the active page stable.
 product_block = re.search(
-    r'<div class="product-links">(.*?)</div>', text, re.DOTALL)
+    r'<nav class="family"[^>]*>(.*?)</nav>', text, re.DOTALL)
 if not product_block:
     print("missing shared product bar")
     failed = True
@@ -37,19 +36,21 @@ if "https://github.com/warreth/melodybrain" not in text:
     print("missing GitHub link")
     failed = True
 
-for image in SHOTS:
-    path = ROOT / "site" / "assets" / "screenshots" / image
-    if not path.exists() or path.stat().st_size == 0:
-        print(f"missing screenshot: {path}")
-        failed = True
-
+# Every screenshot the pages point at must be committed and non-empty.
 for page in (SITE, ROOT / "site" / "guide.html"):
     if not page.exists():
         print(f"missing page: {page}")
         failed = True
-    elif 'class="product-links"' not in page.read_text(encoding="utf-8"):
+        continue
+    page_text = page.read_text(encoding="utf-8")
+    if 'class="family"' not in page_text:
         print(f"missing shared bar: {page}")
         failed = True
+    for relative in re.findall(r'src="(assets/screenshots/[^"]+)"', page_text):
+        image = ROOT / "site" / relative
+        if not image.exists() or image.stat().st_size == 0:
+            print(f"missing screenshot: {image}")
+            failed = True
 
 if failed:
     raise SystemExit(1)

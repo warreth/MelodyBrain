@@ -109,14 +109,25 @@ public sealed class DockerStartupTests
         try
         {
             WriteScript(Path.Combine(bin, "id"), "#!/bin/sh\nif [ \"$1\" = \"-u\" ]; then echo 0; else /usr/bin/id \"$@\"; fi\n");
+            // A non-root test process cannot really chown. Fake the owner
+            // check and the chown call so the full root branch runs, then
+            // assert the entrypoint asked for both folders to be handed to
+            // PUID:PGID before it execs gosu.
+            WriteScript(Path.Combine(bin, "stat"),
+                "#!/bin/sh\nif [ \"$1\" = \"-c\" ] && [ \"$2\" = \"%u:%g\" ]; then echo 1001:1001; "
+                + "else exec /usr/bin/stat \"$@\"; fi\n");
+            WriteScript(Path.Combine(bin, "chown"),
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$MB_TEST_CHOWN\"\n");
             WriteScript(Path.Combine(bin, "gosu"), "#!/bin/sh\nshift\nexec \"$@\"\n");
             WriteScript(Path.Combine(bin, "dotnet"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MB_TEST_ARGS\"\n");
 
             var argsFile = Path.Combine(root, "args.txt");
+            var chownFile = Path.Combine(root, "chown.txt");
             var environment = new Dictionary<string, string>
             {
                 ["PATH"] = bin + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
                 ["MB_TEST_ARGS"] = argsFile,
+                ["MB_TEST_CHOWN"] = chownFile,
                 ["PUID"] = "1000",
                 ["PGID"] = "1000",
                 ["MELODYBRAIN_DATA_DIR"] = data,
@@ -130,6 +141,10 @@ public sealed class DockerStartupTests
             Assert.Equal(0, result.ExitCode);
             var arguments = File.ReadAllLines(argsFile);
             Assert.Equal(["MelodyBrain.Api.dll", "--urls", "http://127.0.0.1:8080"], arguments);
+            var chowns = File.ReadAllText(chownFile);
+            Assert.Contains("1000:1000", chowns, StringComparison.Ordinal);
+            Assert.Contains(data, chowns, StringComparison.Ordinal);
+            Assert.Contains(models, chowns, StringComparison.Ordinal);
             Assert.True(Directory.Exists(data));
             Assert.True(Directory.Exists(models));
         }

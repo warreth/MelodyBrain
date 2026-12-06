@@ -125,7 +125,6 @@ jobs:
           bash scripts/sync-shared-ui.sh --check
           node scripts/check-site.mjs
           node --input-type=module --check < server/src/MelodyBrain.Api/wwwroot/js/theme.js
-          node --check site/app.js
 
       - name: Check public site links
         run: python3 scripts/check_family_bar.py

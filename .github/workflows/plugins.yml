@@ -1,0 +1,137 @@
+name: Plugins
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: plugins-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  navidrome:
+    name: Navidrome WASM plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: plugins/navidrome/go.sum
+
+      - name: Test Navidrome plugin
+        working-directory: plugins/navidrome
+        run: go test -v ./...
+
+      - name: Build melodybrain.ndp package
+        working-directory: plugins/navidrome
+        run: |
+          bash build.sh
+          unzip -l dist/melodybrain.ndp
+
+      - name: Upload Navidrome plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: navidrome-plugin
+          path: plugins/navidrome/dist/melodybrain.ndp
+
+  jellyfin:
+    name: Jellyfin 10.10 plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore Jellyfin plugin solution
+        working-directory: plugins/jellyfin
+        run: dotnet restore MelodyBrain.JellyfinPlugin.sln
+
+      - name: Build Jellyfin plugin solution
+        working-directory: plugins/jellyfin
+        run: dotnet build MelodyBrain.JellyfinPlugin.sln --configuration Release --no-restore
+
+      - name: Cache dev model bundle
+        id: dev-cache
+        uses: actions/cache@v4
+        with:
+          path: trainer/build/dev/export
+          key: melodybrain-dev-${{ runner.os }}-${{ hashFiles('trainer/pyproject.toml', 'trainer/uv.lock', 'trainer/src/**', 'trainer/run.py', '.github/workflows/ci.yml') }}
+
+      - name: Set up uv
+        if: steps.dev-cache.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Generate dev model bundle
+        if: steps.dev-cache.outputs.cache-hit != 'true'
+        working-directory: trainer
+        run: |
+          uv sync --frozen
+          uv run python run.py --dev
+
+      - name: Test Jellyfin plugin (unit and live Hub integration)
+        working-directory: plugins/jellyfin
+        env:
+          VSTEST_ARTIFACTS_DIRECTORY: ${{ runner.temp }}
+        run: dotnet test MelodyBrain.JellyfinPlugin.sln --configuration Release --no-build
+
+      - name: Package Jellyfin plugin zip and manifest
+        working-directory: plugins/jellyfin
+        run: |
+          TAG="${GITHUB_REF_NAME:-v0.1.0}"
+          VER="${TAG#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER="0.1.0"
+          fi
+          bash build.sh "$VER"
+
+      - name: Upload Jellyfin plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyfin-plugin
+          path: |
+            plugins/jellyfin/dist/melodybrain-jellyfin-*.zip
+            plugins/jellyfin/dist/manifest.json
+
+  release:
+    name: Attach plugin packages to release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [navidrome, jellyfin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download plugin artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+
+      - name: Attach assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-release/navidrome-plugin/melodybrain.ndp
+            dist-release/jellyfin-plugin/melodybrain-jellyfin-*.zip
+            dist-release/jellyfin-plugin/manifest.json

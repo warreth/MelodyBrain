@@ -4,10 +4,28 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-VERSION="${1:-0.1.0}"
+RAW_VER="${1:-0.1.0.0}"
+VER_CORE="${RAW_VER#v}"
+VER_CORE="${VER_CORE%%-*}"
+if [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  ASSEMBLY_VER="${VER_CORE}.0"
+elif [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  ASSEMBLY_VER="$VER_CORE"
+else
+  echo "Invalid numeric version '${RAW_VER}'" >&2
+  exit 1
+fi
+
+DEFAULT_TAG="v${RAW_VER#v}"
+if [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.0$ ]]; then
+  DEFAULT_TAG="v${RAW_VER%.0}"
+fi
+RELEASE_TAG="${2:-$DEFAULT_TAG}"
+ZIP_VER="${RELEASE_TAG#v}"
+
 OUT_DIR="$SCRIPT_DIR/dist"
 PKG_DIR="$OUT_DIR/package"
-ZIP_NAME="melodybrain-jellyfin-${VERSION}.zip"
+ZIP_NAME="melodybrain-jellyfin-${ZIP_VER}.zip"
 ZIP_PATH="$OUT_DIR/$ZIP_NAME"
 
 find_python() {
@@ -20,12 +38,22 @@ find_python() {
   return 1
 }
 
-rm -rf "$PKG_DIR" "$ZIP_PATH"
+rm -rf "$PKG_DIR" "$OUT_DIR"/melodybrain-jellyfin-*.zip "$OUT_DIR/manifest.json"
 mkdir -p "$PKG_DIR"
 
 dotnet publish src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj \
   --configuration Release \
+  -p:Version="$ASSEMBLY_VER" \
+  -p:AssemblyVersion="$ASSEMBLY_VER" \
+  -p:FileVersion="$ASSEMBLY_VER" \
   --output "$PKG_DIR"
+
+for bad in "$PKG_DIR"/MediaBrowser.*.dll "$PKG_DIR"/Jellyfin.*.dll "$PKG_DIR"/Microsoft.Extensions.*.dll; do
+  if [ -e "$bad" ]; then
+    echo "ERROR: Jellyfin host DLL leaked into package output: $bad" >&2
+    exit 1
+  fi
+done
 
 cat > "$PKG_DIR/meta.json" <<EOF
 {
@@ -35,7 +63,7 @@ cat > "$PKG_DIR/meta.json" <<EOF
   "overview": "Credential-free local discovery, event tracking, and playlist actions for MelodyBrain.",
   "owner": "warreth",
   "category": "General",
-  "version": "${VERSION}.0",
+  "version": "${ASSEMBLY_VER}",
   "targetAbi": "10.10.0.0"
 }
 EOF
@@ -68,20 +96,25 @@ else
   exit 1
 fi
 
+TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+SOURCE_URL="https://github.com/warreth/MelodyBrain/releases/download/${RELEASE_TAG}/${ZIP_NAME}"
+
 if command -v jq >/dev/null 2>&1; then
   jq \
-    --arg ver "${VERSION}.0" \
+    --arg ver "${ASSEMBLY_VER}" \
     --arg sum "$CHECKSUM" \
-    --arg url "https://github.com/warreth/MelodyBrain/releases/download/v${VERSION}/${ZIP_NAME}" \
-    '.[0].versions[0].version = $ver | .[0].versions[0].checksum = $sum | .[0].versions[0].sourceUrl = $url' \
+    --arg url "$SOURCE_URL" \
+    --arg ts "$TIMESTAMP" \
+    '.[0].versions[0].version = $ver | .[0].versions[0].checksum = $sum | .[0].versions[0].sourceUrl = $url | .[0].versions[0].timestamp = $ts' \
     manifest.json > dist/manifest.json
 elif [ -n "$PY" ]; then
   "$PY" - <<PYEOF
 import json
 data = json.load(open("manifest.json", encoding="utf-8"))
-data[0]["versions"][0]["version"] = "${VERSION}.0"
+data[0]["versions"][0]["version"] = "${ASSEMBLY_VER}"
 data[0]["versions"][0]["checksum"] = "${CHECKSUM}"
-data[0]["versions"][0]["sourceUrl"] = "https://github.com/warreth/MelodyBrain/releases/download/v${VERSION}/${ZIP_NAME}"
+data[0]["versions"][0]["sourceUrl"] = "${SOURCE_URL}"
+data[0]["versions"][0]["timestamp"] = "${TIMESTAMP}"
 open("dist/manifest.json", "w", encoding="utf-8").write(json.dumps(data, indent=2) + "\n")
 PYEOF
 fi

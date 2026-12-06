@@ -8,20 +8,18 @@ namespace MelodyBrain.Api.Controllers;
 
 [ApiController]
 [Route("api/settings")]
+[Route("api/v1/settings")]
 [Produces("application/json")]
 public sealed class SettingsController : ControllerBase
 {
     private readonly AppConfigStore _config;
-    private readonly IMusicServerFactory _servers;
     private readonly DownloaderFactory _downloaders;
 
     public SettingsController(
         AppConfigStore config,
-        IMusicServerFactory servers,
         DownloaderFactory downloaders)
     {
         _config = config;
-        _servers = servers;
         _downloaders = downloaders;
     }
 
@@ -35,8 +33,6 @@ public sealed class SettingsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public ActionResult<SettingsResponse> Put([FromBody] AppSettings settings)
     {
-        var existing = _config.GetSettings();
-        settings.MusicServerProvider = NormalizeProvider(settings.MusicServerProvider);
         settings.DownloaderProvider = NormalizeDownloader(settings.DownloaderProvider);
         settings.DownloadFormat = (settings.DownloadFormat ?? "default").Trim().ToLowerInvariant() switch
         {
@@ -64,7 +60,6 @@ public sealed class SettingsController : ControllerBase
         }
         settings.ModelTier = settings.ModelTier is "deep" ? "deep" : "lite";
         settings.UpdateChannel = settings.UpdateChannel is "beta" ? "beta" : "stable";
-        settings.TrackingPollSeconds = Math.Clamp(settings.TrackingPollSeconds, 5, 120);
         settings.EarlySkipSeconds = Math.Clamp(settings.EarlySkipSeconds, 1, 30);
         settings.RerankerPreset = (settings.RerankerPreset ?? "balanced").Trim().ToLowerInvariant() switch
         {
@@ -73,46 +68,13 @@ public sealed class SettingsController : ControllerBase
             _ => "balanced",
         };
         settings.FamiliarityMix = Math.Clamp(settings.FamiliarityMix, 0, 100);
-        settings.AutoplayDeviceFilter = string.IsNullOrWhiteSpace(settings.AutoplayDeviceFilter)
-            ? null
-            : settings.AutoplayDeviceFilter.Trim()[..Math.Min(120, settings.AutoplayDeviceFilter.Trim().Length)];
         settings.AutoPrefetchDailyLimit = Math.Clamp(settings.AutoPrefetchDailyLimit, 0, 200);
         settings.SmartShuffleInsertEvery = Math.Clamp(settings.SmartShuffleInsertEvery, 1, 20);
         settings.SmartShuffleFamiliarityMix = Math.Clamp(settings.SmartShuffleFamiliarityMix, 0, 100);
 
-        if (settings.MusicServerProvider == "none")
-        {
-            settings.MusicServerUrl = null;
-            settings.MusicServerApiKey = null;
-            settings.MusicServerUsername = null;
-            settings.MusicServerPassword = null;
-            settings.MusicServerUserId = null;
-        }
-        else
-        {
-            if (!UrlValidation.TryNormalizeHttpUrl(
-                    settings.MusicServerUrl, out var baseUrl, out var error))
-            {
-                return BadRequest(new { message = $"Music server {error}" });
-            }
-            var sameServer = settings.MusicServerProvider == existing.MusicServerProvider
-                             && string.Equals(
-                                 baseUrl.TrimEnd('/'),
-                                 existing.MusicServerUrl?.TrimEnd('/'),
-                                 StringComparison.OrdinalIgnoreCase);
-            settings.MusicServerUrl = baseUrl;
-            settings.MusicServerApiKey = PreserveSecret(
-                settings.MusicServerApiKey,
-                sameServer ? existing.MusicServerApiKey : null);
-            settings.MusicServerPassword = PreserveSecret(
-                settings.MusicServerPassword,
-                sameServer ? existing.MusicServerPassword : null);
-        }
-
         if (settings.DownloaderProvider == "none")
         {
             settings.DownloaderUrl = null;
-            settings.DownloaderApiKey = null;
         }
         else
         {
@@ -131,57 +93,10 @@ public sealed class SettingsController : ControllerBase
                 }
                 settings.DownloaderUrl = baseUrl;
             }
-
-            var sameDownloader = settings.DownloaderProvider == existing.DownloaderProvider
-                                 && string.Equals(
-                                     settings.DownloaderUrl?.TrimEnd('/'),
-                                     existing.DownloaderUrl?.TrimEnd('/'),
-                                     StringComparison.OrdinalIgnoreCase);
-            settings.DownloaderApiKey = PreserveSecret(
-                settings.DownloaderApiKey,
-                sameDownloader ? existing.DownloaderApiKey : null);
         }
 
         _config.SaveSettings(settings);
         return Ok(SettingsResponse.From(settings));
-    }
-
-    [HttpPost("test/music")]
-    [ProducesResponseType(typeof(ConnectionTestResult), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ConnectionTestResult>> TestMusic(
-        [FromBody] MusicServerTestRequest request,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var saved = _config.GetSettings();
-            var sameServer = string.Equals(
-                NormalizeProvider(request.Provider), saved.MusicServerProvider, StringComparison.Ordinal)
-                && string.Equals(
-                    request.Url?.Trim().TrimEnd('/'), saved.MusicServerUrl?.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
-            var server = _servers.Create(new AppSettings
-            {
-                MusicServerProvider = request.Provider,
-                MusicServerUrl = request.Url,
-                MusicServerApiKey = string.IsNullOrWhiteSpace(request.ApiKey) && sameServer
-                    ? saved.MusicServerApiKey
-                    : request.ApiKey,
-                MusicServerUsername = request.Username,
-                MusicServerPassword = string.IsNullOrWhiteSpace(request.Password) && sameServer
-                    ? saved.MusicServerPassword
-                    : request.Password,
-                MusicServerUserId = request.UserId,
-            });
-            if (server is null)
-            {
-                return Ok(new ConnectionTestResult(false, request.Provider, "Provider or URL is missing."));
-            }
-            return Ok(await server.TestConnectionAsync(cancellationToken));
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Ok(new ConnectionTestResult(false, request.Provider, exception.Message));
-        }
     }
 
     [HttpPost("test/downloader")]
@@ -192,18 +107,10 @@ public sealed class SettingsController : ControllerBase
     {
         try
         {
-            var saved = _config.GetSettings();
-            var sameDownloader = string.Equals(
-                NormalizeDownloader(request.Provider), saved.DownloaderProvider, StringComparison.Ordinal)
-                && string.Equals(
-                    request.Url?.Trim().TrimEnd('/'), saved.DownloaderUrl?.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
             var downloader = _downloaders.Create(new AppSettings
             {
-                DownloaderProvider = request.Provider,
+                DownloaderProvider = NormalizeDownloader(request.Provider),
                 DownloaderUrl = request.Url,
-                DownloaderApiKey = string.IsNullOrWhiteSpace(request.ApiKey) && sameDownloader
-                    ? saved.DownloaderApiKey
-                    : request.ApiKey,
             });
             if (downloader is null)
             {
@@ -216,17 +123,6 @@ public sealed class SettingsController : ControllerBase
             return Ok(new ConnectionTestResult(false, request.Provider, exception.Message));
         }
     }
-
-    private static string? PreserveSecret(string? incoming, string? existing) =>
-        string.IsNullOrWhiteSpace(incoming) ? existing : incoming;
-
-    private static string NormalizeProvider(string? provider) =>
-        (provider ?? "none").Trim().ToLowerInvariant() switch
-        {
-            "jellyfin" => "jellyfin",
-            "navidrome" or "opensubsonic" or "subsonic" => "navidrome",
-            _ => "none",
-        };
 
     private static string NormalizeDownloader(string? provider) =>
         (provider ?? "none").Trim().ToLowerInvariant() switch

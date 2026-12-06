@@ -68,16 +68,13 @@ public sealed class ListeningApiTests : IClassFixture<ApiFactory>
     {
         var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "none",
             DownloaderProvider = "none",
+            PersonalizationEnabled = false,
             TrackingEnabled = true,
-            TrackingPollSeconds = 20,
             EarlySkipSeconds = 4,
             TimeOfDayAwareness = false,
             RerankerPreset = "discovery",
             FamiliarityMix = 72,
-            AutoplayEnabled = true,
-            AutoplayDeviceFilter = "Living Room",
             AutoPrefetchMissing = true,
             AutoPrefetchDailyLimit = 12,
             SmartShuffleInsertEvery = 4,
@@ -86,14 +83,12 @@ public sealed class ListeningApiTests : IClassFixture<ApiFactory>
         saved.EnsureSuccessStatusCode();
         var settings = await _client.GetFromJsonAsync<SettingsResponse>("/api/settings");
         Assert.NotNull(settings);
-        Assert.True(settings!.TrackingEnabled);
-        Assert.Equal(20, settings.TrackingPollSeconds);
+        Assert.False(settings!.PersonalizationEnabled);
+        Assert.True(settings.TrackingEnabled);
         Assert.Equal(4, settings.EarlySkipSeconds);
         Assert.False(settings.TimeOfDayAwareness);
         Assert.Equal("discovery", settings.RerankerPreset);
         Assert.Equal(72, settings.FamiliarityMix);
-        Assert.True(settings.AutoplayEnabled);
-        Assert.Equal("Living Room", settings.AutoplayDeviceFilter);
         Assert.True(settings.AutoPrefetchMissing);
         Assert.Equal(12, settings.AutoPrefetchDailyLimit);
         Assert.Equal(4, settings.SmartShuffleInsertEvery);

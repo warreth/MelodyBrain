@@ -214,21 +214,10 @@ public sealed class HealthResponse
 }
 
 
-public sealed class MusicServerTestRequest
-{
-    public string Provider { get; set; } = "jellyfin";
-    public string Url { get; set; } = string.Empty;
-    public string? ApiKey { get; set; }
-    public string? Username { get; set; }
-    public string? Password { get; set; }
-    public string? UserId { get; set; }
-}
-
 public sealed class DownloaderTestRequest
 {
     public string Provider { get; set; } = "melodybridge";
     public string Url { get; set; } = string.Empty;
-    public string? ApiKey { get; set; }
 }
 
 public sealed class PlaylistCreateRequest

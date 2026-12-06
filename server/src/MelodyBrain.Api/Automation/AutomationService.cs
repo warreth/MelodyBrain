@@ -1,8 +1,8 @@
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
-using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Automation;
@@ -17,24 +17,24 @@ public sealed class AutomationBusyException : Exception
 public sealed class AutomationService
 {
     private readonly AppConfigStore _config;
-    private readonly LibrarySyncService _library;
+    private readonly BrainStore _store;
     private readonly RecommendationService _recommendations;
-    private readonly SmartShuffleService? _smartShuffle;
+    private readonly DownloadQueue _downloads;
     private readonly ILogger<AutomationService> _logger;
     private readonly SemaphoreSlim _runLock = new(1, 1);
 
     public AutomationService(
         AppConfigStore config,
-        LibrarySyncService library,
+        BrainStore store,
         RecommendationService recommendations,
-        ILogger<AutomationService> logger,
-        SmartShuffleService? smartShuffle = null)
+        DownloadQueue downloads,
+        ILogger<AutomationService> logger)
     {
         _config = config;
-        _library = library;
+        _store = store;
         _recommendations = recommendations;
+        _downloads = downloads;
         _logger = logger;
-        _smartShuffle = smartShuffle;
     }
 
     public bool IsRunning => _runLock.CurrentCount == 0;
@@ -131,38 +131,11 @@ public sealed class AutomationService
         }
     }
 
-    private async Task MaybeSmartShuffleAsync(
-        AutomationConfig config,
-        PlaylistRefreshResult refreshed,
-        CancellationToken cancellationToken)
-    {
-        if (!config.SmartShuffleEnabled
-            || _smartShuffle is null
-            || refreshed.ServerTrackCount == 0)
-        {
-            return;
-        }
-        var settings = _config.GetSettings();
-        try
-        {
-            await _smartShuffle.ApplyAsync(new SmartShuffleRequest
-            {
-                PlaylistId = refreshed.PlaylistId,
-                InsertEvery = settings.SmartShuffleInsertEvery,
-                FamiliarityMix = settings.SmartShuffleFamiliarityMix,
-                PrefetchMissing = false,
-            }, cancellationToken);
-        }
-        catch (InvalidOperationException exception)
-        {
-            _logger.LogWarning(exception, "Smart Shuffle failed for {Playlist}", refreshed.Name);
-        }
-    }
-
-    private async Task<AutomationRunState> RunCoreAsync(
+    private Task<AutomationRunState> RunCoreAsync(
         string task,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var state = new AutomationRunState
         {
             StartedAt = DateTimeOffset.UtcNow,
@@ -175,56 +148,57 @@ public sealed class AutomationService
         try
         {
             var config = _config.GetAutomationConfig();
-            await _library.SyncAsync(cancellationToken);
-            var history = await _library.GetRecentHistoryAsync(50, cancellationToken);
-            if (history.Items.Count == 0)
+            var settings = _config.GetSettings();
+            var recent = _config.ListListeningEvents(100)
+                .Where(item => item.EventType is not "early_skip")
+                .Select(item => new HistoryInput
+                {
+                    TrackId = item.TrackId,
+                    Mbid = item.TrackMbid,
+                    Artist = item.Artist,
+                    Title = item.Title,
+                    PlayedAt = item.StartedAt,
+                })
+                .ToList();
+            if (recent.Count == 0)
             {
                 throw new InvalidOperationException(
-                    "No recent listening history is available. Configure a music server and sync the library first.");
+                    "No listening history is available. Connect a server plugin or import listening history first.");
             }
 
             var libraryIds = _config.GetLibraryTrackIds().ToList();
+            var librarySet = new HashSet<long>(libraryIds);
             budget = new DownloadBudget(config.MaxDownloadsPerRun);
 
             if (task == AutomationTaskNames.DiscoverWeekly)
             {
                 var result = _recommendations.DiscoverWeekly(new DiscoverWeeklyRequest
                 {
-                    History = history.Items.ToList(),
+                    History = recent,
                     Limit = 30,
                     Adventure = 0.5,
                     ExcludeLibrary = true,
                     LibraryTrackIds = libraryIds,
+                    UsePersonalization = settings.PersonalizationEnabled,
                 });
                 trackCount = result.Items.Count;
-                var refreshed = await _library.RefreshPlaylistAsync(
-                    "MelodyBrain Discover Weekly",
-                    result.Items.Select(item => item.TrackId).ToList(),
-                    config.AutoDownloadMissing,
-                    budget,
-                    cancellationToken);
-                await MaybeSmartShuffleAsync(config, refreshed, cancellationToken);
+                EnqueueMissing(config, settings, librarySet, result.Items, budget);
             }
             else if (task == AutomationTaskNames.DailyMixes)
             {
                 var result = _recommendations.DailyMixes(new DailyMixesRequest
                 {
-                    History = history.Items.ToList(),
+                    History = recent,
                     MixCount = 4,
                     TracksPerMix = 10,
                     Adventure = 0.5,
                     LibraryTrackIds = libraryIds,
+                    UsePersonalization = settings.PersonalizationEnabled,
                 });
                 foreach (var mix in result.Mixes)
                 {
                     trackCount += mix.Items.Count;
-                    var refreshed = await _library.RefreshPlaylistAsync(
-                        $"MelodyBrain Daily Mix {mix.Cluster + 1}",
-                        mix.Items.Select(item => item.TrackId).ToList(),
-                        config.AutoDownloadMissing,
-                        budget,
-                        cancellationToken);
-                    await MaybeSmartShuffleAsync(config, refreshed, cancellationToken);
+                    EnqueueMissing(config, settings, librarySet, mix.Items, budget);
                 }
             }
             else
@@ -255,6 +229,48 @@ public sealed class AutomationService
             _config.SaveAutomationRun(task, state);
         }
 
-        return state;
+        return Task.FromResult(state);
+    }
+
+    private void EnqueueMissing(
+        AutomationConfig config,
+        AppSettings settings,
+        HashSet<long> libraryIds,
+        IReadOnlyList<RecommendationItem> items,
+        DownloadBudget budget)
+    {
+        if (!config.AutoDownloadMissing
+            || string.IsNullOrWhiteSpace(settings.DownloaderProvider)
+            || string.Equals(settings.DownloaderProvider, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        using var lease = _store.Acquire();
+        var tracks = lease.Snapshot.GetTracksByIds(
+            items.Select(item => item.TrackId).Where(id => !libraryIds.Contains(id)));
+        foreach (var item in items)
+        {
+            if (libraryIds.Contains(item.TrackId)
+                || !tracks.TryGetValue(item.TrackId, out var track)
+                || !budget.TryReserve(item.TrackId))
+            {
+                continue;
+            }
+            _downloads.Enqueue(new DownloadRequest
+            {
+                Isrc = track.Isrc,
+                RecordingMbid = track.RecordingMbid,
+                Artist = track.ArtistName,
+                Title = track.Title,
+                Format = string.IsNullOrWhiteSpace(settings.DownloadFormat)
+                    ? "default"
+                    : settings.DownloadFormat,
+                Target = "library",
+                TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
+                    ? "downloads"
+                    : settings.DownloadTargetPlaylist,
+            }, item.TrackId);
+        }
     }
 }

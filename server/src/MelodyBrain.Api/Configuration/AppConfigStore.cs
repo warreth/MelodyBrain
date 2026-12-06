@@ -7,29 +7,20 @@ namespace MelodyBrain.Api.Configuration;
 
 public sealed class AppSettings
 {
-    public string MusicServerProvider { get; set; } = "none";
-    public string? MusicServerUrl { get; set; }
-    public string? MusicServerApiKey { get; set; }
-    public string? MusicServerUsername { get; set; }
-    public string? MusicServerPassword { get; set; }
-    public string? MusicServerUserId { get; set; }
     public string DownloaderProvider { get; set; } = "none";
     public string? DownloaderUrl { get; set; } = "http://melodybridge:3333";
-    public string? DownloaderApiKey { get; set; }
     public string? DownloaderPublicUrl { get; set; } = "http://localhost:3333";
     public string DownloadFormat { get; set; } = "default";
     public string DownloadTarget { get; set; } = "discovery";
     public string DownloadTargetPlaylist { get; set; } = "downloads";
     public string ModelTier { get; set; } = "lite";
     public string UpdateChannel { get; set; } = "beta";
-    public bool TrackingEnabled { get; set; }
-    public int TrackingPollSeconds { get; set; } = 15;
+    public bool PersonalizationEnabled { get; set; } = true;
+    public bool TrackingEnabled { get; set; } = true;
     public int EarlySkipSeconds { get; set; } = 3;
     public bool TimeOfDayAwareness { get; set; } = true;
     public string RerankerPreset { get; set; } = "balanced";
     public int FamiliarityMix { get; set; } = 60;
-    public bool AutoplayEnabled { get; set; }
-    public string? AutoplayDeviceFilter { get; set; }
     public bool AutoPrefetchMissing { get; set; }
     public int AutoPrefetchDailyLimit { get; set; } = 20;
     public int SmartShuffleInsertEvery { get; set; } = 3;
@@ -38,29 +29,20 @@ public sealed class AppSettings
 
 public sealed class SettingsResponse
 {
-    public string MusicServerProvider { get; init; } = "none";
-    public string? MusicServerUrl { get; init; }
-    public bool MusicServerApiKeyConfigured { get; init; }
-    public bool MusicServerPasswordConfigured { get; init; }
-    public string? MusicServerUsername { get; init; }
-    public string? MusicServerUserId { get; init; }
     public string DownloaderProvider { get; init; } = "none";
     public string? DownloaderUrl { get; init; }
-    public bool DownloaderApiKeyConfigured { get; init; }
     public string? DownloaderPublicUrl { get; init; }
     public string DownloadFormat { get; init; } = "default";
     public string DownloadTarget { get; init; } = "discovery";
     public string DownloadTargetPlaylist { get; init; } = "downloads";
     public string ModelTier { get; init; } = "lite";
     public string UpdateChannel { get; init; } = "beta";
-    public bool TrackingEnabled { get; init; }
-    public int TrackingPollSeconds { get; init; } = 15;
+    public bool PersonalizationEnabled { get; init; } = true;
+    public bool TrackingEnabled { get; init; } = true;
     public int EarlySkipSeconds { get; init; } = 3;
     public bool TimeOfDayAwareness { get; init; } = true;
     public string RerankerPreset { get; init; } = "balanced";
     public int FamiliarityMix { get; init; } = 60;
-    public bool AutoplayEnabled { get; init; }
-    public string? AutoplayDeviceFilter { get; init; }
     public bool AutoPrefetchMissing { get; init; }
     public int AutoPrefetchDailyLimit { get; init; } = 20;
     public int SmartShuffleInsertEvery { get; init; } = 3;
@@ -68,29 +50,20 @@ public sealed class SettingsResponse
 
     public static SettingsResponse From(AppSettings settings) => new()
     {
-        MusicServerProvider = settings.MusicServerProvider,
-        MusicServerUrl = settings.MusicServerUrl,
-        MusicServerApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerApiKey),
-        MusicServerPasswordConfigured = !string.IsNullOrWhiteSpace(settings.MusicServerPassword),
-        MusicServerUsername = settings.MusicServerUsername,
-        MusicServerUserId = settings.MusicServerUserId,
         DownloaderProvider = settings.DownloaderProvider,
         DownloaderUrl = settings.DownloaderUrl,
-        DownloaderApiKeyConfigured = !string.IsNullOrWhiteSpace(settings.DownloaderApiKey),
         DownloaderPublicUrl = settings.DownloaderPublicUrl,
         DownloadFormat = settings.DownloadFormat,
         DownloadTarget = settings.DownloadTarget,
         DownloadTargetPlaylist = settings.DownloadTargetPlaylist,
         ModelTier = settings.ModelTier,
         UpdateChannel = settings.UpdateChannel,
+        PersonalizationEnabled = settings.PersonalizationEnabled,
         TrackingEnabled = settings.TrackingEnabled,
-        TrackingPollSeconds = settings.TrackingPollSeconds,
         EarlySkipSeconds = settings.EarlySkipSeconds,
         TimeOfDayAwareness = settings.TimeOfDayAwareness,
         RerankerPreset = settings.RerankerPreset,
         FamiliarityMix = settings.FamiliarityMix,
-        AutoplayEnabled = settings.AutoplayEnabled,
-        AutoplayDeviceFilter = settings.AutoplayDeviceFilter,
         AutoPrefetchMissing = settings.AutoPrefetchMissing,
         AutoPrefetchDailyLimit = settings.AutoPrefetchDailyLimit,
         SmartShuffleInsertEvery = settings.SmartShuffleInsertEvery,
@@ -438,7 +411,6 @@ public sealed class AppConfigStore
         {
             defaults.DownloaderProvider = "melodybridge";
             defaults.DownloaderUrl = downloaderUrl;
-            defaults.DownloaderApiKey = Environment.GetEnvironmentVariable("MELODYBRIDGE_API_KEY");
         }
         defaults.ModelTier = Environment.GetEnvironmentVariable("MODEL_TIER") is "deep" ? "deep" : "lite";
         defaults.UpdateChannel = Environment.GetEnvironmentVariable("MODEL_CHANNEL") is "stable" ? "stable" : "beta";

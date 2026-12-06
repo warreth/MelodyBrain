@@ -162,7 +162,7 @@ public sealed class TasteSummary
     public IReadOnlyList<TasteEvent> Recent { get; init; } = Array.Empty<TasteEvent>();
     public int LibraryTracks { get; init; }
     public bool TrackingEnabled { get; init; }
-    public bool AutoplayEnabled { get; init; }
+    public bool PersonalizationEnabled { get; init; }
     public bool HasEnoughHistory { get; init; }
 }
 
@@ -187,18 +187,4 @@ public sealed class QueueActionResult
     public int Added { get; init; }
     public int PrefetchQueued { get; init; }
     public string Message { get; init; } = string.Empty;
-}
-
-public sealed class LiveSessionSnapshot
-{
-    public string SessionId { get; init; } = string.Empty;
-    public string? DeviceName { get; init; }
-    public string? Client { get; init; }
-    public string? UserId { get; init; }
-    public bool SupportsMediaControl { get; init; }
-    public bool IsPaused { get; init; }
-    public MusicTrack? NowPlaying { get; init; }
-    public double PositionSeconds { get; init; }
-    public double? DurationSeconds { get; init; }
-    public DateTimeOffset ObservedAt { get; init; } = DateTimeOffset.UtcNow;
 }

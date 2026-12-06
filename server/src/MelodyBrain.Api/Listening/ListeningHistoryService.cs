@@ -1,5 +1,4 @@
 using MelodyBrain.Api.Configuration;
-using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Models;
 
@@ -51,50 +50,15 @@ public sealed class ListeningHistoryService
         _logger = logger;
     }
 
-    public long StartLiveEvent(LiveSessionSnapshot session, TrackRecord? track, DateTimeOffset observedAt)
+    public void InvalidateProfileCache()
     {
-        var duration = session.DurationSeconds
-                       ?? (session.NowPlaying?.DurationMs is { } ms ? ms / 1000.0 : (double?)null);
-        var local = observedAt.ToLocalTime();
-        var startedAt = observedAt.AddSeconds(-Math.Max(0, session.PositionSeconds));
-        var item = new ListeningEventRecord
+        lock (_profileGate)
         {
-            ServerUserId = session.UserId,
-            TrackId = track?.TrackId,
-            TrackMbid = track?.RecordingMbid ?? session.NowPlaying?.RecordingMbid,
-            ServerItemId = session.NowPlaying?.ServerId,
-            Artist = track?.ArtistName ?? session.NowPlaying?.Artist ?? "Unknown artist",
-            Title = track?.Title ?? session.NowPlaying?.Title ?? "Unknown title",
-            ArtistKey = TextNormalizer.PrimaryArtistKey(
-                track?.ArtistName ?? session.NowPlaying?.Artist),
-            StartedAt = startedAt,
-            ListenedSeconds = (int)Math.Max(0, session.PositionSeconds),
-            DurationSeconds = duration is null ? null : (int)Math.Round(duration.Value),
-            CompletionRatio = duration is > 0 ? Math.Clamp(session.PositionSeconds / duration.Value, 0, 1) : 0,
-            EventType = ListeningEventTypes.SyncedPlay,
-            HourOfDay = local.Hour,
-            DayOfWeek = (int)local.DayOfWeek,
-            Source = "session_live",
-            CreatedAt = observedAt,
-        };
-        return _config.AddListeningEvent(item);
+            _cachedProfile = null;
+            _cachedVersion = null;
+            _cachedSlot = null;
+        }
     }
-
-    public void FinishLiveEvent(
-        long eventId,
-        DateTimeOffset endedAt,
-        double listenedSeconds,
-        double? durationSeconds,
-        string eventType)
-    {
-        var ratio = durationSeconds is > 0
-            ? Math.Clamp(listenedSeconds / durationSeconds.Value, 0, 1)
-            : 0;
-        _config.UpdateListeningEvent(
-            eventId, endedAt, (int)Math.Round(listenedSeconds), ratio, eventType);
-    }
-
-    public void DeleteListeningEvent(long eventId) => _config.DeleteListeningEvent(eventId);
 
     public bool RecordSyncedPlay(
         string? serverUserId,
@@ -141,165 +105,8 @@ public sealed class ListeningHistoryService
             Source = source,
             CreatedAt = DateTimeOffset.UtcNow,
         });
+        InvalidateProfileCache();
         return true;
-    }
-
-    public async Task<int> SyncRecentPlaysAsync(
-        IMusicServer server,
-        CancellationToken cancellationToken = default)
-    {
-        var settings = _config.GetSettings();
-        if (!settings.TrackingEnabled)
-        {
-            return 0;
-        }
-        IReadOnlyList<RecentPlay> plays;
-        try
-        {
-            plays = await server.GetRecentPlaysAsync(100, cancellationToken);
-        }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
-        {
-            _logger.LogDebug(exception, "Recent play sync skipped");
-            return 0;
-        }
-        var added = 0;
-        using var lease = _store.Acquire();
-        var snapshot = lease.Snapshot;
-        var map = _config.GetLibraryMap(server.Provider);
-        foreach (var play in plays)
-        {
-            if (play.PlayedAt is null)
-            {
-                continue;
-            }
-            map.TryGetValue(play.Track.ServerId, out var match);
-            var track = match?.TrackId is { } trackId
-                ? snapshot.GetTrack(trackId)
-                : null;
-            if (track is null)
-            {
-                var resolved = _resolver.Resolve(snapshot, new SeedInput
-                {
-                    Mbid = play.Track.RecordingMbid,
-                    Isrc = play.Track.Isrc,
-                    Artist = play.Track.Artist,
-                    Title = play.Track.Title,
-                });
-                track = resolved?.Track;
-            }
-            if (track is null)
-            {
-                continue;
-            }
-            if (_config.HasListeningEventNear(
-                    play.Track.ServerId, play.PlayedAt.Value, TimeSpan.FromMinutes(30), "session_live"))
-            {
-                continue;
-            }
-            var state = _config.GetSyncState(server.Provider, play.Track.ServerId);
-            var playCount = play.PlayCount ?? 1;
-            if (state is not null
-                && state.LastPlayedAt == play.PlayedAt
-                && state.LastPlayCount >= playCount)
-            {
-                continue;
-            }
-            var duration = play.Track.DurationMs is { } ms ? (int?)(ms / 1000) : null;
-            if (RecordSyncedPlay(
-                    settings.MusicServerUserId,
-                    play.Track.ServerId,
-                    track,
-                    play.Track.Artist,
-                    play.Track.Title,
-                    play.PlayedAt.Value,
-                    duration,
-                    duration is { } value ? (int)Math.Round(value * 0.9) : 0))
-            {
-                added++;
-            }
-            _config.SaveSyncState(new ListeningSyncState
-            {
-                Provider = server.Provider,
-                ServerItemId = play.Track.ServerId,
-                LastPlayCount = playCount,
-                LastPlayedAt = play.PlayedAt,
-            });
-        }
-        if (added > 0)
-        {
-            _logger.LogInformation("Synced {Count} recent plays into listening history", added);
-        }
-        return added;
-    }
-
-    public async Task<int> SyncFavoritesAsync(
-        IMusicServer server,
-        CancellationToken cancellationToken = default)
-    {
-        if (!_config.GetSettings().TrackingEnabled)
-        {
-            return 0;
-        }
-        IReadOnlyList<MusicTrack> favorites;
-        try
-        {
-            favorites = await server.GetFavoriteTracksAsync(cancellationToken);
-        }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
-        {
-            _logger.LogDebug(exception, "Favorite sync skipped");
-            return 0;
-        }
-        if (favorites.Count == 0)
-        {
-            return _config.ReplaceFavoriteFeedback(Array.Empty<TrackFeedbackRecord>());
-        }
-        using var lease = _store.Acquire();
-        var map = _config.GetLibraryMap(server.Provider);
-        var resolvedFavorites = new List<TrackFeedbackRecord>();
-        foreach (var favorite in favorites)
-        {
-            map.TryGetValue(favorite.ServerId, out var match);
-            var track = match?.TrackId is { } id ? lease.Snapshot.GetTrack(id) : null;
-            if (track is null)
-            {
-                var resolved = _resolver.Resolve(lease.Snapshot, new SeedInput
-                {
-                    Mbid = favorite.RecordingMbid,
-                    Isrc = favorite.Isrc,
-                    Artist = favorite.Artist,
-                    Title = favorite.Title,
-                });
-                track = resolved?.Track;
-            }
-            if (track is null)
-            {
-                continue;
-            }
-            resolvedFavorites.Add(new TrackFeedbackRecord
-            {
-                TrackId = track.TrackId,
-                ArtistId = track.ArtistId,
-                RecordingMbid = track.RecordingMbid,
-                Action = FeedbackActions.Liked,
-                Source = FeedbackSources.Favorite,
-                CreatedAt = DateTimeOffset.UtcNow,
-            });
-        }
-        if (favorites.Count > 0 && resolvedFavorites.Count == 0)
-        {
-            _logger.LogWarning(
-                "Favorite sync resolved none of {Total} tracks; keeping existing feedback",
-                favorites.Count);
-            return 0;
-        }
-        var added = _config.ReplaceFavoriteFeedback(resolvedFavorites);
-        if (added > 0)
-        {
-            _logger.LogInformation("Synced {Count} server favorites into taste feedback", added);
-        }
-        return added;
     }
 
     public TasteProfile GetTasteProfile(
@@ -591,7 +398,7 @@ public sealed class ListeningHistoryService
             }).ToList(),
             LibraryTracks = _config.GetLibraryTrackIds().Count,
             TrackingEnabled = settings.TrackingEnabled,
-            AutoplayEnabled = settings.AutoplayEnabled,
+            PersonalizationEnabled = settings.PersonalizationEnabled,
             HasEnoughHistory = events.Count >= 10,
         };
     }
@@ -636,6 +443,7 @@ public sealed class ListeningHistoryService
             CreatedAt = DateTimeOffset.UtcNow,
         };
         record.Id = _config.AddFeedback(record);
+        InvalidateProfileCache();
         return new FeedbackResponse
         {
             Id = record.Id,
@@ -649,7 +457,15 @@ public sealed class ListeningHistoryService
         };
     }
 
-    public bool RemoveFeedback(long id) => _config.DeleteFeedback(id);
+    public bool RemoveFeedback(long id)
+    {
+        var removed = _config.DeleteFeedback(id);
+        if (removed)
+        {
+            InvalidateProfileCache();
+        }
+        return removed;
+    }
 
     public int Prune()
     {

@@ -85,7 +85,6 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
 
         var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "none",
             DownloaderProvider = "none",
             ModelTier = "deep",
         });
@@ -114,86 +113,40 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task SettingsResponseMasksSecretsAndPreservesThemWhenBlank()
+    public async Task SettingsResponseNeverContainsSecrets()
     {
         var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "jellyfin",
-            MusicServerUrl = "http://jellyfin.local",
-            MusicServerApiKey = "api-secret",
-            MusicServerPassword = "password-secret",
             DownloaderProvider = "melodybridge",
             DownloaderUrl = "http://melodybridge.local",
-            DownloaderApiKey = "bridge-secret",
         });
         saved.EnsureSuccessStatusCode();
 
         var raw = await _client.GetStringAsync("/api/settings");
-        Assert.DoesNotContain("api-secret", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("password-secret", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("bridge-secret", raw, StringComparison.Ordinal);
         using (var document = JsonDocument.Parse(raw))
         {
-            Assert.True(document.RootElement.GetProperty("musicServerApiKeyConfigured").GetBoolean());
-            Assert.True(document.RootElement.GetProperty("musicServerPasswordConfigured").GetBoolean());
-            Assert.True(document.RootElement.GetProperty("downloaderApiKeyConfigured").GetBoolean());
+            Assert.False(document.RootElement.TryGetProperty("musicServerProvider", out _));
+            Assert.False(document.RootElement.TryGetProperty("musicServerApiKeyConfigured", out _));
+            Assert.False(document.RootElement.TryGetProperty("downloaderApiKeyConfigured", out _));
         }
-
-        var updated = await _client.PutAsJsonAsync("/api/settings", new AppSettings
-        {
-            MusicServerProvider = "jellyfin",
-            MusicServerUrl = "http://jellyfin.local",
-            MusicServerApiKey = "",
-            MusicServerPassword = "",
-            DownloaderProvider = "melodybridge",
-            DownloaderUrl = "http://melodybridge.local",
-            DownloaderApiKey = "",
-        });
-        updated.EnsureSuccessStatusCode();
-
-        var stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
-        Assert.Equal("api-secret", stored.MusicServerApiKey);
-        Assert.Equal("password-secret", stored.MusicServerPassword);
-        Assert.Equal("bridge-secret", stored.DownloaderApiKey);
-
-        var changedServer = await _client.PutAsJsonAsync("/api/settings", new AppSettings
-        {
-            MusicServerProvider = "jellyfin",
-            MusicServerUrl = "http://other-jellyfin.local",
-            MusicServerApiKey = "",
-            MusicServerPassword = "",
-            DownloaderProvider = "melodybridge",
-            DownloaderUrl = "http://melodybridge.local",
-            DownloaderApiKey = "",
-        });
-        changedServer.EnsureSuccessStatusCode();
-        stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
-        Assert.Null(stored.MusicServerApiKey);
-        Assert.Null(stored.MusicServerPassword);
-        Assert.Equal("bridge-secret", stored.DownloaderApiKey);
 
         var cleared = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "none",
             DownloaderProvider = "none",
         });
         cleared.EnsureSuccessStatusCode();
-        stored = _factory.Services.GetRequiredService<AppConfigStore>().GetSettings();
-        Assert.Null(stored.MusicServerApiKey);
-        Assert.Null(stored.MusicServerPassword);
-        Assert.Null(stored.DownloaderApiKey);
     }
 
     [Theory]
     [InlineData("ftp://example.com")]
     [InlineData("http://user:password@example.com")]
     [InlineData("not-a-url")]
-    public async Task SettingsRejectsInvalidServiceUrls(string url)
+    public async Task SettingsRejectsInvalidDownloaderPublicUrls(string url)
     {
         var response = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "jellyfin",
-            MusicServerUrl = url,
+            DownloaderProvider = "none",
+            DownloaderPublicUrl = url,
         });
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
@@ -214,7 +167,6 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
     {
         var reset = await _client.PutAsJsonAsync("/api/settings", new AppSettings
         {
-            MusicServerProvider = "none",
             DownloaderProvider = "none",
         });
         reset.EnsureSuccessStatusCode();
@@ -247,7 +199,7 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         var state = await run.Content.ReadFromJsonAsync<AutomationRunState>();
         Assert.NotNull(state);
         Assert.Equal("failed", state.Status);
-        Assert.Contains("music server", state.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("history", state.Error, StringComparison.OrdinalIgnoreCase);
 
         var reloaded = await _client.GetFromJsonAsync<AutomationResponse>("/api/automation");
         Assert.NotNull(reloaded);

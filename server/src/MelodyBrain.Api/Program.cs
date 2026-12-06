@@ -52,10 +52,6 @@ builder.Services.AddHttpClient(nameof(ModelUpdater), client =>
 {
     client.Timeout = TimeSpan.FromMinutes(30);
 });
-builder.Services.AddHttpClient("MusicServer", client =>
-{
-    client.Timeout = TimeSpan.FromMinutes(2);
-});
 builder.Services.AddHttpClient("Downloader", client =>
 {
     client.Timeout = TimeSpan.FromMinutes(2);
@@ -124,16 +120,10 @@ builder.Services.AddSingleton<AppConfigStore>(services =>
                      ?? "data/app_config.sqlite";
     return new AppConfigStore(PathHelpers.ResolvePath(configured, environment.ContentRootPath));
 });
-builder.Services.AddSingleton<MusicServerFactory>();
-builder.Services.AddSingleton<IMusicServerFactory>(services =>
-    services.GetRequiredService<MusicServerFactory>());
 builder.Services.AddSingleton<DownloaderFactory>();
-builder.Services.AddSingleton<LibrarySyncService>();
 builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddSingleton<ListeningHistoryService>();
 builder.Services.AddSingleton<PersonalReranker>();
-builder.Services.AddSingleton<SmartQueueService>();
-builder.Services.AddSingleton<SessionWatcherService>();
 builder.Services.AddSingleton<SmartShuffleService>();
 builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
 {
@@ -147,12 +137,10 @@ builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
 });
 builder.Services.AddSingleton<AutomationService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
-builder.Services.AddHostedService<LibrarySyncWorker>();
 if (!builder.Environment.IsEnvironment("Testing"))
 {
     // Tests exercise the scheduler service directly and must not start playlists.
     builder.Services.AddHostedService<AutomationWorker>();
-    builder.Services.AddHostedService<SessionWatcherWorker>();
 }
 
 var app = builder.Build();

@@ -89,13 +89,11 @@ public abstract class HttpDownloaderBase : IDownloader
     protected static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     protected readonly HttpClient Http;
     protected readonly string BaseUrl;
-    protected readonly string? ApiKey;
 
-    protected HttpDownloaderBase(HttpClient http, string baseUrl, string? apiKey)
+    protected HttpDownloaderBase(HttpClient http, string baseUrl)
     {
         Http = http;
         BaseUrl = baseUrl.TrimEnd('/');
-        ApiKey = apiKey;
     }
 
     public abstract string Provider { get; }
@@ -192,18 +190,7 @@ public abstract class HttpDownloaderBase : IDownloader
 
     protected HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
-        var request = new HttpRequestMessage(method, BaseUrl + path);
-        ApplyAuthentication(request);
-        return request;
-    }
-
-    protected virtual void ApplyAuthentication(HttpRequestMessage request)
-    {
-        if (!string.IsNullOrWhiteSpace(ApiKey))
-        {
-            request.Headers.TryAddWithoutValidation("X-Api-Key", ApiKey);
-            request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {ApiKey}");
-        }
+        return new HttpRequestMessage(method, BaseUrl + path);
     }
 
     protected static Task EnsureSuccessAsync(HttpResponseMessage response)
@@ -252,13 +239,12 @@ public abstract class HttpDownloaderBase : IDownloader
 
 public sealed class MelodyBridgeDownloader : HttpDownloaderBase
 {
-    public MelodyBridgeDownloader(HttpClient http, string? baseUrl, string? apiKey)
+    public MelodyBridgeDownloader(HttpClient http, string? baseUrl)
         : base(
             http,
             string.IsNullOrWhiteSpace(baseUrl)
                 ? Environment.GetEnvironmentVariable("DOWNLOADER_URL") ?? "http://melodybridge:3333"
-                : baseUrl,
-            apiKey)
+                : baseUrl)
     {
     }
 
@@ -346,41 +332,6 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             update,
             cancellationToken);
 
-    public async Task<MelodyBridgeConnection?> GetDefaultConnectionAsync(
-        bool includeSecrets = false,
-        CancellationToken cancellationToken = default)
-    {
-        var path = includeSecrets
-            ? "/api/v1/connections/default?include_secrets=true"
-            : "/api/v1/connections/default";
-        using var response = await SendWithRetryAsync(
-            () => CreateRequest(HttpMethod.Get, path),
-            cancellationToken);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
-        await EnsureSuccessAsync(response);
-        return await ReadJsonAsync<MelodyBridgeConnection>(response, cancellationToken);
-    }
-
-    public Task<MelodyBridgeConnection?> SaveDefaultConnectionAsync(
-        MelodyBridgeConnectionRequest connection,
-        CancellationToken cancellationToken = default) =>
-        SendJsonAsync<MelodyBridgeConnectionRequest, MelodyBridgeConnection>(
-            HttpMethod.Post,
-            "/api/v1/connections/default",
-            connection,
-            cancellationToken);
-
-    protected override void ApplyAuthentication(HttpRequestMessage request)
-    {
-        if (!string.IsNullOrWhiteSpace(ApiKey))
-        {
-            request.Headers.TryAddWithoutValidation("X-Api-Key", ApiKey);
-        }
-    }
-
     private static string NormalizeFormat(string? format)
     {
         var value = (format ?? "default").Trim().ToLowerInvariant();
@@ -390,8 +341,8 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
 
 public sealed class GenericWebhookDownloader : HttpDownloaderBase
 {
-    public GenericWebhookDownloader(HttpClient http, string baseUrl, string? apiKey)
-        : base(http, baseUrl, apiKey)
+    public GenericWebhookDownloader(HttpClient http, string baseUrl)
+        : base(http, baseUrl)
     {
     }
 
@@ -453,7 +404,7 @@ public sealed class DownloaderFactory
         }
 
         var client = _httpClientFactory.CreateClient("Downloader");
-        return new MelodyBridgeDownloader(client, baseUrl, settings.DownloaderApiKey);
+        return new MelodyBridgeDownloader(client, baseUrl);
     }
 
     public GenericWebhookDownloader? CreateGeneric(AppSettings settings)
@@ -470,6 +421,6 @@ public sealed class DownloaderFactory
         }
 
         var client = _httpClientFactory.CreateClient("Downloader");
-        return new GenericWebhookDownloader(client, baseUrl, settings.DownloaderApiKey);
+        return new GenericWebhookDownloader(client, baseUrl);
     }
 }

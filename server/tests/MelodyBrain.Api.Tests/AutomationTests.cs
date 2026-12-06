@@ -1,9 +1,9 @@
 using MelodyBrain.Api.Automation;
 using MelodyBrain.Api.Configuration;
-using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -135,7 +135,7 @@ public sealed class AutomationScheduleTests
 public sealed class AutomationServiceTests
 {
     [Fact]
-    public async Task DailyMixesUpdatesExistingPlaylistsAndRemovesStaleTracks()
+    public async Task DailyMixesGeneratesTracksWithoutOutboundServerCalls()
     {
         using var harness = new AutomationHarness(
             libraryTrackIds: [94],
@@ -145,31 +145,10 @@ public sealed class AutomationServiceTests
         Assert.Equal("ok", first.Status);
         Assert.True(first.TrackCount > 0);
         Assert.Equal(0, first.DownloadsQueued);
-        Assert.Equal(4, harness.Server.CreateCalls);
-        Assert.Equal(4, harness.Server.Playlists.Count);
-        Assert.All(harness.Server.PlaylistTrackIds.Values,
-            trackIds => Assert.Contains("srv-94", trackIds));
-        var playlistIds = harness.Server.Playlists.Values
-            .Select(playlist => playlist.Id)
-            .OrderBy(id => id, StringComparer.Ordinal)
-            .ToArray();
-
-        harness.Server.PlaylistTrackIds["MelodyBrain Daily Mix 1"] = ["stale"];
-        var second = await harness.Service.RunNowAsync(AutomationTaskNames.DailyMixes);
-        Assert.Equal("ok", second.Status);
-        Assert.Equal(4, harness.Server.CreateCalls);
-        Assert.True(harness.Server.UpdateCalls >= 4);
-        Assert.DoesNotContain("stale", harness.Server.PlaylistTrackIds["MelodyBrain Daily Mix 1"]);
-        Assert.Equal(
-            playlistIds,
-            harness.Server.Playlists.Values
-                .Select(playlist => playlist.Id)
-                .OrderBy(id => id, StringComparer.Ordinal)
-                .ToArray());
     }
 
     [Fact]
-    public async Task DiscoverWeeklyUpdatesItsExistingPlaylist()
+    public async Task DiscoverWeeklyGeneratesTracksFromLocalHistory()
     {
         using var harness = new AutomationHarness(
             libraryTrackIds: [94],
@@ -177,14 +156,7 @@ public sealed class AutomationServiceTests
 
         var first = await harness.Service.RunNowAsync(AutomationTaskNames.DiscoverWeekly);
         Assert.Equal("ok", first.Status);
-        Assert.True(harness.Server.Playlists.ContainsKey("MelodyBrain Discover Weekly"));
-        Assert.Equal(1, harness.Server.CreateCalls);
-
-        var second = await harness.Service.RunNowAsync(AutomationTaskNames.DiscoverWeekly);
-        Assert.Equal("ok", second.Status);
-        Assert.Equal(1, harness.Server.CreateCalls);
-        Assert.True(harness.Server.UpdateCalls >= 1);
-        Assert.Single(harness.Server.Playlists);
+        Assert.True(first.TrackCount > 0);
     }
 
     [Fact]
@@ -223,7 +195,6 @@ public sealed class AutomationServiceTests
         Assert.Equal("ok", state.Status);
         Assert.Equal(2, state.DownloadsQueued);
         Assert.Equal(2, harness.Config.ListDownloadJobs(50).Count);
-        Assert.Equal(4, harness.Server.CreateCalls);
     }
 
     private sealed class AutomationHarness : IDisposable
@@ -250,31 +221,41 @@ public sealed class AutomationServiceTests
             _httpClient = new HttpClient(new MockHandler(_ => MockHandler.Empty()));
             var downloaders = new DownloaderFactory(new StubHttpClientFactory(_httpClient));
             Queue = new DownloadQueue(Config, downloaders, NullLogger<DownloadQueue>.Instance);
-            Server = new FakeMusicServer();
 
             using (var lease = _store.Acquire())
             {
-                foreach (var trackId in libraryTrackIds)
+                var matches = libraryTrackIds.Select(trackId =>
                 {
-                    Server.Library.Add(ToMusicTrack(lease.Snapshot, trackId));
-                }
+                    var track = lease.Snapshot.GetTrack(trackId)!;
+                    return new LibraryMatch(
+                        "hub", $"srv-{trackId}", trackId, track.RecordingMbid, track.Isrc,
+                        track.ArtistName, track.Title, null, null, DateTimeOffset.UtcNow);
+                }).ToList();
+                Config.ReplaceLibrary("hub", matches);
+
                 foreach (var trackId in recentTrackIds)
                 {
-                    Server.Recent.Add(new RecentPlay(
-                        ToMusicTrack(lease.Snapshot, trackId),
-                        DateTimeOffset.UtcNow.AddDays(-1)));
+                    var track = lease.Snapshot.GetTrack(trackId)!;
+                    Config.AddListeningEvent(new ListeningEventRecord
+                    {
+                        TrackId = trackId,
+                        TrackMbid = track.RecordingMbid,
+                        Artist = track.ArtistName,
+                        Title = track.Title,
+                        StartedAt = DateTimeOffset.UtcNow.AddDays(-1),
+                        EventType = ListeningEventTypes.Completed,
+                        HourOfDay = 12,
+                        DayOfWeek = 1,
+                        Source = "plugin",
+                    });
                 }
             }
 
-            var factory = new FakeMusicServerFactory(Server);
-            var library = new LibrarySyncService(
-                Config, factory, _store, resolver, Queue, NullLogger<LibrarySyncService>.Instance);
             Service = new AutomationService(
-                Config, library, recommendations, NullLogger<AutomationService>.Instance);
+                Config, _store, recommendations, Queue, NullLogger<AutomationService>.Instance);
         }
 
         public AppConfigStore Config { get; }
-        public FakeMusicServer Server { get; }
         public DownloadQueue Queue { get; }
         public AutomationService Service { get; }
 
@@ -292,104 +273,5 @@ public sealed class AutomationServiceTests
                 // A pooled SQLite handle may outlive the test briefly.
             }
         }
-
-        private static MusicTrack ToMusicTrack(BrainSnapshot snapshot, long trackId)
-        {
-            var track = snapshot.GetTrack(trackId)
-                        ?? throw new InvalidOperationException($"Track {trackId} is missing.");
-            return new MusicTrack(
-                $"srv-{trackId}",
-                track.Title,
-                track.ArtistName,
-                string.Empty,
-                track.Isrc,
-                track.RecordingMbid,
-                null,
-                null,
-                track.ArtistName);
-        }
-    }
-
-    private sealed class FakeMusicServerFactory : IMusicServerFactory
-    {
-        private readonly IMusicServer _server;
-
-        public FakeMusicServerFactory(IMusicServer server)
-        {
-            _server = server;
-        }
-
-        public IMusicServer? Create() => _server;
-        public IMusicServer? Create(AppSettings settings) => _server;
-    }
-
-    private sealed class FakeMusicServer : IMusicServer
-    {
-        public string Provider => "jellyfin";
-        public List<MusicTrack> Library { get; } = new();
-        public List<RecentPlay> Recent { get; } = new();
-        public Dictionary<string, MusicPlaylist> Playlists { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public Dictionary<string, List<string>> PlaylistTrackIds { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public int CreateCalls { get; private set; }
-        public int UpdateCalls { get; private set; }
-
-        public Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ConnectionTestResult(true, Provider, "ok"));
-
-        public Task<IReadOnlyList<MusicTrack>> GetLibraryAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<MusicTrack>>(Library);
-
-        public Task<IReadOnlyList<RecentPlay>> GetRecentPlaysAsync(
-            int limit = 50,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<RecentPlay>>(Recent.Take(limit).ToList());
-
-        public Task<IReadOnlyList<MusicPlaylist>> GetPlaylistsAsync(
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<MusicPlaylist>>(
-                Playlists.Values
-                    .Select(playlist => playlist with
-                    {
-                        TrackCount = PlaylistTrackIds[playlist.Name].Count,
-                    })
-                    .ToList());
-
-        public Task<PlaylistDetail> GetPlaylistAsync(
-            string playlistId,
-            CancellationToken cancellationToken = default)
-        {
-            var playlist = Playlists.Values.First(item => item.Id == playlistId);
-            var tracks = PlaylistTrackIds[playlist.Name]
-                .Select(trackId => new MusicTrack(
-                    trackId, "Track", "Artist", string.Empty, null, null, null, null))
-                .ToList();
-            return Task.FromResult(new PlaylistDetail(playlist, tracks));
-        }
-
-        public Task<MusicPlaylist> CreatePlaylistAsync(
-            string name,
-            IReadOnlyList<string> trackIds,
-            CancellationToken cancellationToken = default)
-        {
-            CreateCalls++;
-            var playlist = new MusicPlaylist($"pl-{CreateCalls}", name, trackIds.Count, Provider);
-            Playlists[name] = playlist;
-            PlaylistTrackIds[name] = trackIds.ToList();
-            return Task.FromResult(playlist);
-        }
-
-        public Task UpdatePlaylistAsync(
-            string playlistId,
-            IReadOnlyList<string> trackIds,
-            CancellationToken cancellationToken = default)
-        {
-            UpdateCalls++;
-            var playlist = Playlists.Values.First(item => item.Id == playlistId);
-            PlaylistTrackIds[playlist.Name] = trackIds.ToList();
-            return Task.CompletedTask;
-        }
-
-        public Task<bool> TriggerLibraryScanAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(true);
     }
 }

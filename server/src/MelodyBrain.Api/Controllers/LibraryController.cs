@@ -1,4 +1,4 @@
-using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Models;
 using Microsoft.AspNetCore.Mvc;
 
@@ -9,52 +9,32 @@ namespace MelodyBrain.Api.Controllers;
 [Produces("application/json")]
 public sealed class LibraryController : ControllerBase
 {
-    private readonly LibrarySyncService _library;
+    private readonly AppConfigStore _config;
 
-    public LibraryController(LibrarySyncService library)
+    public LibraryController(AppConfigStore config)
     {
-        _library = library;
-    }
-
-    [HttpPost("sync")]
-    [ProducesResponseType(typeof(LibrarySyncResult), StatusCodes.Status200OK)]
-    public async Task<ActionResult<LibrarySyncResult>> Sync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return Ok(await _library.SyncAsync(cancellationToken));
-        }
-        catch (InvalidOperationException exception)
-        {
-            return BadRequest(new { message = exception.Message });
-        }
+        _config = config;
     }
 
     [HttpGet("status")]
-    [ProducesResponseType(typeof(MelodyBrain.Api.Configuration.LibraryStatus), StatusCodes.Status200OK)]
-    public async Task<ActionResult<MelodyBrain.Api.Configuration.LibraryStatus>> Status() =>
-        Ok(await _library.GetStatusAsync());
+    [ProducesResponseType(typeof(LibraryStatus), StatusCodes.Status200OK)]
+    public ActionResult<LibraryStatus> Status() =>
+        Ok(_config.GetLibraryStatus("hub"));
 
     [HttpGet("recent")]
-    [ProducesResponseType(typeof(HistoryResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<HistoryResponse>> Recent(
-        [FromQuery] int limit = 50,
-        CancellationToken cancellationToken = default)
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    public ActionResult<object> Recent([FromQuery] int limit = 50)
     {
-        try
-        {
-            return Ok(await _library.GetRecentHistoryAsync(limit, cancellationToken));
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Ok(new HistoryResponse("none", Array.Empty<HistoryInput>(), exception.Message));
-        }
-    }
-
-    [HttpPost("scan")]
-    public async Task<ActionResult<object>> Scan(CancellationToken cancellationToken)
-    {
-        var triggered = await _library.TriggerScanAsync(cancellationToken);
-        return Ok(new { triggered });
+        var items = _config.ListListeningEvents(Math.Clamp(limit, 1, 200))
+            .Select(item => new HistoryInput
+            {
+                TrackId = item.TrackId,
+                Mbid = item.TrackMbid,
+                Artist = item.Artist,
+                Title = item.Title,
+                PlayedAt = item.StartedAt,
+            })
+            .ToList();
+        return Ok(new { provider = "hub", items });
     }
 }

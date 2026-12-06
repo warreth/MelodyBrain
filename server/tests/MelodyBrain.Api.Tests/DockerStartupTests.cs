@@ -32,21 +32,24 @@ public sealed class DockerStartupTests
                 "docker-entrypoint.sh must be executable in git and in the image.");
         }
 
-        var result = Run("/bin/sh", ["-n", entrypoint]);
-        Assert.Equal(0, result.ExitCode);
-
         var text = File.ReadAllText(entrypoint);
         Assert.Contains("PUID", text, StringComparison.Ordinal);
         Assert.Contains("PGID", text, StringComparison.Ordinal);
         Assert.Contains("gosu", text, StringComparison.Ordinal);
         Assert.Contains("chown -R", text, StringComparison.Ordinal);
         Assert.Contains("exec dotnet", text, StringComparison.Ordinal);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var result = Run("/bin/sh", ["-n", entrypoint]);
+            Assert.Equal(0, result.ExitCode);
+        }
     }
 
     [Fact]
     public void EntrypointNonRootBranchStartsTheApiWithoutChown()
     {
-        if (Environment.UserName == "root")
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
         {
             return;
         }

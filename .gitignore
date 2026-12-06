@@ -6,3 +6,6 @@
 /melodybridge-data/
 __pycache__/
 *.pyc
+
+# Live full-stack E2E cache shared with the MelodyBridge checkout
+.e2e-cache/

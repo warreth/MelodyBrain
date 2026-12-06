@@ -109,6 +109,57 @@ public sealed class ListeningHistoryService
         return true;
     }
 
+    public int RecordSyncedPlaysBatch(
+        IReadOnlyList<(TrackRecord Track, string Artist, string Title, DateTimeOffset PlayedAt, int? DurationSeconds, int ListenedSeconds, string? UserId, string? ItemId, string Source)> items)
+    {
+        if (items.Count == 0)
+        {
+            return 0;
+        }
+        var now = DateTimeOffset.UtcNow;
+        var records = new List<ListeningEventRecord>(items.Count);
+        foreach (var item in items)
+        {
+            var local = item.PlayedAt.ToLocalTime();
+            var duration = item.DurationSeconds ?? 0;
+            var listened = Math.Max(0, item.ListenedSeconds);
+            var resolvedArtist = string.IsNullOrWhiteSpace(item.Track.ArtistName)
+                ? item.Artist
+                : item.Track.ArtistName;
+            records.Add(new ListeningEventRecord
+            {
+                ServerUserId = item.UserId,
+                TrackId = item.Track.TrackId,
+                TrackMbid = item.Track.RecordingMbid,
+                ServerItemId = item.ItemId,
+                Artist = resolvedArtist,
+                Title = string.IsNullOrWhiteSpace(item.Track.Title) ? item.Title : item.Track.Title,
+                ArtistKey = TextNormalizer.PrimaryArtistKey(resolvedArtist),
+                StartedAt = item.PlayedAt,
+                EndedAt = duration > 0 ? item.PlayedAt.AddSeconds(duration) : null,
+                ListenedSeconds = duration > 0 ? Math.Min(listened == 0 ? duration : listened, duration) : listened,
+                DurationSeconds = duration > 0 ? duration : null,
+                CompletionRatio = duration > 0 ? Math.Clamp((double)listened / duration, 0, 1) : 1,
+                EventType = ListeningEventTypes.SyncedPlay,
+                HourOfDay = local.Hour,
+                DayOfWeek = (int)local.DayOfWeek,
+                Source = item.Source,
+                CreatedAt = now,
+            });
+        }
+        var inserted = _config.AddListeningEventsBatch(records);
+        if (inserted > 0)
+        {
+            InvalidateProfileCache();
+        }
+        return inserted;
+    }
+
+    public long? GetListenBrainzWatermark(string username) => _config.GetListenBrainzWatermark(username);
+
+    public void SaveListenBrainzWatermark(string username, long latestUnixSeconds) =>
+        _config.SaveListenBrainzWatermark(username, latestUnixSeconds);
+
     public TasteProfile GetTasteProfile(
         BrainSnapshot snapshot,
         DateTimeOffset now,

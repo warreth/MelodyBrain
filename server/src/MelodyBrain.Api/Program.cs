@@ -137,6 +137,7 @@ builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
         services.GetRequiredService<ListeningHistoryService>(),
         services.GetRequiredService<ILogger<ListenBrainzHistoryImporter>>());
 });
+builder.Services.AddSingleton<HistoryImportJobService>();
 builder.Services.AddSingleton<AutomationService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DownloadQueue>());
 if (!builder.Environment.IsEnvironment("Testing"))

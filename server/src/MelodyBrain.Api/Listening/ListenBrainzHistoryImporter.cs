@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -11,18 +12,29 @@ namespace MelodyBrain.Api.Listening;
 
 public sealed record HistoryImportLimits
 {
-    public int MaxEntries { get; init; } = 200;
-    public long MaxTotalUncompressedBytes { get; init; } = 200L * 1024 * 1024;
-    public long MaxEntryUncompressedBytes { get; init; } = 50L * 1024 * 1024;
-    public long MaxInputBytes { get; init; } = 50L * 1024 * 1024;
-    public int MaxPlays { get; init; } = 10_000;
+    public int MaxEntries { get; init; } = 5000;
+    public long MaxTotalUncompressedBytes { get; init; } = 1024L * 1024 * 1024;
+    public long MaxEntryUncompressedBytes { get; init; } = 256L * 1024 * 1024;
+    public long MaxInputBytes { get; init; } = 250L * 1024 * 1024;
+    public int MaxPlays { get; init; } = 1_000_000;
 }
+
+public sealed record HistoryImportProgress(
+    int Imported,
+    int Matched,
+    int Skipped,
+    int PagesFetched,
+    DateTimeOffset? OldestDate,
+    DateTimeOffset? NewestDate,
+    string Message);
 
 public sealed class ListenBrainzHistoryImporter
 {
+    private const int BatchSize = 500;
     private static readonly Regex UsernamePattern = new(
         "^[A-Za-z0-9_-]{1,64}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private readonly HttpClient _http;
     private readonly BrainStore _store;
     private readonly TrackResolver _resolver;
@@ -46,9 +58,18 @@ public sealed class ListenBrainzHistoryImporter
         _requestDelay = requestDelay ?? TimeSpan.FromSeconds(1);
     }
 
+    public Task<HistoryImportResult> ImportListenBrainzAsync(
+        string username,
+        int maxListens = 0,
+        CancellationToken cancellationToken = default) =>
+        ImportListenBrainzAsync(username, maxListens, null, false, null, cancellationToken);
+
     public async Task<HistoryImportResult> ImportListenBrainzAsync(
         string username,
         int maxListens,
+        string? userToken,
+        bool incremental = false,
+        Action<HistoryImportProgress>? onProgress = null,
         CancellationToken cancellationToken = default)
     {
         var user = (username ?? string.Empty).Trim();
@@ -60,93 +81,195 @@ public sealed class ListenBrainzHistoryImporter
                 Message = "ListenBrainz username must be 1 to 64 letters, numbers, underscores or hyphens.",
             };
         }
-        var limit = Math.Clamp(maxListens, 1, 5000);
+
+        var unbounded = maxListens <= 0;
+        var limit = unbounded ? int.MaxValue : maxListens;
+        long? watermark = incremental ? _history.GetListenBrainzWatermark(user) : null;
+        long? maxTimestamp = null;
+        long? newestSeen = watermark;
+        DateTimeOffset? oldestDate = null;
+        DateTimeOffset? newestDate = null;
         var imported = 0;
         var matched = 0;
         var skipped = 0;
-        long? maxTimestamp = null;
-        while (imported + skipped < limit)
+        var pagesFetched = 0;
+
+        try
         {
-            var count = Math.Min(100, limit - imported - skipped);
-            var url = $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user)}/listens?count={count}";
-            if (maxTimestamp is not null)
+            while (unbounded || imported + skipped < limit)
             {
-                url += $"&max_ts={maxTimestamp.Value}";
-            }
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
-            using var response = await _http.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                return new HistoryImportResult
+                cancellationToken.ThrowIfCancellationRequested();
+                var count = unbounded ? 100 : Math.Min(100, limit - imported - skipped);
+                var url = $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user)}/listens?count={count}";
+                if (maxTimestamp is not null)
                 {
-                    Ok = false,
-                    Imported = imported,
-                    Matched = matched,
-                    Skipped = skipped,
-                    Message = response.StatusCode == System.Net.HttpStatusCode.NotFound
-                        ? "ListenBrainz user was not found."
-                        : $"ListenBrainz returned {(int)response.StatusCode}.",
-                };
-            }
-            using var document = JsonDocument.Parse(
-                await response.Content.ReadAsStringAsync(cancellationToken));
-            if (!document.RootElement.TryGetProperty("payload", out var payload)
-                || !payload.TryGetProperty("listens", out var listens)
-                || listens.ValueKind != JsonValueKind.Array)
-            {
-                break;
-            }
-            var pageCount = 0;
-            long? pageMin = null;
-            using (var lease = _store.Acquire())
-            {
-                var snapshot = lease.Snapshot;
-                foreach (var listen in listens.EnumerateArray())
+                    url += $"&max_ts={maxTimestamp.Value}";
+                }
+                if (watermark is > 0 && maxTimestamp is null)
                 {
-                    pageCount++;
-                    if (!TryReadListenBrainzListen(listen, out var play))
+                    url += $"&min_ts={watermark.Value}";
+                }
+
+                HttpResponseMessage response;
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    request.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                    if (!string.IsNullOrWhiteSpace(userToken))
                     {
-                        skipped++;
+                        request.Headers.TryAddWithoutValidation("Authorization", $"Token {userToken.Trim()}");
+                    }
+                    response = await _http.SendAsync(request, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate);
+                }
+
+                using (response)
+                {
+                    if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        var resetDelay = ReadRateLimitReset(response) ?? TimeSpan.FromSeconds(5);
+                        if (_requestDelay == TimeSpan.Zero && resetDelay > TimeSpan.FromMilliseconds(50))
+                        {
+                            resetDelay = TimeSpan.FromMilliseconds(50);
+                        }
+                        await Task.Delay(resetDelay, cancellationToken);
                         continue;
                     }
-                    pageMin = pageMin is null || play.PlayedAt.ToUnixTimeSeconds() < pageMin
-                        ? play.PlayedAt.ToUnixTimeSeconds()
-                        : pageMin;
-                    if (RecordPlay(snapshot, play, user, null))
+
+                    if (!response.IsSuccessStatusCode)
                     {
-                        imported++;
-                        matched++;
+                        return new HistoryImportResult
+                        {
+                            Ok = false,
+                            Imported = imported,
+                            Matched = matched,
+                            Skipped = skipped,
+                            PagesFetched = pagesFetched,
+                            OldestDate = oldestDate,
+                            NewestDate = newestDate,
+                            Message = response.StatusCode switch
+                            {
+                                HttpStatusCode.NotFound => "ListenBrainz user was not found.",
+                                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "ListenBrainz rejected the user token.",
+                                _ => $"ListenBrainz returned {(int)response.StatusCode}.",
+                            },
+                        };
                     }
-                    else
+
+                    pagesFetched++;
+                    using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                    using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                    if (!document.RootElement.TryGetProperty("payload", out var payload)
+                        || !payload.TryGetProperty("listens", out var listens)
+                        || listens.ValueKind != JsonValueKind.Array)
                     {
-                        skipped++;
+                        break;
+                    }
+
+                    var pageCount = 0;
+                    long? pageMin = null;
+                    var batch = new List<ImportedPlay>(100);
+                    foreach (var listen in listens.EnumerateArray())
+                    {
+                        pageCount++;
+                        if (!TryReadListenBrainzListen(listen, out var play))
+                        {
+                            skipped++;
+                            continue;
+                        }
+                        var ts = play.PlayedAt.ToUnixTimeSeconds();
+                        pageMin = pageMin is null || ts < pageMin ? ts : pageMin;
+                        if (watermark is { } wm && ts <= wm)
+                        {
+                            continue;
+                        }
+                        if (newestSeen is null || ts > newestSeen.Value)
+                        {
+                            newestSeen = ts;
+                        }
+                        if (oldestDate is null || play.PlayedAt < oldestDate.Value)
+                        {
+                            oldestDate = play.PlayedAt;
+                        }
+                        if (newestDate is null || play.PlayedAt > newestDate.Value)
+                        {
+                            newestDate = play.PlayedAt;
+                        }
+                        batch.Add(play);
+                    }
+
+                    if (batch.Count > 0)
+                    {
+                        var (batchImported, batchMatched, batchSkipped) = FlushBatch(batch, user, "listenbrainz_sync");
+                        imported += batchImported;
+                        matched += batchMatched;
+                        skipped += batchSkipped;
+                    }
+
+                    onProgress?.Invoke(new HistoryImportProgress(
+                        imported,
+                        matched,
+                        skipped,
+                        pagesFetched,
+                        oldestDate,
+                        newestDate,
+                        $"Synced {pagesFetched} {(pagesFetched == 1 ? "page" : "pages")} ({imported} imported)..."));
+
+                    if (pageCount == 0 || pageMin is null)
+                    {
+                        break;
+                    }
+                    if (watermark is { } wmLimit && pageMin.Value <= wmLimit)
+                    {
+                        break;
+                    }
+                    if (maxTimestamp is not null && pageMin.Value >= maxTimestamp.Value)
+                    {
+                        break;
+                    }
+                    maxTimestamp = pageMin.Value - 1;
+                    if (pageCount < count)
+                    {
+                        break;
+                    }
+
+                    var delay = ComputeNextPageDelay(response);
+                    if (delay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(delay, cancellationToken);
                     }
                 }
             }
-            if (pageCount == 0 || pageMin is null)
-            {
-                break;
-            }
-            maxTimestamp = pageMin.Value - 1;
-            if (pageCount < count)
-            {
-                break;
-            }
-            if (_requestDelay > TimeSpan.Zero)
-            {
-                await Task.Delay(_requestDelay, cancellationToken);
-            }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (newestSeen is > 0)
+            {
+                _history.SaveListenBrainzWatermark(user, newestSeen.Value);
+            }
+            return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate);
+        }
+
+        if (newestSeen is > 0)
+        {
+            _history.SaveListenBrainzWatermark(user, newestSeen.Value);
+        }
+
         return new HistoryImportResult
         {
             Ok = true,
             Imported = imported,
             Matched = matched,
             Skipped = skipped,
+            PagesFetched = pagesFetched,
+            OldestDate = oldestDate,
+            NewestDate = newestDate,
             Message = imported > 0
-                ? $"Imported {imported} listens and matched them to the local model."
-                : "No listens were imported.",
+                ? $"Imported {imported} listens across {pagesFetched} {(pagesFetched == 1 ? "page" : "pages")}."
+                : "No new listens were imported.",
         };
     }
 
@@ -154,7 +277,8 @@ public sealed class ListenBrainzHistoryImporter
         Stream stream,
         string fileName,
         CancellationToken cancellationToken = default,
-        HistoryImportLimits? limits = null)
+        HistoryImportLimits? limits = null,
+        Action<HistoryImportProgress>? onProgress = null)
     {
         limits ??= new HistoryImportLimits();
         var safeName = Path.GetFileName(fileName);
@@ -163,239 +287,597 @@ public sealed class ListenBrainzHistoryImporter
             safeName = "history";
         }
 
-        using var buffer = new MemoryStream();
-        var copied = await CopyWithLimitAsync(
-            stream, buffer, limits.MaxInputBytes, cancellationToken);
-        if (copied is null)
-        {
-            return new HistoryImportResult
-            {
-                Ok = false,
-                Message = $"The upload is larger than {FormatMegabytes(limits.MaxInputBytes)}.",
-            };
-        }
-        if (buffer.Length == 0)
-        {
-            return new HistoryImportResult { Ok = false, Message = "The uploaded file is empty." };
-        }
-        buffer.Position = 0;
-
-        if (safeName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || IsZip(buffer))
-        {
-            buffer.Position = 0;
-            try
-            {
-                return await ImportZipAsync(buffer, safeName, limits, cancellationToken);
-            }
-            catch (InvalidDataException)
-            {
-                return new HistoryImportResult
-                {
-                    Ok = false,
-                    Message = "The zip file could not be read.",
-                };
-            }
-        }
-
-        using var reader = new StreamReader(
-            buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var text = await reader.ReadToEndAsync(cancellationToken);
-        if (text.Length == 0)
-        {
-            return new HistoryImportResult { Ok = false, Message = "The uploaded file is empty." };
-        }
-        var plays = new List<ImportedPlay>();
+        var tempFile = Path.Combine(Path.GetTempPath(), $"mb-import-{Guid.NewGuid():N}.tmp");
         try
         {
-            var trimmed = text.TrimStart();
-            if (safeName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith('[')
-                || trimmed.StartsWith('{'))
+            long inputBytes;
+            await using (var fs = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                plays.AddRange(ParseJson(trimmed));
-            }
-            else
-            {
-                plays.AddRange(ParseCsv(text));
-            }
-        }
-        catch (JsonException)
-        {
-            return new HistoryImportResult { Ok = false, Message = "The JSON file could not be parsed." };
-        }
-        return ImportPlays(plays, safeName, limits);
-    }
-
-    private async Task<HistoryImportResult> ImportZipAsync(
-        MemoryStream buffer,
-        string fileName,
-        HistoryImportLimits limits,
-        CancellationToken cancellationToken)
-    {
-        ZipArchive archive;
-        try
-        {
-            archive = new ZipArchive(buffer, ZipArchiveMode.Read, leaveOpen: true);
-        }
-        catch (InvalidDataException)
-        {
-            return new HistoryImportResult
-            {
-                Ok = false,
-                Message = "The zip file could not be read.",
-            };
-        }
-
-        using (archive)
-        {
-            if (archive.Entries.Count > limits.MaxEntries)
-            {
-                return new HistoryImportResult
-                {
-                    Ok = false,
-                    Message = $"The zip has more than {limits.MaxEntries} entries.",
-                };
-            }
-
-            var plays = new List<ImportedPlay>();
-            var textFiles = 0;
-            long declaredBytes = 0;
-            long expandedBytes = 0;
-            foreach (var entry in archive.Entries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (string.IsNullOrEmpty(entry.Name) || !IsSafeEntryName(entry.FullName))
-                {
-                    continue;
-                }
-                if (!IsHistoryFile(entry.Name))
-                {
-                    continue;
-                }
-                if (entry.Length > limits.MaxEntryUncompressedBytes)
-                {
-                    return new HistoryImportResult
-                    {
-                        Ok = false,
-                        Message = $"{entry.FullName} is larger than "
-                                  + $"{FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
-                    };
-                }
-                declaredBytes += entry.Length;
-                if (declaredBytes > limits.MaxTotalUncompressedBytes)
-                {
-                    return new HistoryImportResult
-                    {
-                        Ok = false,
-                        Message = "The zip expands beyond the "
-                                  + $"{FormatMegabytes(limits.MaxTotalUncompressedBytes)} "
-                                  + "safety limit.",
-                    };
-                }
-
-                using var entryStream = entry.Open();
-                using var entryBuffer = new MemoryStream();
-                var copied = await CopyWithLimitAsync(
-                    entryStream,
-                    entryBuffer,
-                    limits.MaxEntryUncompressedBytes,
-                    cancellationToken);
+                var copied = await CopyWithLimitAsync(stream, fs, limits.MaxInputBytes, cancellationToken);
                 if (copied is null)
                 {
                     return new HistoryImportResult
                     {
                         Ok = false,
-                        Message = $"{entry.FullName} is larger than "
-                                  + $"{FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
+                        Message = $"The upload is larger than {FormatMegabytes(limits.MaxInputBytes)}.",
                     };
                 }
-                expandedBytes += copied.Value;
-                if (expandedBytes > limits.MaxTotalUncompressedBytes)
-                {
-                    return new HistoryImportResult
-                    {
-                        Ok = false,
-                        Message = "The zip expands beyond the "
-                                  + $"{FormatMegabytes(limits.MaxTotalUncompressedBytes)} "
-                                  + "safety limit.",
-                    };
-                }
-                textFiles++;
-                entryBuffer.Position = 0;
-                using var reader = new StreamReader(
-                    entryBuffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                var text = await reader.ReadToEndAsync(cancellationToken);
+                inputBytes = copied.Value;
+            }
+
+            if (inputBytes == 0)
+            {
+                return new HistoryImportResult { Ok = false, Message = "The uploaded file is empty." };
+            }
+
+            await using var fileStream = new FileStream(
+                tempFile, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+
+            if (safeName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || IsZip(fileStream))
+            {
+                fileStream.Position = 0;
                 try
                 {
-                    if (entry.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        plays.AddRange(ParseJson(text.TrimStart()));
-                    }
-                    else
-                    {
-                        plays.AddRange(ParseCsv(text));
-                    }
+                    return await ImportZipStreamAsync(fileStream, safeName, limits, onProgress, cancellationToken);
                 }
-                catch (JsonException)
+                catch (InvalidDataException)
                 {
                     return new HistoryImportResult
                     {
                         Ok = false,
-                        Message = $"{entry.FullName} could not be parsed as JSON.",
+                        Message = "The zip file could not be read.",
                     };
-                }
-                if (plays.Count >= limits.MaxPlays)
-                {
-                    break;
                 }
             }
 
-            if (textFiles == 0)
+            var accumulator = new StreamingImportState(limits.MaxPlays);
+            var bounded = new BoundedReadStream(fileStream, limits.MaxEntryUncompressedBytes, limits.MaxTotalUncompressedBytes);
+            await ParseSingleStreamAsync(bounded, safeName, accumulator, cancellationToken);
+            FlushRemaining(accumulator, onProgress);
+
+            return new HistoryImportResult
+            {
+                Ok = true,
+                Imported = accumulator.Imported,
+                Matched = accumulator.Matched,
+                Skipped = accumulator.Skipped,
+                OldestDate = accumulator.OldestDate,
+                NewestDate = accumulator.NewestDate,
+                Message = accumulator.Imported > 0
+                    ? $"Imported {accumulator.Imported} {(accumulator.Imported == 1 ? "play" : "plays")} from {safeName}."
+                    : "No plays in the file matched the local model.",
+            };
+        }
+        catch (ImportLimitException exception)
+        {
+            return new HistoryImportResult { Ok = false, Message = exception.Message };
+        }
+        catch (JsonException)
+        {
+            return new HistoryImportResult { Ok = false, Message = "The JSON file could not be parsed." };
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempFile))
+                {
+                    File.Delete(tempFile);
+                }
+            }
+            catch (IOException)
+            {
+                // Best-effort cleanup of temp import buffer.
+            }
+        }
+    }
+
+    private async Task<HistoryImportResult> ImportZipStreamAsync(
+        Stream zipStream,
+        string fileName,
+        HistoryImportLimits limits,
+        Action<HistoryImportProgress>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+        if (archive.Entries.Count > limits.MaxEntries)
+        {
+            return new HistoryImportResult
+            {
+                Ok = false,
+                Message = $"The zip has more than {limits.MaxEntries} entries.",
+            };
+        }
+
+        var textFiles = 0;
+        long declaredBytes = 0;
+        long expandedBytesTotal = 0;
+        var state = new StreamingImportState(limits.MaxPlays);
+
+        foreach (var entry in archive.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(entry.Name) || !IsSafeEntryName(entry.FullName))
+            {
+                continue;
+            }
+            if (!IsHistoryFile(entry.Name))
+            {
+                continue;
+            }
+            if (entry.Length > limits.MaxEntryUncompressedBytes)
             {
                 return new HistoryImportResult
                 {
                     Ok = false,
-                    Message = "The zip has no .json or .csv files to import.",
+                    Message = $"{entry.FullName} is larger than {FormatMegabytes(limits.MaxEntryUncompressedBytes)}.",
                 };
             }
-            return ImportPlays(
-                plays,
-                textFiles == 1 ? fileName : $"{textFiles} files in {fileName}",
-                limits);
-        }
-    }
+            declaredBytes += entry.Length;
+            if (declaredBytes > limits.MaxTotalUncompressedBytes)
+            {
+                return new HistoryImportResult
+                {
+                    Ok = false,
+                    Message = $"The zip expands beyond the {FormatMegabytes(limits.MaxTotalUncompressedBytes)} safety limit.",
+                };
+            }
 
-    private HistoryImportResult ImportPlays(
-        IEnumerable<ImportedPlay> plays,
-        string source,
-        HistoryImportLimits limits)
-    {
-        using var lease = _store.Acquire();
-        var snapshot = lease.Snapshot;
-        var imported = 0;
-        var skipped = 0;
-        foreach (var play in plays.Take(limits.MaxPlays))
-        {
-            if (RecordPlay(snapshot, play, null, "history_upload"))
+            textFiles++;
+            var remainingGlobal = Math.Max(0L, limits.MaxTotalUncompressedBytes - expandedBytesTotal);
+            using var entryStream = entry.Open();
+            using var bounded = new BoundedReadStream(
+                entryStream,
+                limits.MaxEntryUncompressedBytes,
+                remainingGlobal,
+                entry.FullName);
+
+            try
             {
-                imported++;
+                await ParseSingleStreamAsync(bounded, entry.Name, state, cancellationToken);
+                expandedBytesTotal += bounded.BytesRead;
             }
-            else
+            catch (JsonException)
             {
-                skipped++;
+                return new HistoryImportResult
+                {
+                    Ok = false,
+                    Message = $"{entry.FullName} could not be parsed as JSON.",
+                };
+            }
+
+            FlushIfNeeded(state, force: true, onProgress);
+            if (state.TotalSeen >= limits.MaxPlays)
+            {
+                break;
             }
         }
+
+        if (textFiles == 0)
+        {
+            return new HistoryImportResult
+            {
+                Ok = false,
+                Message = "The zip has no .json or .csv files to import.",
+            };
+        }
+
+        FlushRemaining(state, onProgress);
+        var sourceLabel = textFiles == 1 ? fileName : $"{textFiles} files in {fileName}";
         return new HistoryImportResult
         {
             Ok = true,
-            Imported = imported,
-            Matched = imported,
-            Skipped = skipped,
-            Message = imported > 0
-                ? $"Imported {imported} {(imported == 1 ? "play" : "plays")} from {source}."
+            Imported = state.Imported,
+            Matched = state.Matched,
+            Skipped = state.Skipped,
+            OldestDate = state.OldestDate,
+            NewestDate = state.NewestDate,
+            Message = state.Imported > 0
+                ? $"Imported {state.Imported} {(state.Imported == 1 ? "play" : "plays")} from {sourceLabel}."
                 : "No plays in the file matched the local model.",
         };
     }
+
+    private async Task ParseSingleStreamAsync(
+        Stream stream,
+        string entryName,
+        StreamingImportState state,
+        CancellationToken cancellationToken)
+    {
+        if (entryName.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
+            || entryName.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase))
+        {
+            await ParseJsonLinesAsync(stream, state, cancellationToken);
+            return;
+        }
+        if (entryName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+        {
+            await ParseCsvStreamAsync(stream, state, cancellationToken);
+            return;
+        }
+        await ParseJsonStreamAsync(stream, state, cancellationToken);
+    }
+
+    private async Task ParseJsonLinesAsync(
+        Stream stream,
+        StreamingImportState state,
+        CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
+        while (state.TotalSeen < state.MaxPlays)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken);
+            if (line is null)
+            {
+                break;
+            }
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+            using var doc = JsonDocument.Parse(trimmed);
+            AddPlaysFromElement(doc.RootElement, state);
+            FlushIfNeeded(state, force: false, onProgress: null);
+        }
+    }
+
+    private async Task ParseJsonStreamAsync(
+        Stream stream,
+        StreamingImportState state,
+        CancellationToken cancellationToken)
+    {
+        // Determine whether JSON starts with '[', single JSON object (e.g. {"items":...}), or JSONL '{...}\n{...}'.
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
+        var prefix = new StringBuilder();
+        var buffer = new char[1];
+        int firstChar = -1;
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
+            if (read == 0)
+            {
+                return;
+            }
+            if (!char.IsWhiteSpace(buffer[0]))
+            {
+                firstChar = buffer[0];
+                prefix.Append(buffer[0]);
+                break;
+            }
+        }
+
+        if (firstChar == '[')
+        {
+            var rest = await reader.ReadToEndAsync(cancellationToken);
+            prefix.Append(rest);
+            var bytes = Encoding.UTF8.GetBytes(prefix.ToString());
+            await using var ms = new MemoryStream(bytes);
+            await foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(ms, cancellationToken: cancellationToken))
+            {
+                if (state.TotalSeen >= state.MaxPlays)
+                {
+                    break;
+                }
+                AddPlaysFromElement(element, state);
+                FlushIfNeeded(state, force: false, onProgress: null);
+            }
+            return;
+        }
+
+        // Starts with '{': read first line to check if JSONL line or multi-line JSON document.
+        var restOfFirstLine = await reader.ReadLineAsync(cancellationToken) ?? string.Empty;
+        prefix.Append(restOfFirstLine);
+        var firstLine = prefix.ToString().Trim();
+        try
+        {
+            using var firstDoc = JsonDocument.Parse(firstLine);
+            AddPlaysFromElement(firstDoc.RootElement, state);
+            FlushIfNeeded(state, force: false, onProgress: null);
+            while (state.TotalSeen < state.MaxPlays)
+            {
+                var nextLine = await reader.ReadLineAsync(cancellationToken);
+                if (nextLine is null)
+                {
+                    break;
+                }
+                var trimmed = nextLine.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+                using var doc = JsonDocument.Parse(trimmed);
+                AddPlaysFromElement(doc.RootElement, state);
+                FlushIfNeeded(state, force: false, onProgress: null);
+            }
+        }
+        catch (JsonException)
+        {
+            var tail = await reader.ReadToEndAsync(cancellationToken);
+            prefix.AppendLine();
+            prefix.Append(tail);
+            using var doc = JsonDocument.Parse(prefix.ToString());
+            AddPlaysFromElement(doc.RootElement, state);
+        }
+    }
+
+    private async Task ParseCsvStreamAsync(
+        Stream stream,
+        StreamingImportState state,
+        CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
+        var header = await reader.ReadLineAsync(cancellationToken);
+        if (header is null)
+        {
+            return;
+        }
+        var columns = ParseCsvLine(header);
+        var hasHeader = columns.Any(column =>
+            column.Equals("artist", StringComparison.OrdinalIgnoreCase)
+            || column.Equals("title", StringComparison.OrdinalIgnoreCase)
+            || column.Equals("played_at", StringComparison.OrdinalIgnoreCase));
+        var artistIndex = hasHeader ? IndexOf(columns, "artist") : 0;
+        var titleIndex = hasHeader ? IndexOf(columns, "title") : 1;
+        var timeIndex = hasHeader ? IndexOf(columns, "played_at") : 2;
+        var msIndex = hasHeader ? IndexOf(columns, "ms_played") : -1;
+
+        var line = hasHeader ? await reader.ReadLineAsync(cancellationToken) : header;
+        while (line is not null && state.TotalSeen < state.MaxPlays)
+        {
+            var values = ParseCsvLine(line);
+            if (values.Count > Math.Max(artistIndex, titleIndex) && artistIndex >= 0 && titleIndex >= 0)
+            {
+                var artist = values[artistIndex].Trim();
+                var title = values[titleIndex].Trim();
+                if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
+                {
+                    var playedAt = timeIndex >= 0 && timeIndex < values.Count
+                                   && DateTimeOffset.TryParse(
+                                       values[timeIndex],
+                                       CultureInfo.InvariantCulture,
+                                       DateTimeStyles.AssumeUniversal,
+                                       out var parsed)
+                        ? parsed
+                        : DateTimeOffset.UtcNow;
+                    var ms = msIndex >= 0 && msIndex < values.Count
+                             && long.TryParse(values[msIndex], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMs)
+                        ? parsedMs
+                        : (long?)null;
+                    state.Buffer.Add(new ImportedPlay(
+                        artist,
+                        title,
+                        playedAt,
+                        null,
+                        ms is null ? null : (int?)(ms.Value / 1000),
+                        ms is null ? null : (int?)(ms.Value / 1000)));
+                    state.TotalSeen++;
+                    FlushIfNeeded(state, force: false, onProgress: null);
+                }
+            }
+            line = await reader.ReadLineAsync(cancellationToken);
+        }
+    }
+
+    private void AddPlaysFromElement(JsonElement root, StreamingImportState state)
+    {
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in root.EnumerateArray())
+            {
+                if (state.TotalSeen >= state.MaxPlays)
+                {
+                    break;
+                }
+                if (TryReadJsonPlay(item, out var play))
+                {
+                    state.Buffer.Add(play);
+                    state.TotalSeen++;
+                }
+            }
+            return;
+        }
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (state.TotalSeen >= state.MaxPlays)
+                    {
+                        break;
+                    }
+                    if (TryReadJsonPlay(item, out var play))
+                    {
+                        state.Buffer.Add(play);
+                        state.TotalSeen++;
+                    }
+                }
+                return;
+            }
+            if (TryReadJsonPlay(root, out var single))
+            {
+                state.Buffer.Add(single);
+                state.TotalSeen++;
+            }
+        }
+    }
+
+    private static bool TryReadJsonPlay(JsonElement item, out ImportedPlay play)
+    {
+        play = default!;
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+        var playedAt = ReadDate(item, "ts")
+                       ?? ReadDate(item, "played_at")
+                       ?? ReadDate(item, "endTime");
+        if (playedAt is null && item.TryGetProperty("listened_at", out var listened)
+            && listened.TryGetInt64(out var seconds))
+        {
+            playedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+        }
+        var artist = ReadString(item, "master_metadata_album_artist_name")
+                     ?? ReadString(item, "artist")
+                     ?? ReadString(item, "artist_name");
+        var title = ReadString(item, "master_metadata_track_name")
+                    ?? ReadString(item, "title")
+                    ?? ReadString(item, "track_name");
+        string? mbid = ReadString(item, "recording_mbid");
+        if (item.TryGetProperty("track_metadata", out var metadata)
+            && metadata.ValueKind == JsonValueKind.Object)
+        {
+            artist ??= ReadString(metadata, "artist_name");
+            title ??= ReadString(metadata, "track_name");
+            if (mbid is null && metadata.TryGetProperty("additional_info", out var extra)
+                && extra.ValueKind == JsonValueKind.Object)
+            {
+                mbid = ReadString(extra, "recording_mbid");
+            }
+        }
+        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+        var ms = ReadLong(item, "ms_played") ?? ReadLong(item, "msPlayed");
+        play = new ImportedPlay(
+            artist,
+            title,
+            playedAt ?? DateTimeOffset.UtcNow,
+            mbid,
+            ms is null ? null : (int?)(ms.Value / 1000),
+            ms is null ? null : (int?)(ms.Value / 1000));
+        return true;
+    }
+
+    private void FlushIfNeeded(StreamingImportState state, bool force, Action<HistoryImportProgress>? onProgress)
+    {
+        if (!force && state.Buffer.Count < BatchSize)
+        {
+            return;
+        }
+        if (state.Buffer.Count == 0)
+        {
+            return;
+        }
+        var (imported, matched, skipped) = FlushBatch(state.Buffer, null, "history_upload");
+        foreach (var play in state.Buffer)
+        {
+            if (state.OldestDate is null || play.PlayedAt < state.OldestDate.Value)
+            {
+                state.OldestDate = play.PlayedAt;
+            }
+            if (state.NewestDate is null || play.PlayedAt > state.NewestDate.Value)
+            {
+                state.NewestDate = play.PlayedAt;
+            }
+        }
+        state.Imported += imported;
+        state.Matched += matched;
+        state.Skipped += skipped;
+        state.Buffer.Clear();
+        onProgress?.Invoke(new HistoryImportProgress(
+            state.Imported,
+            state.Matched,
+            state.Skipped,
+            0,
+            state.OldestDate,
+            state.NewestDate,
+            $"Imported {state.Imported} plays..."));
+    }
+
+    private void FlushRemaining(StreamingImportState state, Action<HistoryImportProgress>? onProgress) =>
+        FlushIfNeeded(state, force: true, onProgress);
+
+    private (int Imported, int Matched, int Skipped) FlushBatch(
+        IReadOnlyList<ImportedPlay> plays,
+        string? serverUserId,
+        string source)
+    {
+        var resolvedBatch = new List<(TrackRecord Track, string Artist, string Title, DateTimeOffset PlayedAt, int? DurationSeconds, int ListenedSeconds, string? UserId, string? ItemId, string Source)>(plays.Count);
+        var skipped = 0;
+        using (var lease = _store.Acquire())
+        {
+            var snapshot = lease.Snapshot;
+            foreach (var play in plays)
+            {
+                var resolved = _resolver.Resolve(snapshot, new SeedInput
+                {
+                    Mbid = play.RecordingMbid,
+                    Artist = play.Artist,
+                    Title = play.Title,
+                });
+                if (resolved?.Track is null)
+                {
+                    skipped++;
+                    continue;
+                }
+                var duration = play.DurationSeconds;
+                var listened = play.ListenedSeconds
+                               ?? (duration is { } value ? (int)Math.Round(value * 0.9) : 0);
+                resolvedBatch.Add((
+                    resolved.Track,
+                    play.Artist,
+                    play.Title,
+                    play.PlayedAt,
+                    duration,
+                    listened,
+                    serverUserId,
+                    source == "history_upload" ? "history_upload" : null,
+                    source));
+            }
+        }
+        var inserted = _history.RecordSyncedPlaysBatch(resolvedBatch);
+        return (inserted, resolvedBatch.Count, skipped + (resolvedBatch.Count - inserted));
+    }
+
+    private TimeSpan ComputeNextPageDelay(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues("X-RateLimit-Remaining", out var remValues)
+            && int.TryParse(remValues.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var remaining)
+            && remaining <= 1)
+        {
+            var reset = ReadRateLimitReset(response);
+            if (reset is not null && reset.Value > TimeSpan.Zero)
+            {
+                return _requestDelay == TimeSpan.Zero && reset.Value > TimeSpan.FromMilliseconds(50)
+                    ? TimeSpan.FromMilliseconds(50)
+                    : reset.Value;
+            }
+        }
+        return _requestDelay;
+    }
+
+    private static TimeSpan? ReadRateLimitReset(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues("X-RateLimit-Reset-In", out var values)
+            && int.TryParse(values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
+            && seconds > 0)
+        {
+            return TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 60));
+        }
+        return null;
+    }
+
+    private static HistoryImportResult CancelledResult(
+        int imported,
+        int matched,
+        int skipped,
+        int pagesFetched,
+        DateTimeOffset? oldest,
+        DateTimeOffset? newest) => new()
+    {
+        Ok = false,
+        Cancelled = true,
+        Imported = imported,
+        Matched = matched,
+        Skipped = skipped,
+        PagesFetched = pagesFetched,
+        OldestDate = oldest,
+        NewestDate = newest,
+        Message = $"Import cancelled after {imported} imported plays.",
+    };
 
     private static async Task<long?> CopyWithLimitAsync(
         Stream source,
@@ -440,6 +922,8 @@ public sealed class ListenBrainzHistoryImporter
 
     private static bool IsHistoryFile(string name) =>
         name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase)
         || name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSafeEntryName(string name)
@@ -459,41 +943,9 @@ public sealed class ListenBrainzHistoryImporter
     }
 
     private static string FormatMegabytes(long bytes) =>
-        $"{bytes / (1024 * 1024)} MB";
+        $"{Math.Max(1, bytes / (1024 * 1024))} MB";
 
-    private bool RecordPlay(
-        BrainSnapshot snapshot,
-        ImportedPlay play,
-        string? serverUserId,
-        string? serverItemId)
-    {
-        var resolved = _resolver.Resolve(snapshot, new SeedInput
-        {
-            Mbid = play.RecordingMbid,
-            Artist = play.Artist,
-            Title = play.Title,
-        });
-        if (resolved?.Track is null)
-        {
-            return false;
-        }
-        var duration = play.DurationSeconds;
-        var listened = play.ListenedSeconds
-                       ?? (duration is { } value ? (int)Math.Round(value * 0.9) : 0);
-        return _history.RecordSyncedPlay(
-            serverUserId,
-            serverItemId,
-            resolved.Track,
-            play.Artist,
-            play.Title,
-            play.PlayedAt,
-            duration,
-            listened);
-    }
-
-    private static bool TryReadListenBrainzListen(
-        JsonElement listen,
-        out ImportedPlay play)
+    private static bool TryReadListenBrainzListen(JsonElement listen, out ImportedPlay play)
     {
         play = default!;
         if (!listen.TryGetProperty("listened_at", out var listenedAt)
@@ -523,109 +975,6 @@ public sealed class ListenBrainzHistoryImporter
             null,
             null);
         return true;
-    }
-
-    private static IEnumerable<ImportedPlay> ParseJson(string text)
-    {
-        using var document = JsonDocument.Parse(text);
-        var root = document.RootElement;
-        var items = root.ValueKind == JsonValueKind.Array
-            ? root.EnumerateArray().ToList()
-            : root.ValueKind == JsonValueKind.Object && root.TryGetProperty("items", out var nested)
-              && nested.ValueKind == JsonValueKind.Array
-                ? nested.EnumerateArray().ToList()
-                : [root];
-        foreach (var item in items)
-        {
-            if (item.ValueKind != JsonValueKind.Object)
-            {
-                continue;
-            }
-            var playedAt = ReadDate(item, "ts")
-                           ?? ReadDate(item, "played_at")
-                           ?? ReadDate(item, "endTime");
-            if (playedAt is null && item.TryGetProperty("listened_at", out var listened)
-                && listened.TryGetInt64(out var seconds))
-            {
-                playedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            }
-            var artist = ReadString(item, "master_metadata_album_artist_name")
-                         ?? ReadString(item, "artist")
-                         ?? ReadString(item, "artist_name");
-            var title = ReadString(item, "master_metadata_track_name")
-                        ?? ReadString(item, "title")
-                        ?? ReadString(item, "track_name");
-            if (item.TryGetProperty("track_metadata", out var metadata)
-                && metadata.ValueKind == JsonValueKind.Object)
-            {
-                artist ??= ReadString(metadata, "artist_name");
-                title ??= ReadString(metadata, "track_name");
-            }
-            if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title))
-            {
-                continue;
-            }
-            var ms = ReadLong(item, "ms_played") ?? ReadLong(item, "msPlayed");
-            yield return new ImportedPlay(
-                artist,
-                title,
-                playedAt ?? DateTimeOffset.UtcNow,
-                ReadString(item, "recording_mbid"),
-                ms is null ? null : (int?)(ms.Value / 1000),
-                ms is null ? null : (int?)(ms.Value / 1000));
-        }
-    }
-
-    private static IEnumerable<ImportedPlay> ParseCsv(string text)
-    {
-        using var reader = new StringReader(text);
-        var header = reader.ReadLine();
-        if (header is null)
-        {
-            yield break;
-        }
-        var columns = ParseCsvLine(header);
-        var hasHeader = columns.Any(column =>
-            column.Equals("artist", StringComparison.OrdinalIgnoreCase)
-            || column.Equals("title", StringComparison.OrdinalIgnoreCase)
-            || column.Equals("played_at", StringComparison.OrdinalIgnoreCase));
-        var artistIndex = hasHeader ? IndexOf(columns, "artist") : 0;
-        var titleIndex = hasHeader ? IndexOf(columns, "title") : 1;
-        var timeIndex = hasHeader ? IndexOf(columns, "played_at") : 2;
-        var msIndex = hasHeader ? IndexOf(columns, "ms_played") : -1;
-        var line = hasHeader ? reader.ReadLine() : header;
-        while (line is not null)
-        {
-            var values = ParseCsvLine(line);
-            if (values.Count > Math.Max(artistIndex, titleIndex))
-            {
-                var artist = values[artistIndex].Trim();
-                var title = values[titleIndex].Trim();
-                if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
-                {
-                    var playedAt = timeIndex >= 0 && timeIndex < values.Count
-                                   && DateTimeOffset.TryParse(
-                                       values[timeIndex],
-                                       CultureInfo.InvariantCulture,
-                                       DateTimeStyles.AssumeUniversal,
-                                       out var parsed)
-                        ? parsed
-                        : DateTimeOffset.UtcNow;
-                    var ms = msIndex >= 0 && msIndex < values.Count
-                             && long.TryParse(values[msIndex], out var parsedMs)
-                        ? parsedMs
-                        : (long?)null;
-                    yield return new ImportedPlay(
-                        artist,
-                        title,
-                        playedAt,
-                        null,
-                        ms is null ? null : (int?)(ms.Value / 1000),
-                        ms is null ? null : (int?)(ms.Value / 1000));
-                }
-            }
-            line = reader.ReadLine();
-        }
     }
 
     private static List<string> ParseCsvLine(string line)
@@ -691,6 +1040,84 @@ public sealed class ListenBrainzHistoryImporter
             value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
             ? parsed
             : null;
+    }
+
+    private sealed class StreamingImportState
+    {
+        public StreamingImportState(int maxPlays) => MaxPlays = maxPlays;
+        public int MaxPlays { get; }
+        public List<ImportedPlay> Buffer { get; } = new(BatchSize);
+        public int TotalSeen { get; set; }
+        public int Imported { get; set; }
+        public int Matched { get; set; }
+        public int Skipped { get; set; }
+        public DateTimeOffset? OldestDate { get; set; }
+        public DateTimeOffset? NewestDate { get; set; }
+    }
+
+    private sealed class ImportLimitException : Exception
+    {
+        public ImportLimitException(string message) : base(message) { }
+    }
+
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _entryLimit;
+        private readonly long _totalRemainingLimit;
+        private readonly string? _entryName;
+
+        public BoundedReadStream(Stream inner, long entryLimit, long totalRemainingLimit, string? entryName = null)
+        {
+            _inner = inner;
+            _entryLimit = entryLimit;
+            _totalRemainingLimit = totalRemainingLimit;
+            _entryName = entryName;
+        }
+
+        public long BytesRead { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => BytesRead; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            Enforce(read);
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.ReadAsync(buffer, cancellationToken);
+            Enforce(read);
+            return read;
+        }
+
+        private void Enforce(int read)
+        {
+            if (read <= 0)
+            {
+                return;
+            }
+            BytesRead += read;
+            if (BytesRead > _entryLimit)
+            {
+                var label = string.IsNullOrWhiteSpace(_entryName) ? "The file" : _entryName;
+                throw new ImportLimitException($"{label} is larger than {FormatMegabytes(_entryLimit)}.");
+            }
+            if (BytesRead > _totalRemainingLimit)
+            {
+                throw new ImportLimitException("The zip expands beyond the safety limit.");
+            }
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed record ImportedPlay(

@@ -169,7 +169,9 @@ public sealed class TasteSummary
 public sealed class ListenBrainzImportRequest
 {
     public string Username { get; set; } = string.Empty;
-    public int MaxListens { get; set; } = 500;
+    public string? Token { get; set; }
+    public bool Incremental { get; set; }
+    public int MaxListens { get; set; }
 }
 
 public sealed class HistoryImportResult
@@ -178,7 +180,27 @@ public sealed class HistoryImportResult
     public int Imported { get; init; }
     public int Matched { get; init; }
     public int Skipped { get; init; }
+    public int PagesFetched { get; init; }
+    public DateTimeOffset? OldestDate { get; init; }
+    public DateTimeOffset? NewestDate { get; init; }
+    public bool Cancelled { get; init; }
     public string Message { get; init; } = string.Empty;
+}
+
+public sealed class HistoryImportStatus
+{
+    public string State { get; init; } = "idle";
+    public string? Source { get; init; }
+    public string? Username { get; init; }
+    public int Imported { get; init; }
+    public int Matched { get; init; }
+    public int Skipped { get; init; }
+    public int PagesFetched { get; init; }
+    public DateTimeOffset? OldestDate { get; init; }
+    public DateTimeOffset? NewestDate { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public DateTimeOffset? StartedAt { get; init; }
+    public DateTimeOffset? FinishedAt { get; init; }
 }
 
 public sealed class QueueActionResult

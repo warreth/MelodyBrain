@@ -13,17 +13,20 @@ public sealed class ListeningController : ControllerBase
 {
     private readonly ListeningHistoryService _history;
     private readonly ListenBrainzHistoryImporter _importer;
+    private readonly HistoryImportJobService _jobs;
     private readonly BrainStore _store;
     private readonly AppConfigStore _config;
 
     public ListeningController(
         ListeningHistoryService history,
         ListenBrainzHistoryImporter importer,
+        HistoryImportJobService jobs,
         BrainStore store,
         AppConfigStore config)
     {
         _history = history;
         _importer = importer;
+        _jobs = jobs;
         _store = store;
         _config = config;
     }
@@ -73,19 +76,41 @@ public sealed class ListeningController : ControllerBase
         Ok(_history.GetQueueActions(Math.Clamp(limit, 1, 100)));
 
     [HttpPost("history/import/listenbrainz")]
-    [ProducesResponseType(typeof(HistoryImportResult), StatusCodes.Status200OK)]
-    public async Task<ActionResult<HistoryImportResult>> ImportListenBrainz(
-        [FromBody] ListenBrainzImportRequest request,
-        CancellationToken cancellationToken)
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public ActionResult<HistoryImportStatus> ImportListenBrainz(
+        [FromBody] ListenBrainzImportRequest request)
     {
-        var result = await _importer.ImportListenBrainzAsync(
-            request.Username, request.MaxListens, cancellationToken);
-        return result.Ok ? Ok(result) : BadRequest(result);
+        if (!_jobs.TryStartListenBrainzImport(
+                request.Username,
+                request.Token,
+                request.Incremental,
+                request.MaxListens,
+                out var status,
+                out var statusCode,
+                out var error))
+        {
+            return statusCode == StatusCodes.Status409Conflict
+                ? Conflict(new { message = error, status })
+                : BadRequest(new { message = error, status });
+        }
+        return Accepted(status);
     }
 
+    [HttpGet("history/import/status")]
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status200OK)]
+    public ActionResult<HistoryImportStatus> ImportStatus() => Ok(_jobs.GetStatus());
+
+    [HttpPost("history/import/cancel")]
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status200OK)]
+    public ActionResult<HistoryImportStatus> CancelImport() => Ok(_jobs.Cancel());
+
     [HttpPost("history/import/upload")]
-    [RequestSizeLimit(50 * 1024 * 1024)]
+    [RequestSizeLimit(262_144_000)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 262_144_000)]
     [ProducesResponseType(typeof(HistoryImportResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<HistoryImportResult>> ImportUpload(
         IFormFile file,
         CancellationToken cancellationToken)
@@ -95,7 +120,7 @@ public sealed class ListeningController : ControllerBase
             return BadRequest(new HistoryImportResult
             {
                 Ok = false,
-                Message = "Choose a .zip, .json or .csv file to import.",
+                Message = "Choose a .zip, .json, .jsonl or .csv file to import.",
             });
         }
         await using var stream = file.OpenReadStream();

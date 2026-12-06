@@ -23,9 +23,12 @@ public sealed record JellyfinUserRef(Guid Id, string Name);
 public interface IJellyfinBridge
 {
     IReadOnlyList<JellyfinUserRef> GetUsers();
+    bool IsUserAdmin(Guid userId);
     IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks();
     JellyfinAudioTrack? TryGetAudioTrack(Guid itemId);
     IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists();
+    IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId);
+    bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit);
     JellyfinPlaylistSummary? GetPlaylist(Guid playlistId);
     IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId);
     Task<string?> CreatePlaylistAsync(string name, Guid userId, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken);

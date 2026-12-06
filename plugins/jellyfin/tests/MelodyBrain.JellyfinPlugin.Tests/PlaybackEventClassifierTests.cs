@@ -41,4 +41,34 @@ public sealed class PlaybackEventClassifierTests
         Assert.NotNull(replayed);
         Assert.Equal("replayed", replayed.EventType);
     }
+
+    [Fact]
+    public void EvictsExpiredSessionsAndIgnoresMismatchedFallbackTrack()
+    {
+        var classifier = new PlaybackEventClassifier();
+        var trackA = new TrackSnapshot("itemA", "u1", "Artist A", "Song A", null, 200);
+        var trackB = new TrackSnapshot("itemB", "u1", "Artist B", "Song B", null, 220);
+        var t0 = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+
+        // Stale session > 6h is evicted when new session starts
+        classifier.RecordStart("stale", trackA, t0);
+        Assert.Equal(1, classifier.ActiveSessionCount);
+        classifier.RecordStart("fresh", trackB, t0.AddHours(7));
+        Assert.Equal(1, classifier.ActiveSessionCount);
+
+        // If null-PlaySessionId key collides with a different track, prior state is ignored
+        classifier.RecordStart("u1:web", trackA, t0.AddHours(8));
+        classifier.RecordProgress("u1:web", TimeSpan.FromSeconds(190).Ticks);
+        var stoppedB = classifier.CompleteAndClassify(
+            "u1:web",
+            trackB,
+            TimeSpan.FromSeconds(10).Ticks,
+            false,
+            "jf",
+            t0.AddHours(8).AddSeconds(10));
+        Assert.NotNull(stoppedB);
+        Assert.Equal("itemB", stoppedB!.ServerItemId);
+        Assert.Equal("early_skip", stoppedB.EventType);
+        Assert.Equal(10, stoppedB.ListenedSeconds);
+    }
 }

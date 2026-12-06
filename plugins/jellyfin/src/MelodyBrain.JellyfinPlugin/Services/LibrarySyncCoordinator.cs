@@ -84,11 +84,18 @@ public sealed class LibrarySyncCoordinator
                     Items = chunk,
                 }, cancellationToken).ConfigureAwait(false);
 
-                first = false;
-                if (resp is not null)
+                if (resp is null)
                 {
-                    syncedTracks += chunk.Count;
+                    if (first)
+                    {
+                        _logger.LogWarning("Aborting MelodyBrain library sync because initial replaceAll batch failed.");
+                        break;
+                    }
+                    continue;
                 }
+
+                first = false;
+                syncedTracks += chunk.Count;
             }
         }
 

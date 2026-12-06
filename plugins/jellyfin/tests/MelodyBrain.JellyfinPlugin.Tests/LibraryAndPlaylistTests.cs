@@ -1,6 +1,12 @@
+using System.Security.Claims;
 using System.Text.Json;
+using MediaBrowser.Common.Api;
+using MelodyBrain.JellyfinPlugin.Api;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyBrain.JellyfinPlugin.Tests;
@@ -15,11 +21,24 @@ public sealed class LibraryAndPlaylistTests
         public List<(Guid PlaylistId, List<Guid> TrackIds)> ReplacedPlaylists { get; } = new();
         public List<Guid> DeletedPlaylistContainers { get; } = new();
         public Guid UserId { get; } = Guid.NewGuid();
+        public Guid OtherUserId { get; } = Guid.NewGuid();
+        public HashSet<Guid> AdminUsers { get; } = new();
+        public HashSet<Guid> EditablePlaylistIds { get; } = new();
 
         public IReadOnlyList<JellyfinUserRef> GetUsers() => [new(UserId, "alice")];
+        public bool IsUserAdmin(Guid userId) => AdminUsers.Contains(userId);
         public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks() => Tracks;
         public JellyfinAudioTrack? TryGetAudioTrack(Guid itemId) => Tracks.FirstOrDefault(t => t.Id == itemId);
         public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists() => Playlists;
+        public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId) =>
+            Playlists.Where(p => p.OwnerUserId == userId || EditablePlaylistIds.Contains(p.Id)).ToList();
+        public bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit)
+        {
+            var pl = GetPlaylist(playlistId);
+            if (pl is null || userId == Guid.Empty) return false;
+            if (pl.OwnerUserId == userId) return true;
+            return !requireEdit && EditablePlaylistIds.Contains(playlistId);
+        }
         public JellyfinPlaylistSummary? GetPlaylist(Guid playlistId) => Playlists.FirstOrDefault(p => p.Id == playlistId);
         public IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId) => Tracks.Take(1).ToList();
 
@@ -47,6 +66,8 @@ public sealed class LibraryAndPlaylistTests
         public List<HubLibrarySyncRequest> LibraryBatches { get; } = new();
         public List<HubPendingAction> ActionsToReturn { get; } = new();
         public List<(string ActionId, HubActionCompleteRequest Req)> Completions { get; } = new();
+        public List<HubSimilarRequest> SimilarRequests { get; } = new();
+        public bool FailFirstLibraryBatch { get; set; }
 
         public Task<HubHealthResponse?> CheckHealthAsync(string? overrideBaseUrl, CancellationToken cancellationToken)
             => Task.FromResult<HubHealthResponse?>(new HubHealthResponse { Status = "ok", ModelReady = true });
@@ -57,6 +78,10 @@ public sealed class LibraryAndPlaylistTests
         public Task<HubLibrarySyncResponse?> SyncLibraryAsync(HubLibrarySyncRequest request, CancellationToken cancellationToken)
         {
             LibraryBatches.Add(request);
+            if (FailFirstLibraryBatch && request.ReplaceAll)
+            {
+                return Task.FromResult<HubLibrarySyncResponse?>(null);
+            }
             return Task.FromResult<HubLibrarySyncResponse?>(new HubLibrarySyncResponse
             {
                 ServerId = request.ServerId,
@@ -78,7 +103,10 @@ public sealed class LibraryAndPlaylistTests
             => Task.FromResult(true);
 
         public Task<HubSimilarResponse?> RecommendSimilarAsync(HubSimilarRequest request, CancellationToken cancellationToken)
-            => Task.FromResult<HubSimilarResponse?>(new HubSimilarResponse());
+        {
+            SimilarRequests.Add(request);
+            return Task.FromResult<HubSimilarResponse?>(new HubSimilarResponse());
+        }
 
         public Task<HubMixResponse?> RecommendMixAsync(HubMixRequest request, CancellationToken cancellationToken)
             => Task.FromResult(MixResponseToReturn);
@@ -223,5 +251,134 @@ public sealed class LibraryAndPlaylistTests
         Assert.Single(bridge.ReplacedPlaylists);
         Assert.Equal(existingDailyId, bridge.ReplacedPlaylists[0].PlaylistId);
         Assert.Equal([t2], bridge.ReplacedPlaylists[0].TrackIds);
+    }
+
+    [Fact]
+    public async Task UpsertPlaylistActionCreatesNewOrUpdatesExistingPlaylist()
+    {
+        var bridge = new FakeJellyfinBridge();
+        var existingId = Guid.NewGuid();
+        var track1 = Guid.NewGuid();
+        var track2 = Guid.NewGuid();
+        bridge.Playlists.Add(new JellyfinPlaylistSummary(existingId, "MelodyBrain Discover Weekly", bridge.UserId, Array.Empty<JellyfinAudioTrack>()));
+
+        var client = new FakeHubClient();
+        client.ActionsToReturn.AddRange(
+        [
+            new HubPendingAction
+            {
+                Id = "u1",
+                ActionType = "upsert_playlist",
+                Payload = JsonDocument.Parse($$"""{"name":"MelodyBrain Discover Weekly","trackIds":["{{track1:N}}"]}""").RootElement,
+            },
+            new HubPendingAction
+            {
+                Id = "u2",
+                ActionType = "upsert_playlist",
+                Payload = JsonDocument.Parse($$"""{"name":"MelodyBrain Daily Mix 1","trackIds":["{{track2:N}}"]}""").RootElement,
+            },
+        ]);
+
+        var applier = new PlaylistActionApplier(
+            bridge,
+            client,
+            () => new PluginConfiguration(),
+            NullLogger<PlaylistActionApplier>.Instance);
+
+        var applied = await applier.ProcessPendingActionsAsync(CancellationToken.None);
+        Assert.Equal(2, applied);
+        Assert.Single(bridge.ReplacedPlaylists);
+        Assert.Equal(existingId, bridge.ReplacedPlaylists[0].PlaylistId);
+        Assert.Equal([track1], bridge.ReplacedPlaylists[0].TrackIds);
+        Assert.Single(bridge.CreatedPlaylists);
+        Assert.Equal("MelodyBrain Daily Mix 1", bridge.CreatedPlaylists[0].Name);
+        Assert.Equal([track2], bridge.CreatedPlaylists[0].TrackIds);
+    }
+
+    [Fact]
+    public async Task SyncAllAbortsWhenInitialReplaceAllBatchFails()
+    {
+        var bridge = new FakeJellyfinBridge();
+        for (var i = 0; i < 65; i++)
+        {
+            bridge.Tracks.Add(new JellyfinAudioTrack(Guid.NewGuid(), $"Track {i}", "Artist", "Album", 2020, 210, null));
+        }
+
+        var client = new FakeHubClient { FailFirstLibraryBatch = true };
+        var coordinator = new LibrarySyncCoordinator(
+            bridge,
+            client,
+            () => new PluginConfiguration { SyncBatchSize = 50 },
+            NullLogger<LibrarySyncCoordinator>.Instance);
+
+        var summary = await coordinator.SyncAllAsync(CancellationToken.None);
+        Assert.Equal(0, summary.TracksSynced);
+        Assert.Single(client.LibraryBatches);
+    }
+
+    [Fact]
+    public async Task ControllerEnforcesElevationAndPerUserIsolation()
+    {
+        var bridge = new FakeJellyfinBridge();
+        var otherPlaylistId = Guid.NewGuid();
+        var ownPlaylistId = Guid.NewGuid();
+        var trackId = Guid.NewGuid();
+        bridge.Tracks.Add(new JellyfinAudioTrack(trackId, "Song", "Artist", "Album", 2024, 180, null));
+        bridge.Playlists.Add(new JellyfinPlaylistSummary(ownPlaylistId, "Alice Mix", bridge.UserId, Array.Empty<JellyfinAudioTrack>()));
+        bridge.Playlists.Add(new JellyfinPlaylistSummary(otherPlaylistId, "Bob Mix", bridge.OtherUserId, Array.Empty<JellyfinAudioTrack>()));
+
+        var client = new FakeHubClient();
+        var sync = new LibrarySyncCoordinator(bridge, client, () => new PluginConfiguration(), NullLogger<LibrarySyncCoordinator>.Instance);
+        var applier = new PlaylistActionApplier(bridge, client, () => new PluginConfiguration(), NullLogger<PlaylistActionApplier>.Instance);
+        var controller = new MelodyBrainPluginController(client, bridge, sync, applier, () => new PluginConfiguration());
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim("Jellyfin-UserId", bridge.UserId.ToString("N")),
+                ], "TestAuth")),
+            },
+        };
+
+        // Elevation policies declared on admin routes
+        foreach (var methodName in new[] { "GetStatus", "TestConnection", "SyncNow" })
+        {
+            var attr = typeof(MelodyBrainPluginController).GetMethod(methodName)!
+                .GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
+                .Cast<AuthorizeAttribute>()
+                .FirstOrDefault();
+            Assert.NotNull(attr);
+            Assert.Equal(Policies.RequiresElevation, attr!.Policy);
+        }
+
+        // SSRF scheme validation on TestConnection
+        var badScheme = await controller.TestConnection(
+            new MelodyBrainPluginController.TestConnectionRequest { MelodyBrainUrl = "file:///etc/passwd" },
+            CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(badScheme.Result);
+
+        // Non-admin ListPlaylists only sees Alice's playlist
+        var listRes = Assert.IsType<OkObjectResult>(controller.ListPlaylists().Result);
+        var serialized = JsonSerializer.Serialize(listRes.Value);
+        Assert.Contains("Alice Mix", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("Bob Mix", serialized, StringComparison.Ordinal);
+
+        // Non-admin ExtendPlaylist and UndoPlaylist on Bob's playlist return Forbid
+        var extendForbidden = await controller.ExtendPlaylist(
+            otherPlaylistId.ToString("N"),
+            new MelodyBrainPluginController.PlaylistActionInput { Mode = "update_existing" },
+            CancellationToken.None);
+        Assert.IsType<ForbidResult>(extendForbidden.Result);
+
+        var undoForbidden = await controller.UndoPlaylist(otherPlaylistId.ToString("N"), "snap-1", CancellationToken.None);
+        Assert.IsType<ForbidResult>(undoForbidden.Result);
+
+        // Non-admin GetSimilar ignores spoofed userId and uses callerId
+        await controller.GetSimilar(trackId, bridge.OtherUserId, 10, CancellationToken.None);
+        var simReq = Assert.Single(client.SimilarRequests);
+        Assert.Equal(bridge.UserId.ToString("N"), simReq.UserId);
     }
 }

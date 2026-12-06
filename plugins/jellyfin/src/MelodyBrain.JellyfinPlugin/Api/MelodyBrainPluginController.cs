@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Security.Claims;
+using MediaBrowser.Common.Api;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -48,6 +50,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
     }
 
     [HttpGet("status")]
+    [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> GetStatus(CancellationToken cancellationToken)
     {
         var cfg = _getConfig();
@@ -63,6 +66,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
     }
 
     [HttpPost("test-connection")]
+    [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> TestConnection(
         [FromBody] TestConnectionRequest? request,
         CancellationToken cancellationToken)
@@ -70,6 +74,18 @@ public sealed class MelodyBrainPluginController : ControllerBase
         var url = string.IsNullOrWhiteSpace(request?.MelodyBrainUrl)
             ? _getConfig().NormalizedHubUrl()
             : request.MelodyBrainUrl.Trim().TrimEnd('/');
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+            || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+        {
+            return BadRequest(new
+            {
+                ok = false,
+                url,
+                modelReady = false,
+                message = "MelodyBrain URL must use http or https.",
+            });
+        }
 
         var health = await _client.CheckHealthAsync(url, cancellationToken).ConfigureAwait(false);
         if (health is null)
@@ -95,6 +111,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
     }
 
     [HttpPost("sync-now")]
+    [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> SyncNow(CancellationToken cancellationToken)
     {
         var summary = await _syncCoordinator.SyncAllAsync(cancellationToken).ConfigureAwait(false);
@@ -112,7 +129,16 @@ public sealed class MelodyBrainPluginController : ControllerBase
     [HttpGet("playlists")]
     public ActionResult<object> ListPlaylists()
     {
-        var lists = _bridge.GetAllPlaylists().Select(p => new
+        if (!TryGetCallerContext(out var callerId, out var isAdmin))
+        {
+            return Forbid();
+        }
+
+        var source = isAdmin
+            ? _bridge.GetAllPlaylists()
+            : _bridge.GetPlaylistsForUser(callerId);
+
+        var lists = source.Select(p => new
         {
             id = p.Id.ToString("N"),
             name = p.Name,
@@ -134,6 +160,15 @@ public sealed class MelodyBrainPluginController : ControllerBase
             return Ok(Array.Empty<object>());
         }
 
+        if (!TryGetCallerContext(out var callerId, out var isAdmin))
+        {
+            return Forbid();
+        }
+
+        var effectiveUserId = isAdmin && userId is { } uid && uid != Guid.Empty
+            ? uid
+            : callerId;
+
         var track = _bridge.TryGetAudioTrack(itemId);
         if (track is null)
         {
@@ -143,7 +178,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
         var res = await _client.RecommendSimilarAsync(new HubSimilarRequest
         {
             ServerId = cfg.NormalizedServerId(),
-            UserId = userId is { } uid && uid != Guid.Empty ? uid.ToString("N") : null,
+            UserId = effectiveUserId != Guid.Empty ? effectiveUserId.ToString("N") : null,
             Seed = new HubSeedInput
             {
                 Mbid = track.Mbid,
@@ -187,6 +222,19 @@ public sealed class MelodyBrainPluginController : ControllerBase
         if (string.IsNullOrWhiteSpace(snapshotId))
         {
             return BadRequest(new { message = "snapshotId is required." });
+        }
+        if (!Guid.TryParse(playlistId, out var parsedId))
+        {
+            return BadRequest(new { message = "Invalid Jellyfin playlist ID." });
+        }
+        if (_bridge.GetPlaylist(parsedId) is null)
+        {
+            return NotFound(new { message = "Playlist not found in Jellyfin." });
+        }
+        if (!TryGetCallerContext(out var callerId, out var isAdmin)
+            || (!isAdmin && !_bridge.CanUserAccessPlaylist(parsedId, callerId, requireEdit: true)))
+        {
+            return Forbid();
         }
 
         var undo = await _client.UndoPlaylistActionAsync(snapshotId, cancellationToken).ConfigureAwait(false);
@@ -239,6 +287,17 @@ public sealed class MelodyBrainPluginController : ControllerBase
             return NotFound(new { message = "Playlist not found in Jellyfin." });
         }
 
+        var mode = string.Equals(request?.Mode, "update_existing", StringComparison.OrdinalIgnoreCase)
+            ? "update_existing"
+            : "create_copy";
+        var requireEdit = string.Equals(mode, "update_existing", StringComparison.Ordinal);
+
+        if (!TryGetCallerContext(out var callerId, out var isAdmin)
+            || (!isAdmin && !_bridge.CanUserAccessPlaylist(parsedId, callerId, requireEdit)))
+        {
+            return Forbid();
+        }
+
         // Push current playlist snapshot just before asking MelodyBrain to extend or Smart Shuffle it.
         var serverId = cfg.NormalizedServerId();
         await _client.SyncPlaylistsAsync(new HubPlaylistsSyncRequest
@@ -266,9 +325,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
         {
             ServerId = serverId,
             PlaylistId = current.Id.ToString("N"),
-            Mode = string.Equals(request?.Mode, "update_existing", StringComparison.OrdinalIgnoreCase)
-                ? "update_existing"
-                : "create_copy",
+            Mode = mode,
             PreviewOnly = false,
             TargetName = request?.TargetName,
             Limit = Math.Clamp(request?.Limit ?? 15, 1, 100),
@@ -294,5 +351,24 @@ public sealed class MelodyBrainPluginController : ControllerBase
             mode = actionResult.Mode,
             applied,
         });
+    }
+
+    private bool TryGetCallerContext(out Guid callerId, out bool isAdmin)
+    {
+        callerId = Guid.Empty;
+        isAdmin = false;
+
+        var rawUser = User?.FindFirst("Jellyfin-UserId")?.Value
+                      ?? User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (!string.IsNullOrWhiteSpace(rawUser))
+        {
+            Guid.TryParse(rawUser, out callerId);
+        }
+
+        isAdmin = (User?.IsInRole("Administrator") ?? false)
+                  || (User?.HasClaim("Jellyfin-IsApiKey", "true") ?? false)
+                  || (callerId != Guid.Empty && _bridge.IsUserAdmin(callerId));
+
+        return isAdmin || callerId != Guid.Empty;
     }
 }

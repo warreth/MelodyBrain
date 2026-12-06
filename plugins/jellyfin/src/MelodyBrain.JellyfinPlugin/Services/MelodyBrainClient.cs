@@ -12,27 +12,56 @@ namespace MelodyBrain.JellyfinPlugin.Services;
 /// </summary>
 public sealed class MelodyBrainClient : IMelodyBrainClient
 {
+    public const string FastClientName = "MelodyBrainFast";
+    public const string SyncClientName = "MelodyBrainSync";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true,
     };
 
-    private readonly HttpClient _http;
+    private readonly IHttpClientFactory? _httpFactory;
+    private readonly HttpClient? _directHttp;
+    private readonly TimeSpan _fastTimeout;
     private readonly Func<PluginConfiguration> _getConfig;
     private readonly ILogger<MelodyBrainClient> _logger;
+
+    public MelodyBrainClient(
+        IHttpClientFactory httpFactory,
+        Func<PluginConfiguration> getConfig,
+        ILogger<MelodyBrainClient> logger)
+    {
+        _httpFactory = httpFactory;
+        _fastTimeout = TimeSpan.FromSeconds(4);
+        _getConfig = getConfig;
+        _logger = logger;
+    }
 
     public MelodyBrainClient(
         HttpClient http,
         Func<PluginConfiguration> getConfig,
         ILogger<MelodyBrainClient> logger)
     {
-        _http = http;
-        if (_http.Timeout > TimeSpan.FromSeconds(5) || _http.Timeout == Timeout.InfiniteTimeSpan)
+        _directHttp = http;
+        if (_directHttp.Timeout > TimeSpan.FromSeconds(5) || _directHttp.Timeout == Timeout.InfiniteTimeSpan)
         {
-            _http.Timeout = TimeSpan.FromSeconds(4);
+            _directHttp.Timeout = TimeSpan.FromSeconds(4);
         }
+        _fastTimeout = _directHttp.Timeout;
         _getConfig = getConfig;
         _logger = logger;
+    }
+
+    private (HttpClient Client, TimeSpan Timeout) ResolveClient(bool isSync)
+    {
+        if (_httpFactory is not null)
+        {
+            var client = _httpFactory.CreateClient(isSync ? SyncClientName : FastClientName);
+            var fallback = isSync ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(4);
+            var timeout = client.Timeout == Timeout.InfiniteTimeSpan ? fallback : client.Timeout;
+            return (client, timeout);
+        }
+        return (_directHttp!, _fastTimeout);
     }
 
     private string ResolveBaseUrl(string? overrideBaseUrl = null)
@@ -51,6 +80,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(overrideBaseUrl),
             "/api/v1/health",
             body: null,
+            isSync: false,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -61,6 +91,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/servers/register",
             request,
+            isSync: false,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -72,6 +103,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             route,
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -86,6 +118,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/library/items",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -96,6 +129,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/playlists/sync",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -106,6 +140,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/favorites/sync",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -116,6 +151,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/events",
             input,
+            isSync: false,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -126,6 +162,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/recommend/similar",
             request,
+            isSync: false,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -136,6 +173,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/recommend/mix",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -146,6 +184,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/playlists/extend",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -156,6 +195,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             "/api/v1/playlists/smart-shuffle",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -166,6 +206,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             $"/api/v1/playlists/actions/{Uri.EscapeDataString(snapshotId)}/undo",
             new { },
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -176,6 +217,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             $"/api/v1/plugins/{Uri.EscapeDataString(serverId)}/pending-actions",
             body: null,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
         return items ?? (IReadOnlyList<HubPendingAction>)Array.Empty<HubPendingAction>();
     }
@@ -191,6 +233,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             ResolveBaseUrl(),
             $"/api/v1/plugins/{Uri.EscapeDataString(serverId)}/actions/{Uri.EscapeDataString(actionId)}/complete",
             request,
+            isSync: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -199,10 +242,12 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
         string baseUrl,
         string route,
         object? body,
+        bool isSync,
         CancellationToken cancellationToken)
     {
+        var (client, timeout) = ResolveClient(isSync);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(_http.Timeout);
+        cts.CancelAfter(timeout);
         try
         {
             using var msg = new HttpRequestMessage(method, baseUrl + route);
@@ -211,7 +256,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
                 var json = JsonSerializer.Serialize(body, JsonOptions);
                 msg.Content = new StringContent(json, Encoding.UTF8, "application/json");
             }
-            using var resp = await _http.SendAsync(msg, cts.Token).ConfigureAwait(false);
+            using var resp = await client.SendAsync(msg, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 _logger.LogDebug("MelodyBrain {Method} {Route} returned {StatusCode}", method.Method, route, (int)resp.StatusCode);
@@ -236,10 +281,12 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
         string baseUrl,
         string route,
         object? body,
+        bool isSync,
         CancellationToken cancellationToken)
     {
+        var (client, timeout) = ResolveClient(isSync);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(_http.Timeout);
+        cts.CancelAfter(timeout);
         try
         {
             using var msg = new HttpRequestMessage(method, baseUrl + route);
@@ -248,7 +295,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
                 var json = JsonSerializer.Serialize(body, JsonOptions);
                 msg.Content = new StringContent(json, Encoding.UTF8, "application/json");
             }
-            using var resp = await _http.SendAsync(msg, cts.Token).ConfigureAwait(false);
+            using var resp = await client.SendAsync(msg, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 _logger.LogDebug("MelodyBrain {Method} {Route} returned {StatusCode}", method.Method, route, (int)resp.StatusCode);

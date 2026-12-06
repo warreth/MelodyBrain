@@ -1,15 +1,62 @@
 (function () {
   'use strict';
 
-  var TOOLBAR_ATTR = 'data-melodybrain-injected';
-  var lastUndo = null;
+  var TOOLBAR_ATTR = 'data-melodybrain-toolbar';
+  var UNDO_STORAGE_KEY = 'melodybrain.lastUndo';
+  var UNDO_TTL_MS = 10 * 60 * 1000;
+  var inflightItemId = null;
 
-  function parsePlaylistId() {
+  function parseItemId() {
     var hash = window.location.hash || '';
     var idx = hash.indexOf('?');
     if (idx === -1) return null;
     var params = new URLSearchParams(hash.slice(idx + 1));
     return params.get('id');
+  }
+
+  function loadStoredUndo() {
+    try {
+      var raw = window.sessionStorage.getItem(UNDO_STORAGE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.playlistId || !parsed.snapshotId || !parsed.ts) {
+        return null;
+      }
+      if (Date.now() - parsed.ts > UNDO_TTL_MS) {
+        window.sessionStorage.removeItem(UNDO_STORAGE_KEY);
+        return null;
+      }
+      return parsed;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function saveStoredUndo(playlistId, snapshotId) {
+    try {
+      window.sessionStorage.setItem(UNDO_STORAGE_KEY, JSON.stringify({
+        playlistId: playlistId,
+        snapshotId: snapshotId,
+        ts: Date.now()
+      }));
+    } catch (_e) {
+      // sessionStorage may be blocked in strict browsing contexts.
+    }
+  }
+
+  function clearStoredUndo() {
+    try {
+      window.sessionStorage.removeItem(UNDO_STORAGE_KEY);
+    } catch (_e) {
+      // Ignore storage cleanup errors.
+    }
+  }
+
+  function clearToolbars() {
+    var existing = document.querySelectorAll('[' + TOOLBAR_ATTR + ']');
+    for (var i = 0; i < existing.length; i++) {
+      existing[i].remove();
+    }
   }
 
   function callApi(path, method, body) {
@@ -50,29 +97,21 @@
       limit: 15,
       insertEvery: 3
     }).then(function (res) {
-      lastUndo = res && res.snapshotId ? { playlistId: playlistId, snapshotId: res.snapshotId } : null;
-      showNotice('Updated "' + (res.targetPlaylistName || 'playlist') + '". Reloading view.');
+      if (res && res.snapshotId) {
+        saveStoredUndo(playlistId, res.snapshotId);
+      }
+      showNotice('Updated "' + ((res && res.targetPlaylistName) || 'playlist') + '". Reloading view.');
       window.location.reload();
     }).catch(function () {
       showNotice('MelodyBrain could not complete the playlist action.');
     });
   }
 
-  function tryInjectToolbar() {
-    if ((window.location.hash || '').indexOf('details') === -1) return;
-    var playlistId = parsePlaylistId();
-    if (!playlistId) return;
-
-    var bar = document.querySelector('.detailButtonsContainer, .mainDetailButtons');
-    if (!bar || bar.hasAttribute(TOOLBAR_ATTR)) return;
-
-    // Only inject cleanly on playlists by verifying item count or detail container markup safely.
-    var pageType = document.querySelector('#itemDetailPage');
-    if (!pageType) return;
-
-    bar.setAttribute(TOOLBAR_ATTR, '1');
+  function renderToolbar(bar, playlistId) {
+    clearToolbars();
 
     var wrap = document.createElement('span');
+    wrap.setAttribute(TOOLBAR_ATTR, playlistId);
     wrap.style.display = 'inline-flex';
     wrap.style.gap = '0.5em';
     wrap.style.flexWrap = 'wrap';
@@ -96,6 +135,7 @@
     wrap.appendChild(extendBtn);
     wrap.appendChild(shuffleBtn);
 
+    var lastUndo = loadStoredUndo();
     if (lastUndo && lastUndo.playlistId === playlistId) {
       var undoBtn = document.createElement('button');
       undoBtn.type = 'button';
@@ -104,14 +144,74 @@
       undoBtn.addEventListener('click', function () {
         callApi('MelodyBrain/playlists/' + encodeURIComponent(playlistId) + '/undo?snapshotId=' + encodeURIComponent(lastUndo.snapshotId), 'POST', {})
           .then(function () {
-            lastUndo = null;
+            clearStoredUndo();
+            showNotice('Restored playlist snapshot.');
             window.location.reload();
+          })
+          .catch(function () {
+            showNotice('MelodyBrain could not undo that playlist action.');
           });
       });
       wrap.appendChild(undoBtn);
     }
 
     bar.appendChild(wrap);
+  }
+
+  function tryInjectToolbar() {
+    if ((window.location.hash || '').indexOf('details') === -1) {
+      clearToolbars();
+      return;
+    }
+
+    var itemId = parseItemId();
+    if (!itemId) {
+      clearToolbars();
+      return;
+    }
+
+    var existing = document.querySelector('[' + TOOLBAR_ATTR + ']');
+    if (existing && existing.getAttribute(TOOLBAR_ATTR) === itemId && document.contains(existing)) {
+      return;
+    }
+
+    var pageType = document.querySelector('#itemDetailPage');
+    var bar = document.querySelector('.detailButtonsContainer, .mainDetailButtons');
+    if (!pageType || !bar) {
+      return;
+    }
+
+    if (!window.ApiClient || typeof window.ApiClient.getItem !== 'function' || typeof window.ApiClient.getCurrentUserId !== 'function') {
+      return;
+    }
+
+    if (inflightItemId === itemId) {
+      return;
+    }
+    inflightItemId = itemId;
+
+    Promise.resolve(window.ApiClient.getItem(window.ApiClient.getCurrentUserId(), itemId))
+      .then(function (item) {
+        if (inflightItemId === itemId) {
+          inflightItemId = null;
+        }
+        if (parseItemId() !== itemId) {
+          return;
+        }
+        if (!item || item.Type !== 'Playlist') {
+          clearToolbars();
+          return;
+        }
+        var currentBar = document.querySelector('.detailButtonsContainer, .mainDetailButtons');
+        if (currentBar) {
+          renderToolbar(currentBar, itemId);
+        }
+      })
+      .catch(function () {
+        if (inflightItemId === itemId) {
+          inflightItemId = null;
+        }
+      });
   }
 
   var timer = null;

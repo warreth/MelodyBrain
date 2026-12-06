@@ -66,9 +66,14 @@ public sealed class LiveHubIntegrationTests : IDisposable
         public List<Guid> Deleted { get; } = new();
 
         public IReadOnlyList<JellyfinUserRef> GetUsers() => [new(UserId, "live-user")];
+        public bool IsUserAdmin(Guid userId) => userId == UserId;
         public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks() => Tracks;
         public JellyfinAudioTrack? TryGetAudioTrack(Guid itemId) => Tracks.FirstOrDefault(t => t.Id == itemId);
         public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists() => Playlists;
+        public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId) =>
+            Playlists.Where(p => p.OwnerUserId == userId).ToList();
+        public bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit) =>
+            Playlists.Any(p => p.Id == playlistId && p.OwnerUserId == userId);
         public JellyfinPlaylistSummary? GetPlaylist(Guid playlistId) => Playlists.FirstOrDefault(p => p.Id == playlistId);
         public IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId) => Tracks.Take(1).ToList();
 

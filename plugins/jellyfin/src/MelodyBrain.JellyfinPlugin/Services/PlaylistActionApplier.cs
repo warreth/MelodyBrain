@@ -222,6 +222,33 @@ public sealed class PlaylistActionApplier
                 await _bridge.ReplacePlaylistTracksAsync(plId, trackGuids, cancellationToken).ConfigureAwait(false);
                 return plId.ToString("N");
             }
+            case "upsert_playlist":
+            {
+                var name = string.IsNullOrWhiteSpace(payload.Name) ? "MelodyBrain Mix" : payload.Name.Trim();
+                var allPlaylists = _bridge.GetAllPlaylists();
+                JellyfinPlaylistSummary? match = null;
+                if (Guid.TryParse(payload.PlaylistId, out var targetGuid))
+                {
+                    match = allPlaylists.FirstOrDefault(p => p.Id == targetGuid);
+                }
+                match ??= allPlaylists.FirstOrDefault(p =>
+                    string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+
+                if (match is not null)
+                {
+                    await _bridge.ReplacePlaylistTracksAsync(match.Id, trackGuids, cancellationToken)
+                        .ConfigureAwait(false);
+                    return match.Id.ToString("N");
+                }
+
+                if (trackGuids.Count == 0)
+                {
+                    return null;
+                }
+
+                return await _bridge.CreatePlaylistAsync(name, fallbackUserId, trackGuids, cancellationToken)
+                    .ConfigureAwait(false);
+            }
             case "delete_playlist":
             {
                 if (Guid.TryParse(payload.PlaylistId, out var delId))

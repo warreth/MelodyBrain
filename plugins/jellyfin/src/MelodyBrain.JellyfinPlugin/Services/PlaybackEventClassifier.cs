@@ -22,8 +22,15 @@ public sealed class PlaybackEventClassifier
         public long MaxPositionTicks { get; set; }
     }
 
+    private const int MaxEntries = 2000;
+    private static readonly TimeSpan SessionTtl = TimeSpan.FromHours(6);
+    private static readonly TimeSpan CompletionTtl = TimeSpan.FromMinutes(30);
+
     private readonly ConcurrentDictionary<string, SessionTrackState> _sessions = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _recentCompletions = new();
+
+    public int ActiveSessionCount => _sessions.Count;
+    public int RecentCompletionCount => _recentCompletions.Count;
 
     public void RecordStart(string sessionKey, TrackSnapshot track, DateTimeOffset? now = null)
     {
@@ -32,6 +39,7 @@ public sealed class PlaybackEventClassifier
             return;
         }
         var ts = now ?? DateTimeOffset.UtcNow;
+        PruneExpired(ts);
         _sessions[sessionKey] = new SessionTrackState
         {
             Track = track,
@@ -61,7 +69,15 @@ public sealed class PlaybackEventClassifier
         DateTimeOffset? now = null)
     {
         var ts = now ?? DateTimeOffset.UtcNow;
+        PruneExpired(ts);
         _sessions.TryRemove(sessionKey, out var prior);
+        if (prior is not null
+            && fallbackTrack is not null
+            && !string.Equals(prior.Track.ServerItemId, fallbackTrack.ServerItemId, StringComparison.Ordinal))
+        {
+            prior = null;
+        }
+
         var track = prior?.Track ?? fallbackTrack;
         if (track is null)
         {
@@ -132,5 +148,54 @@ public sealed class PlaybackEventClassifier
             return "mid_skip";
         }
         return listenedSeconds < 30 ? "early_skip" : "completed";
+    }
+
+    private void PruneExpired(DateTimeOffset now)
+    {
+        if (_sessions.Count > 0)
+        {
+            foreach (var pair in _sessions)
+            {
+                if (now - pair.Value.StartedAt > SessionTtl)
+                {
+                    _sessions.TryRemove(pair.Key, out _);
+                }
+            }
+            if (_sessions.Count > MaxEntries)
+            {
+                var overflow = _sessions
+                    .OrderBy(p => p.Value.StartedAt)
+                    .Take(_sessions.Count - MaxEntries)
+                    .Select(p => p.Key)
+                    .ToList();
+                foreach (var k in overflow)
+                {
+                    _sessions.TryRemove(k, out _);
+                }
+            }
+        }
+
+        if (_recentCompletions.Count > 0)
+        {
+            foreach (var pair in _recentCompletions)
+            {
+                if (now - pair.Value > CompletionTtl)
+                {
+                    _recentCompletions.TryRemove(pair.Key, out _);
+                }
+            }
+            if (_recentCompletions.Count > MaxEntries)
+            {
+                var overflow = _recentCompletions
+                    .OrderBy(p => p.Value)
+                    .Take(_recentCompletions.Count - MaxEntries)
+                    .Select(p => p.Key)
+                    .ToList();
+                foreach (var k in overflow)
+                {
+                    _recentCompletions.TryRemove(k, out _);
+                }
+            }
+        }
     }
 }

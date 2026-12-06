@@ -35,6 +35,16 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             .ToList();
     }
 
+    public bool IsUserAdmin(Guid userId)
+    {
+        if (userId == Guid.Empty)
+        {
+            return false;
+        }
+        var user = _userManager.GetUserById(userId);
+        return user is not null && user.HasPermission(PermissionKind.IsAdministrator);
+    }
+
     public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks()
     {
         var items = _libraryManager.GetItemList(new InternalItemsQuery
@@ -102,6 +112,40 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             return null;
         }
         return MapPlaylist(pl, pl.OwnerUserId);
+    }
+
+    public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId)
+    {
+        if (userId == Guid.Empty)
+        {
+            return Array.Empty<JellyfinPlaylistSummary>();
+        }
+        return _playlistManager.GetPlaylists(userId)
+            .GroupBy(p => p.Id)
+            .Select(g => MapPlaylist(g.First(), userId))
+            .ToList();
+    }
+
+    public bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit)
+    {
+        if (playlistId == Guid.Empty || userId == Guid.Empty)
+        {
+            return false;
+        }
+        if (_libraryManager.GetItemById(playlistId) is not Playlist pl)
+        {
+            return false;
+        }
+        if (pl.OwnerUserId == userId || pl.OpenAccess)
+        {
+            return true;
+        }
+        if (requireEdit)
+        {
+            return pl.Shares.Any(s => s.UserId == userId && s.CanEdit);
+        }
+        return pl.Shares.Any(s => s.UserId == userId)
+               || _playlistManager.GetPlaylistForUser(playlistId, userId) is not null;
     }
 
     public IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId)

@@ -18,19 +18,19 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddSingleton<PlaybackEventClassifier>();
         serviceCollection.AddSingleton<IJellyfinBridge, JellyfinServerBridge>();
-        serviceCollection.AddHttpClient(nameof(MelodyBrainClient), client =>
+        serviceCollection.AddHttpClient(MelodyBrainClient.FastClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(4);
         });
-        serviceCollection.AddSingleton<IMelodyBrainClient>(sp =>
+        serviceCollection.AddHttpClient(MelodyBrainClient.SyncClientName, client =>
         {
-            var factory = sp.GetRequiredService<IHttpClientFactory>();
-            var http = factory.CreateClient(nameof(MelodyBrainClient));
-            return new MelodyBrainClient(
-                http,
-                sp.GetRequiredService<Func<PluginConfiguration>>(),
-                sp.GetRequiredService<ILogger<MelodyBrainClient>>());
+            client.Timeout = TimeSpan.FromSeconds(30);
         });
+        serviceCollection.AddSingleton<IMelodyBrainClient>(sp =>
+            new MelodyBrainClient(
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<Func<PluginConfiguration>>(),
+                sp.GetRequiredService<ILogger<MelodyBrainClient>>()));
 
         serviceCollection.AddSingleton<LibrarySyncCoordinator>();
         serviceCollection.AddSingleton<PlaylistActionApplier>();

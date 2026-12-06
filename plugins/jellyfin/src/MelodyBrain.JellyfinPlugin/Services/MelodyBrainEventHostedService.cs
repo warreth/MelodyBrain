@@ -27,7 +27,10 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
     private readonly object _debounceLock = new();
     private readonly HashSet<Guid> _pendingUpserts = new();
     private readonly HashSet<Guid> _pendingDeletes = new();
+    private readonly HashSet<Guid> _pendingFavoriteUsers = new();
+    private readonly Dictionary<(Guid UserId, Guid ItemId), bool> _knownFavorites = new();
     private Timer? _debounceTimer;
+    private Timer? _favoritesTimer;
     private int _disposed;
 
     public MelodyBrainEventHostedService(
@@ -93,7 +96,11 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         _libraryManager.ItemAdded -= OnLibraryItemChanged;
         _libraryManager.ItemUpdated -= OnLibraryItemChanged;
         _libraryManager.ItemRemoved -= OnLibraryItemRemoved;
-        _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        lock (_debounceLock)
+        {
+            _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            _favoritesTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
         return Task.CompletedTask;
     }
 
@@ -106,7 +113,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         }
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
         var snapshot = ToSnapshot(audio, userId);
-        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId);
+        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
         _classifier.RecordStart(sessionKey, snapshot);
     }
 
@@ -117,7 +124,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             return;
         }
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
-        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId);
+        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
         _classifier.RecordProgress(sessionKey, e.PlaybackPositionTicks);
     }
 
@@ -129,7 +136,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             return;
         }
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
-        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId);
+        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
         var fallback = ToSnapshot(audio, userId);
         var ev = _classifier.CompleteAndClassify(
             sessionKey,
@@ -157,13 +164,45 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
 
     private void OnUserDataSaved(object? sender, UserDataSaveEventArgs e)
     {
-        if (e.SaveReason != UserDataSaveReason.UpdateUserRating || e.Item is not Audio || e.UserId == Guid.Empty)
+        if ((e.SaveReason != UserDataSaveReason.UpdateUserRating && e.SaveReason != UserDataSaveReason.UpdateUserData)
+            || e.Item is not Audio audio
+            || e.UserId == Guid.Empty)
         {
             return;
         }
 
-        var userId = e.UserId;
-        _ = Task.Run(async () =>
+        var isFav = e.UserData?.IsFavorite ?? false;
+        lock (_debounceLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+            var key = (e.UserId, audio.Id);
+            if (_knownFavorites.TryGetValue(key, out var priorFav) && priorFav == isFav)
+            {
+                return;
+            }
+            if (_knownFavorites.Count >= 10000)
+            {
+                _knownFavorites.Clear();
+            }
+            _knownFavorites[key] = isFav;
+            _pendingFavoriteUsers.Add(e.UserId);
+            _favoritesTimer ??= new Timer(_ => _ = FlushFavoritesAsync(), null, Timeout.Infinite, Timeout.Infinite);
+            _favoritesTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private async Task FlushFavoritesAsync()
+    {
+        List<Guid> userIds;
+        lock (_debounceLock)
+        {
+            userIds = _pendingFavoriteUsers.ToList();
+            _pendingFavoriteUsers.Clear();
+        }
+        foreach (var userId in userIds)
         {
             try
             {
@@ -173,7 +212,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             {
                 _logger.LogDebug(ex, "Failed to push favorite change to MelodyBrain (non-fatal).");
             }
-        }, CancellationToken.None);
+        }
     }
 
     private void OnLibraryItemChanged(object? sender, ItemChangeEventArgs e)
@@ -261,13 +300,13 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         return sessionUserId;
     }
 
-    private static string BuildSessionKey(string? playSessionId, string? deviceId, Guid userId)
+    private static string BuildSessionKey(string? playSessionId, string? deviceId, Guid userId, Guid itemId)
     {
         if (!string.IsNullOrWhiteSpace(playSessionId))
         {
             return $"{userId:N}:{playSessionId}";
         }
-        return $"{userId:N}:{deviceId ?? "session"}";
+        return $"{userId:N}:{deviceId ?? "session"}:{itemId:N}";
     }
 
     private static TrackSnapshot ToSnapshot(Audio audio, Guid userId)
@@ -292,6 +331,12 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         {
             return;
         }
-        _debounceTimer?.Dispose();
+        lock (_debounceLock)
+        {
+            _debounceTimer?.Dispose();
+            _debounceTimer = null;
+            _favoritesTimer?.Dispose();
+            _favoritesTimer = null;
+        }
     }
 }

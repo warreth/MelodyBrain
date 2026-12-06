@@ -11,7 +11,7 @@ ZIP_NAME="melodybrain-jellyfin-${VERSION}.zip"
 ZIP_PATH="$OUT_DIR/$ZIP_NAME"
 
 find_python() {
-  for cand in python3 python "$LOCALAPPDATA/Programs/Python/Python312/python.exe" "$LOCALAPPDATA/Programs/Python/Python311/python.exe"; do
+  for cand in python3 python "${LOCALAPPDATA:-}/Programs/Python/Python312/python.exe" "${LOCALAPPDATA:-}/Programs/Python/Python311/python.exe"; do
     if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys" >/dev/null 2>&1; then
       echo "$cand"
       return 0

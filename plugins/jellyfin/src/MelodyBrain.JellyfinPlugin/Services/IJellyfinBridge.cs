@@ -1,0 +1,34 @@
+namespace MelodyBrain.JellyfinPlugin.Services;
+
+public sealed record JellyfinAudioTrack(
+    Guid Id,
+    string Name,
+    string Artist,
+    string Album,
+    int? Year,
+    int? DurationSeconds,
+    string? Mbid);
+
+public sealed record JellyfinPlaylistSummary(
+    Guid Id,
+    string Name,
+    Guid OwnerUserId,
+    IReadOnlyList<JellyfinAudioTrack> Tracks);
+
+public sealed record JellyfinUserRef(Guid Id, string Name);
+
+/// <summary>
+/// Read/write bridge over Jellyfin managers. Never triggers library scans and never deletes audio files.
+/// </summary>
+public interface IJellyfinBridge
+{
+    IReadOnlyList<JellyfinUserRef> GetUsers();
+    IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks();
+    JellyfinAudioTrack? TryGetAudioTrack(Guid itemId);
+    IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists();
+    JellyfinPlaylistSummary? GetPlaylist(Guid playlistId);
+    IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId);
+    Task<string?> CreatePlaylistAsync(string name, Guid userId, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken);
+    Task ReplacePlaylistTracksAsync(Guid playlistId, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken);
+    bool DeletePlaylistOnly(Guid playlistId);
+}

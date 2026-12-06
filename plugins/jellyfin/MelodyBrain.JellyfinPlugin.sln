@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MelodyBrain.JellyfinPlugin", "src\MelodyBrain.JellyfinPlugin\MelodyBrain.JellyfinPlugin.csproj", "{A34D8F11-2D19-4C0B-8A12-1E7B0D5C8901}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MelodyBrain.JellyfinPlugin.Tests", "tests\MelodyBrain.JellyfinPlugin.Tests\MelodyBrain.JellyfinPlugin.Tests.csproj", "{B71C4E22-8A01-4D90-9F23-4C5E8A1D7702}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A34D8F11-2D19-4C0B-8A12-1E7B0D5C8901}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A34D8F11-2D19-4C0B-8A12-1E7B0D5C8901}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A34D8F11-2D19-4C0B-8A12-1E7B0D5C8901}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A34D8F11-2D19-4C0B-8A12-1E7B0D5C8901}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B71C4E22-8A01-4D90-9F23-4C5E8A1D7702}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B71C4E22-8A01-4D90-9F23-4C5E8A1D7702}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B71C4E22-8A01-4D90-9F23-4C5E8A1D7702}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B71C4E22-8A01-4D90-9F23-4C5E8A1D7702}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

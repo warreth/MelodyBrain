@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MelodyBrain</title>
+</head>
+<body>
+  <div id="melodybrainConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <div data-role="content">
+      <div class="content-primary">
+        <form id="melodybrainConfigForm">
+          <div class="sectionTitleContainer flex align-items-center">
+            <h2 class="sectionTitle">MelodyBrain Hub</h2>
+          </div>
+
+          <div class="inputContainer">
+            <label class="inputLabel inputLabelUnfocused" for="mbUrl">MelodyBrain Hub URL</label>
+            <input is="emby-input" type="url" id="mbUrl" required placeholder="http://melodybrain:8080">
+            <div class="fieldDescription">Local URL of your MelodyBrain server (default http://melodybrain:8080 or e.g. http://melodybrain:8090). Zero API keys needed.</div>
+          </div>
+
+          <div class="inputContainer">
+            <label class="inputLabel inputLabelUnfocused" for="mbServerId">Server ID</label>
+            <input is="emby-input" type="text" id="mbServerId" required placeholder="jellyfin">
+          </div>
+
+          <div class="inputContainer">
+            <label class="inputLabel inputLabelUnfocused" for="mbServerName">Server display name</label>
+            <input is="emby-input" type="text" id="mbServerName" required placeholder="Jellyfin">
+          </div>
+
+          <div class="checkboxContainer checkboxContainer-withDescription">
+            <label>
+              <input is="emby-checkbox" type="checkbox" id="mbEventTracking">
+              <span>Track real-time playback and skips (never polls)</span>
+            </label>
+            <div class="fieldDescription checkboxFieldDescription">Classifies completed plays, replays, early skips, and favorites in memory and pushes them to MelodyBrain.</div>
+          </div>
+
+          <div class="checkboxContainer checkboxContainer-withDescription">
+            <label>
+              <input is="emby-checkbox" type="checkbox" id="mbLibrarySync">
+              <span>Sync audio metadata and playlists to MelodyBrain</span>
+            </label>
+            <div class="fieldDescription checkboxFieldDescription">Pushes track IDs and metadata on scheduled runs and debounced changes. Never triggers Jellyfin library scans.</div>
+          </div>
+
+          <div class="checkboxContainer">
+            <label>
+              <input is="emby-checkbox" type="checkbox" id="mbInstantMix">
+              <span>Enable MelodyBrain similarity and playlist tools</span>
+            </label>
+          </div>
+
+          <div class="checkboxContainer">
+            <label>
+              <input is="emby-checkbox" type="checkbox" id="mbAutoPrefetch">
+              <span>Auto-prefetch missing recommendations via MelodyBridge</span>
+            </label>
+          </div>
+
+          <div style="display:flex;gap:0.75em;flex-wrap:wrap;margin-top:1em;">
+            <button is="emby-button" type="submit" class="raised button-submit">
+              <span>Save</span>
+            </button>
+            <button is="emby-button" type="button" id="mbTestBtn" class="raised">
+              <span>Test connection</span>
+            </button>
+            <button is="emby-button" type="button" id="mbSyncBtn" class="raised">
+              <span>Sync library now</span>
+            </button>
+          </div>
+
+          <p id="mbStatusText" style="margin-top:0.75em;"></p>
+        </form>
+
+        <hr style="margin:2em 0;">
+
+        <div>
+          <h2 class="sectionTitle">Playlist tools</h2>
+          <p class="fieldDescription">Extend or Smart Shuffle a Jellyfin playlist without leaving Dashboard. New copy keeps your original safe.</p>
+
+          <div class="selectContainer">
+            <label class="selectLabel" for="mbPlaylistSelect">Playlist</label>
+            <select is="emby-select" id="mbPlaylistSelect"></select>
+          </div>
+
+          <div class="selectContainer">
+            <label class="selectLabel" for="mbPlaylistMode">Write mode</label>
+            <select is="emby-select" id="mbPlaylistMode">
+              <option value="create_copy">Create a new copy (Recommended)</option>
+              <option value="update_existing">Update existing playlist (Undo available)</option>
+            </select>
+          </div>
+
+          <div class="inputContainer">
+            <label class="inputLabel inputLabelUnfocused" for="mbPlaylistLimit">Tracks to add</label>
+            <input is="emby-input" type="number" id="mbPlaylistLimit" min="1" max="100" value="15">
+          </div>
+
+          <div style="display:flex;gap:0.75em;flex-wrap:wrap;margin-top:1em;">
+            <button is="emby-button" type="button" id="mbExtendBtn" class="raised button-submit">
+              <span>Extend playlist</span>
+            </button>
+            <button is="emby-button" type="button" id="mbShuffleBtn" class="raised">
+              <span>Smart shuffle</span>
+            </button>
+            <button is="emby-button" type="button" id="mbUndoBtn" class="raised" style="display:none;">
+              <span>Undo last change</span>
+            </button>
+          </div>
+          <p id="mbPlaylistStatus" style="margin-top:0.75em;"></p>
+        </div>
+      </div>
+    </div>
+
+    <script type="text/javascript">
+      (function () {
+        var pluginId = 'e6f4a8d2-5b1c-4f2d-9e1a-7c3b8f2014d9';
+        var lastSnapshotId = null;
+        var lastPlaylistId = null;
+
+        function apiFetch(path, method, body) {
+          var opts = {
+            url: ApiClient.getUrl(path),
+            type: method || 'GET',
+            dataType: 'json',
+            contentType: 'application/json'
+          };
+          if (body !== undefined) {
+            opts.data = JSON.stringify(body);
+          }
+          return ApiClient.fetch(opts);
+        }
+
+        function loadPlaylists(page) {
+          apiFetch('MelodyBrain/playlists', 'GET').then(function (items) {
+            var sel = page.querySelector('#mbPlaylistSelect');
+            sel.innerHTML = '';
+            if (!items || !items.length) {
+              var opt = document.createElement('option');
+              opt.value = '';
+              opt.textContent = 'No Jellyfin playlists found';
+              sel.appendChild(opt);
+              return;
+            }
+            items.forEach(function (pl) {
+              var opt = document.createElement('option');
+              opt.value = pl.id;
+              opt.textContent = pl.name + ' (' + pl.trackCount + ' tracks)';
+              sel.appendChild(opt);
+            });
+          }).catch(function () {});
+        }
+
+        document.querySelector('#melodybrainConfigPage').addEventListener('pageshow', function () {
+          var page = this;
+          Dashboard.showLoadingMsg();
+          ApiClient.getPluginConfiguration(pluginId).then(function (cfg) {
+            page.querySelector('#mbUrl').value = cfg.MelodyBrainUrl || 'http://melodybrain:8080';
+            page.querySelector('#mbServerId').value = cfg.ServerId || 'jellyfin';
+            page.querySelector('#mbServerName').value = cfg.ServerName || 'Jellyfin';
+            page.querySelector('#mbEventTracking').checked = cfg.EnableEventTracking !== false;
+            page.querySelector('#mbLibrarySync').checked = cfg.EnableLibrarySync !== false;
+            page.querySelector('#mbInstantMix').checked = cfg.EnableInstantMix !== false;
+            page.querySelector('#mbAutoPrefetch').checked = Boolean(cfg.AutoPrefetchMissing);
+            Dashboard.hideLoadingMsg();
+          });
+          loadPlaylists(page);
+        });
+
+        document.querySelector('#melodybrainConfigForm').addEventListener('submit', function (e) {
+          e.preventDefault();
+          var page = document.querySelector('#melodybrainConfigPage');
+          Dashboard.showLoadingMsg();
+          ApiClient.getPluginConfiguration(pluginId).then(function (cfg) {
+            cfg.MelodyBrainUrl = page.querySelector('#mbUrl').value.trim() || 'http://melodybrain:8080';
+            cfg.ServerId = page.querySelector('#mbServerId').value.trim() || 'jellyfin';
+            cfg.ServerName = page.querySelector('#mbServerName').value.trim() || 'Jellyfin';
+            cfg.EnableEventTracking = page.querySelector('#mbEventTracking').checked;
+            cfg.EnableLibrarySync = page.querySelector('#mbLibrarySync').checked;
+            cfg.EnableInstantMix = page.querySelector('#mbInstantMix').checked;
+            cfg.AutoPrefetchMissing = page.querySelector('#mbAutoPrefetch').checked;
+            return ApiClient.updatePluginConfiguration(pluginId, cfg);
+          }).then(function (res) {
+            Dashboard.processPluginConfigurationUpdateResult(res);
+          });
+          return false;
+        });
+
+        document.querySelector('#mbTestBtn').addEventListener('click', function () {
+          var page = document.querySelector('#melodybrainConfigPage');
+          var statusEl = page.querySelector('#mbStatusText');
+          statusEl.textContent = 'Testing connection...';
+          apiFetch('MelodyBrain/test-connection', 'POST', {
+            melodyBrainUrl: page.querySelector('#mbUrl').value.trim()
+          }).then(function (res) {
+            statusEl.textContent = res.message || (res.ok ? 'Connected.' : 'Failed.');
+          }).catch(function () {
+            statusEl.textContent = 'Connection check failed.';
+          });
+        });
+
+        document.querySelector('#mbSyncBtn').addEventListener('click', function () {
+          var page = document.querySelector('#melodybrainConfigPage');
+          var statusEl = page.querySelector('#mbStatusText');
+          statusEl.textContent = 'Syncing audio library and playlists...';
+          apiFetch('MelodyBrain/sync-now', 'POST', {}).then(function (res) {
+            statusEl.textContent = 'Synced ' + res.tracksSynced + ' tracks and ' + res.playlistsSynced + ' playlists.';
+            loadPlaylists(page);
+          }).catch(function () {
+            statusEl.textContent = 'Sync failed. Check MelodyBrain URL.';
+          });
+        });
+
+        function runPlaylistAction(action) {
+          var page = document.querySelector('#melodybrainConfigPage');
+          var plId = page.querySelector('#mbPlaylistSelect').value;
+          var statusEl = page.querySelector('#mbPlaylistStatus');
+          if (!plId) {
+            statusEl.textContent = 'Select a playlist first.';
+            return;
+          }
+          statusEl.textContent = 'Applying action...';
+          apiFetch('MelodyBrain/playlists/' + encodeURIComponent(plId) + '/' + action, 'POST', {
+            mode: page.querySelector('#mbPlaylistMode').value,
+            limit: Number(page.querySelector('#mbPlaylistLimit').value || 15),
+            insertEvery: 3
+          }).then(function (res) {
+            lastSnapshotId = res.snapshotId;
+            lastPlaylistId = plId;
+            page.querySelector('#mbUndoBtn').style.display = lastSnapshotId ? 'inline-flex' : 'none';
+            statusEl.textContent = 'Applied to "' + res.targetPlaylistName + '".';
+            loadPlaylists(page);
+          }).catch(function () {
+            statusEl.textContent = 'Action failed. Verify MelodyBrain is reachable and synced.';
+          });
+        }
+
+        document.querySelector('#mbExtendBtn').addEventListener('click', function () {
+          runPlaylistAction('extend');
+        });
+
+        document.querySelector('#mbShuffleBtn').addEventListener('click', function () {
+          runPlaylistAction('smart-shuffle');
+        });
+
+        document.querySelector('#mbUndoBtn').addEventListener('click', function () {
+          if (!lastSnapshotId || !lastPlaylistId) return;
+          var page = document.querySelector('#melodybrainConfigPage');
+          var statusEl = page.querySelector('#mbPlaylistStatus');
+          apiFetch('MelodyBrain/playlists/' + encodeURIComponent(lastPlaylistId) + '/undo?snapshotId=' + encodeURIComponent(lastSnapshotId), 'POST', {})
+            .then(function (res) {
+              statusEl.textContent = res.message || 'Undone.';
+              page.querySelector('#mbUndoBtn').style.display = 'none';
+              lastSnapshotId = null;
+              loadPlaylists(page);
+            }).catch(function () {
+              statusEl.textContent = 'Undo failed.';
+            });
+        });
+      })();
+    </script>
+  </div>
+</body>
+</html>

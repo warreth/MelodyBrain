@@ -1,0 +1,219 @@
+using System.Text.Json;
+
+namespace MelodyBrain.JellyfinPlugin.Services;
+
+public sealed class HubHealthResponse
+{
+    public string Status { get; set; } = string.Empty;
+    public bool ModelReady { get; set; }
+}
+
+public sealed class HubServerRegisterRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public string ServerType { get; set; } = "jellyfin";
+    public string ServerName { get; set; } = string.Empty;
+    public string? PluginVersion { get; set; }
+    public List<string> Capabilities { get; set; } = new();
+}
+
+public sealed class HubLibraryItemInput
+{
+    public string ServerItemId { get; set; } = string.Empty;
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string? Album { get; set; }
+    public int? Year { get; set; }
+}
+
+public sealed class HubLibrarySyncRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public bool ReplaceAll { get; set; } = true;
+    public List<HubLibraryItemInput> Items { get; set; } = new();
+}
+
+public sealed class HubLibrarySyncResponse
+{
+    public string ServerId { get; set; } = string.Empty;
+    public int Total { get; set; }
+    public int Matched { get; set; }
+    public int Unmatched { get; set; }
+}
+
+public sealed class HubLibraryDeleteRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public List<string> ServerItemIds { get; set; } = new();
+}
+
+public sealed class HubPlaylistTrackInput
+{
+    public string ServerItemId { get; set; } = string.Empty;
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+}
+
+public sealed class HubPlaylistSyncItem
+{
+    public string PlaylistId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public List<HubPlaylistTrackInput> Tracks { get; set; } = new();
+}
+
+public sealed class HubPlaylistsSyncRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public bool ReplaceAll { get; set; } = true;
+    public List<HubPlaylistSyncItem> Playlists { get; set; } = new();
+}
+
+public sealed class HubFavoritesSyncRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public string UserId { get; set; } = "default";
+    public List<HubPlaylistTrackInput> Items { get; set; } = new();
+}
+
+public sealed class HubEventInput
+{
+    public string? ServerId { get; set; }
+    public string? UserId { get; set; }
+    public string? ServerItemId { get; set; }
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string EventType { get; set; } = "completed";
+    public int? DurationSeconds { get; set; }
+    public int? ListenedSeconds { get; set; }
+    public DateTimeOffset? PlayedAt { get; set; }
+}
+
+public sealed class HubSeedInput
+{
+    public string? Mbid { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Query { get; set; }
+}
+
+public sealed class HubSimilarRequest
+{
+    public string? ServerId { get; set; }
+    public string? UserId { get; set; }
+    public HubSeedInput? Seed { get; set; }
+    public bool LibraryOnly { get; set; } = true;
+    public bool IncludeMissing { get; set; }
+    public int Limit { get; set; } = 25;
+    public int PrefetchMissingCount { get; set; }
+}
+
+public sealed class HubRecommendItem
+{
+    public long TrackId { get; set; }
+    public string? ServerItemId { get; set; }
+    public string? RecordingMbid { get; set; }
+    public string? Isrc { get; set; }
+    public string ArtistName { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public double Score { get; set; }
+    public int MatchPercent { get; set; }
+    public bool InLibrary { get; set; }
+    public string Reason { get; set; } = string.Empty;
+}
+
+public sealed class HubSimilarResponse
+{
+    public List<HubRecommendItem> Items { get; set; } = new();
+}
+
+public sealed class HubPlaylistActionRequest
+{
+    public string? ServerId { get; set; }
+    public string PlaylistId { get; set; } = string.Empty;
+    public string Mode { get; set; } = "create_copy";
+    public bool PreviewOnly { get; set; }
+    public string? TargetName { get; set; }
+    public int Limit { get; set; } = 12;
+    public int InsertEvery { get; set; } = 3;
+    public bool PrefetchMissing { get; set; }
+}
+
+public sealed class HubPlaylistActionResponse
+{
+    public bool Ok { get; set; }
+    public string? SnapshotId { get; set; }
+    public string? PendingActionId { get; set; }
+    public string ActionType { get; set; } = "extend";
+    public string Mode { get; set; } = "create_copy";
+    public string OriginalPlaylistId { get; set; } = string.Empty;
+    public string OriginalPlaylistName { get; set; } = string.Empty;
+    public string TargetPlaylistId { get; set; } = string.Empty;
+    public string TargetPlaylistName { get; set; } = string.Empty;
+}
+
+public sealed class HubUndoResponse
+{
+    public bool Ok { get; set; }
+    public string SnapshotId { get; set; } = string.Empty;
+    public string? PendingActionId { get; set; }
+    public bool Undone { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
+public sealed class HubPendingAction
+{
+    public string Id { get; set; } = string.Empty;
+    public string ServerId { get; set; } = string.Empty;
+    public string? SnapshotId { get; set; }
+    public string ActionType { get; set; } = string.Empty;
+    public JsonElement Payload { get; set; }
+    public string Status { get; set; } = "pending";
+}
+
+public sealed class HubPendingActionPayload
+{
+    public string? SnapshotId { get; set; }
+    public string? PlaylistId { get; set; }
+    public string? SourcePlaylistId { get; set; }
+    public string? Name { get; set; }
+    public List<string> TrackIds { get; set; } = new();
+}
+
+public sealed class HubActionCompleteRequest
+{
+    public bool Ok { get; set; } = true;
+    public string? TargetPlaylistId { get; set; }
+    public string? Error { get; set; }
+}
+
+public sealed class HubMixRequest
+{
+    public string? ServerId { get; set; }
+    public string? UserId { get; set; }
+    public string Type { get; set; } = "discover_weekly";
+    public int Limit { get; set; } = 25;
+    public int MixCount { get; set; } = 3;
+    public int TracksPerMix { get; set; } = 15;
+}
+
+public sealed class HubDailyMixDto
+{
+    public string Name { get; set; } = string.Empty;
+    public int Cluster { get; set; }
+    public List<HubRecommendItem> Items { get; set; } = new();
+}
+
+public sealed class HubMixResponse
+{
+    public string Type { get; set; } = string.Empty;
+    public List<HubRecommendItem> Items { get; set; } = new();
+    public List<HubDailyMixDto> Mixes { get; set; } = new();
+}

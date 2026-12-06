@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "e6f4a8d2-5b1c-4f2d-9e1a-7c3b8f2014d9",
+    "name": "MelodyBrain",
+    "overview": "Credential-free local discovery, realtime skip and completion tracking, metadata sync, and playlist actions for MelodyBrain.",
+    "description": "Connects Jellyfin to your local MelodyBrain Hub API without polling or triggering library scans.",
+    "owner": "warreth",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.0.0",
+        "changelog": "Initial release targeting Jellyfin 10.10 (.NET 8) and the unauthenticated MelodyBrain /api/v1/* Hub API.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/warreth/MelodyBrain/releases/download/v0.1.0/melodybrain-jellyfin-0.1.0.zip",
+        "checksum": "00000000000000000000000000000000",
+        "timestamp": "2026-12-06T00:00:00Z"
+      }
+    ]
+  }
+]

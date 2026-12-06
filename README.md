@@ -58,6 +58,13 @@ MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3
 
 If you already run MelodyBridge, or use your own downloader, use the standalone file. For another downloader, choose `Custom webhook` in Settings and point it at that service.
 
+## Server plugins
+
+MelodyBrain never stores Jellyfin or Navidrome credentials. Install the matching server plugin and point it at your local Hub URL:
+
+- **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port).
+- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 10.10.x)**: Add the [Jellyfin plugin](plugins/jellyfin/README.md) repository manifest in **Dashboard -> Plugins -> Repositories** (or unzip into `/config/plugins/MelodyBrain/`), open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**.
+
 ## Documentation
 
 - [Installation](docs/installation.md)

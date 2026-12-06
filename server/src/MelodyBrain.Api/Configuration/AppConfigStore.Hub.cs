@@ -124,6 +124,7 @@ public sealed partial class AppConfigStore
                 action_type TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
+                claimed_at TEXT,
                 error TEXT,
                 created_at TEXT NOT NULL,
                 completed_at TEXT
@@ -132,6 +133,28 @@ public sealed partial class AppConfigStore
                 ON plugin_pending_actions(server_id, status, created_at);
             """;
         command.ExecuteNonQuery();
+
+        if (!HasColumn(connection, "plugin_pending_actions", "claimed_at"))
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE plugin_pending_actions ADD COLUMN claimed_at TEXT";
+            alter.ExecuteNonQuery();
+        }
+    }
+
+    private static bool HasColumn(SqliteConnection connection, string tableName, string columnName)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"PRAGMA table_info({tableName})";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public RegisteredServerDto UpsertServer(ServerRegisterRequest request)
@@ -855,42 +878,102 @@ public sealed partial class AppConfigStore
         return id;
     }
 
-    public IReadOnlyList<PluginPendingActionDto> ListPendingPluginActions(string serverId)
+    public IReadOnlyList<PluginPendingActionDto> ListPendingPluginActions(
+        string serverId,
+        TimeSpan? leaseDuration = null)
     {
-        using var connection = Open();
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, server_id, snapshot_id, action_type, payload_json, status, created_at
-            FROM plugin_pending_actions
-            WHERE server_id = $serverId AND status = 'pending'
-            ORDER BY created_at ASC
-            """;
-        cmd.Parameters.AddWithValue("$serverId", serverId);
-        using var reader = cmd.ExecuteReader();
-        var list = new List<PluginPendingActionDto>();
-        while (reader.Read())
+        var nowOffset = DateTimeOffset.UtcNow;
+        var now = nowOffset.ToString("O", CultureInfo.InvariantCulture);
+        var leaseCutoff = nowOffset.Subtract(leaseDuration ?? TimeSpan.FromMinutes(5))
+            .ToString("O", CultureInfo.InvariantCulture);
+
+        lock (_writeGate)
         {
-            object payload;
-            try
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            var list = new List<PluginPendingActionDto>();
+            using (var cmd = connection.CreateCommand())
             {
-                payload = JsonSerializer.Deserialize<JsonElement>(reader.GetString(4));
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    SELECT id, server_id, snapshot_id, action_type, payload_json, created_at
+                    FROM plugin_pending_actions
+                    WHERE server_id = $serverId
+                      AND (
+                        status = 'pending'
+                        OR (status = 'in_progress' AND (claimed_at IS NULL OR claimed_at < $leaseCutoff))
+                      )
+                    ORDER BY created_at ASC
+                    """;
+                cmd.Parameters.AddWithValue("$serverId", serverId);
+                cmd.Parameters.AddWithValue("$leaseCutoff", leaseCutoff);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    object payload;
+                    try
+                    {
+                        payload = JsonSerializer.Deserialize<JsonElement>(reader.GetString(4));
+                    }
+                    catch (JsonException)
+                    {
+                        payload = new { raw = reader.GetString(4) };
+                    }
+                    list.Add(new PluginPendingActionDto
+                    {
+                        Id = reader.GetString(0),
+                        ServerId = reader.GetString(1),
+                        SnapshotId = reader.IsDBNull(2) ? null : reader.GetString(2),
+                        ActionType = reader.GetString(3),
+                        Payload = payload,
+                        Status = "in_progress",
+                        CreatedAt = ParseTime(reader.GetString(5)),
+                    });
+                }
             }
-            catch (JsonException)
+
+            if (list.Count > 0)
             {
-                payload = new { raw = reader.GetString(4) };
+                using var claim = connection.CreateCommand();
+                claim.Transaction = tx;
+                claim.CommandText = """
+                    UPDATE plugin_pending_actions
+                    SET status = 'in_progress', claimed_at = $now
+                    WHERE id = $id AND server_id = $serverId
+                    """;
+                var pNow = claim.Parameters.Add("$now", SqliteType.Text);
+                var pId = claim.Parameters.Add("$id", SqliteType.Text);
+                var pServer = claim.Parameters.Add("$serverId", SqliteType.Text);
+                pNow.Value = now;
+                pServer.Value = serverId;
+                foreach (var item in list)
+                {
+                    pId.Value = item.Id;
+                    claim.ExecuteNonQuery();
+                }
             }
-            list.Add(new PluginPendingActionDto
-            {
-                Id = reader.GetString(0),
-                ServerId = reader.GetString(1),
-                SnapshotId = reader.IsDBNull(2) ? null : reader.GetString(2),
-                ActionType = reader.GetString(3),
-                Payload = payload,
-                Status = reader.GetString(5),
-                CreatedAt = ParseTime(reader.GetString(6)),
-            });
+
+            tx.Commit();
+            return list;
         }
-        return list;
+    }
+
+    public int CancelPendingActionsForSnapshot(string snapshotId)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE plugin_pending_actions
+                SET status = 'cancelled', completed_at = $now
+                WHERE snapshot_id = $snapshotId AND status = 'pending'
+                """;
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$snapshotId", snapshotId);
+            return cmd.ExecuteNonQuery();
+        }
     }
 
     public bool CompletePluginAction(
@@ -906,47 +989,198 @@ public sealed partial class AppConfigStore
         lock (_writeGate)
         {
             using var connection = Open();
-            using var read = connection.CreateCommand();
-            read.CommandText = """
-                SELECT snapshot_id FROM plugin_pending_actions
-                WHERE id = $id AND server_id = $serverId
-                LIMIT 1
-                """;
-            read.Parameters.AddWithValue("$id", actionId);
-            read.Parameters.AddWithValue("$serverId", serverId);
-            var raw = read.ExecuteScalar();
-            if (raw is null)
+            using var tx = connection.BeginTransaction();
+            string? actionType = null;
+            using (var read = connection.CreateCommand())
             {
-                return false;
+                read.Transaction = tx;
+                read.CommandText = """
+                    SELECT snapshot_id, action_type FROM plugin_pending_actions
+                    WHERE id = $id AND server_id = $serverId
+                    LIMIT 1
+                    """;
+                read.Parameters.AddWithValue("$id", actionId);
+                read.Parameters.AddWithValue("$serverId", serverId);
+                using var reader = read.ExecuteReader();
+                if (!reader.Read())
+                {
+                    return false;
+                }
+                snapshotId = reader.IsDBNull(0) ? null : reader.GetString(0);
+                actionType = reader.IsDBNull(1) ? null : reader.GetString(1);
             }
-            snapshotId = raw is DBNull ? null : Convert.ToString(raw, CultureInfo.InvariantCulture);
 
-            using var update = connection.CreateCommand();
-            update.CommandText = """
-                UPDATE plugin_pending_actions
-                SET status = $status, error = $error, completed_at = $now
-                WHERE id = $id AND server_id = $serverId
-                """;
-            update.Parameters.AddWithValue("$status", ok ? "completed" : "failed");
-            update.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
-            update.Parameters.AddWithValue("$now", now);
-            update.Parameters.AddWithValue("$id", actionId);
-            update.Parameters.AddWithValue("$serverId", serverId);
-            update.ExecuteNonQuery();
+            using (var update = connection.CreateCommand())
+            {
+                update.Transaction = tx;
+                update.CommandText = """
+                    UPDATE plugin_pending_actions
+                    SET status = $status, error = $error, completed_at = $now
+                    WHERE id = $id AND server_id = $serverId
+                    """;
+                update.Parameters.AddWithValue("$status", ok ? "completed" : "failed");
+                update.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+                update.Parameters.AddWithValue("$now", now);
+                update.Parameters.AddWithValue("$id", actionId);
+                update.Parameters.AddWithValue("$serverId", serverId);
+                update.ExecuteNonQuery();
+            }
 
             if (ok && !string.IsNullOrWhiteSpace(snapshotId) && !string.IsNullOrWhiteSpace(targetPlaylistId))
             {
-                using var snap = connection.CreateCommand();
-                snap.CommandText = """
-                    UPDATE playlist_action_snapshots
-                    SET target_playlist_id = $targetId
-                    WHERE snapshot_id = $snapshotId
-                    """;
-                snap.Parameters.AddWithValue("$targetId", targetPlaylistId);
-                snap.Parameters.AddWithValue("$snapshotId", snapshotId);
-                snap.ExecuteNonQuery();
+                string? oldTargetId = null;
+                var targetName = string.Empty;
+                var undone = false;
+                using (var readSnap = connection.CreateCommand())
+                {
+                    readSnap.Transaction = tx;
+                    readSnap.CommandText = """
+                        SELECT target_playlist_id, target_playlist_name, undone
+                        FROM playlist_action_snapshots
+                        WHERE snapshot_id = $snapshotId
+                        LIMIT 1
+                        """;
+                    readSnap.Parameters.AddWithValue("$snapshotId", snapshotId);
+                    using var snapReader = readSnap.ExecuteReader();
+                    if (snapReader.Read())
+                    {
+                        oldTargetId = snapReader.IsDBNull(0) ? null : snapReader.GetString(0);
+                        targetName = snapReader.GetString(1);
+                        undone = snapReader.GetInt32(2) != 0;
+                    }
+                }
+
+                using (var snap = connection.CreateCommand())
+                {
+                    snap.Transaction = tx;
+                    snap.CommandText = """
+                        UPDATE playlist_action_snapshots
+                        SET target_playlist_id = $targetId
+                        WHERE snapshot_id = $snapshotId
+                        """;
+                    snap.Parameters.AddWithValue("$targetId", targetPlaylistId);
+                    snap.Parameters.AddWithValue("$snapshotId", snapshotId);
+                    snap.ExecuteNonQuery();
+                }
+
+                if (undone && string.Equals(actionType, "create_playlist", StringComparison.Ordinal))
+                {
+                    foreach (var staleId in new[] { oldTargetId, targetPlaylistId }
+                                 .Where(s => !string.IsNullOrWhiteSpace(s))
+                                 .Distinct(StringComparer.Ordinal))
+                    {
+                        DeletePlaylistInTransaction(connection, tx, serverId, staleId!);
+                    }
+
+                    using var qCmd = connection.CreateCommand();
+                    qCmd.Transaction = tx;
+                    qCmd.CommandText = """
+                        INSERT INTO plugin_pending_actions(
+                            id, server_id, snapshot_id, action_type, payload_json, status, created_at)
+                        VALUES ($id, $serverId, $snapshotId, 'delete_playlist', $payloadJson, 'pending', $now)
+                        """;
+                    qCmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
+                    qCmd.Parameters.AddWithValue("$serverId", serverId);
+                    qCmd.Parameters.AddWithValue("$snapshotId", snapshotId);
+                    qCmd.Parameters.AddWithValue("$payloadJson", JsonSerializer.Serialize(new
+                    {
+                        snapshotId,
+                        playlistId = targetPlaylistId,
+                        name = targetName,
+                    }, JsonOptions));
+                    qCmd.Parameters.AddWithValue("$now", now);
+                    qCmd.ExecuteNonQuery();
+                }
+                else if (!string.IsNullOrWhiteSpace(oldTargetId)
+                         && !string.Equals(oldTargetId, targetPlaylistId, StringComparison.Ordinal))
+                {
+                    RekeyServerPlaylistInTransaction(connection, tx, serverId, oldTargetId, targetPlaylistId);
+                }
             }
+            tx.Commit();
             return true;
+        }
+    }
+
+    private static void DeletePlaylistInTransaction(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string serverId,
+        string playlistId)
+    {
+        using (var delTracks = connection.CreateCommand())
+        {
+            delTracks.Transaction = tx;
+            delTracks.CommandText = """
+                DELETE FROM server_playlist_tracks
+                WHERE server_id = $serverId AND playlist_id = $playlistId
+                """;
+            delTracks.Parameters.AddWithValue("$serverId", serverId);
+            delTracks.Parameters.AddWithValue("$playlistId", playlistId);
+            delTracks.ExecuteNonQuery();
+        }
+        using (var delPl = connection.CreateCommand())
+        {
+            delPl.Transaction = tx;
+            delPl.CommandText = """
+                DELETE FROM server_playlists
+                WHERE server_id = $serverId AND playlist_id = $playlistId
+                """;
+            delPl.Parameters.AddWithValue("$serverId", serverId);
+            delPl.Parameters.AddWithValue("$playlistId", playlistId);
+            delPl.ExecuteNonQuery();
+        }
+    }
+
+    private static void RekeyServerPlaylistInTransaction(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string serverId,
+        string oldPlaylistId,
+        string newPlaylistId)
+    {
+        using var check = connection.CreateCommand();
+        check.Transaction = tx;
+        check.CommandText = """
+            SELECT 1 FROM server_playlists
+            WHERE server_id = $serverId AND playlist_id = $oldId
+            LIMIT 1
+            """;
+        check.Parameters.AddWithValue("$serverId", serverId);
+        check.Parameters.AddWithValue("$oldId", oldPlaylistId);
+        if (check.ExecuteScalar() is null)
+        {
+            return;
+        }
+
+        DeletePlaylistInTransaction(connection, tx, serverId, newPlaylistId);
+
+        using (var upPl = connection.CreateCommand())
+        {
+            upPl.Transaction = tx;
+            upPl.CommandText = """
+                UPDATE server_playlists
+                SET playlist_id = $newId
+                WHERE server_id = $serverId AND playlist_id = $oldId
+                """;
+            upPl.Parameters.AddWithValue("$newId", newPlaylistId);
+            upPl.Parameters.AddWithValue("$serverId", serverId);
+            upPl.Parameters.AddWithValue("$oldId", oldPlaylistId);
+            upPl.ExecuteNonQuery();
+        }
+
+        using (var upTracks = connection.CreateCommand())
+        {
+            upTracks.Transaction = tx;
+            upTracks.CommandText = """
+                UPDATE server_playlist_tracks
+                SET playlist_id = $newId
+                WHERE server_id = $serverId AND playlist_id = $oldId
+                """;
+            upTracks.Parameters.AddWithValue("$newId", newPlaylistId);
+            upTracks.Parameters.AddWithValue("$serverId", serverId);
+            upTracks.Parameters.AddWithValue("$oldId", oldPlaylistId);
+            upTracks.ExecuteNonQuery();
         }
     }
 

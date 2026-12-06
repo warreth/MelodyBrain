@@ -29,7 +29,7 @@ public sealed class BundleExtractor
         }
         Directory.CreateDirectory(working);
 
-        var tempTar = Path.Combine(Path.GetTempPath(), $"melodybrain-{Guid.NewGuid():N}.tar");
+        var tempTar = Path.Combine(parent, $".melodybrain-{Guid.NewGuid():N}.tar");
         try
         {
             await using (var decompressed = new DecompressionStream(tarZst))

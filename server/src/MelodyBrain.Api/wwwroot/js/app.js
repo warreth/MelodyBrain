@@ -216,22 +216,36 @@ function setSettingsCategory(cat) {
 // STATUS & OVERVIEW
 async function refreshOverview() {
   try {
-    const [status, settings, automation, taste] = await Promise.all([
+    const [statusRes, settingsRes, automationRes, tasteRes] = await Promise.allSettled([
       api.status(),
       api.settings(),
       api.automation(),
       api.taste(),
     ]);
-    state.status = status;
-    state.settings = settings;
-    state.automation = automation;
-    state.taste = taste;
+
+    if (statusRes.status === 'fulfilled') {
+      state.status = statusRes.value;
+    }
+    if (settingsRes.status === 'fulfilled') {
+      state.settings = settingsRes.value;
+    }
+    if (automationRes.status === 'fulfilled') {
+      state.automation = automationRes.value;
+    }
+    if (tasteRes.status === 'fulfilled') {
+      state.taste = tasteRes.value;
+    }
 
     renderStatusCards();
     renderOverviewSwitches();
     renderOverviewSnapshot();
 
-    if (!status.modelReady) {
+    if (statusRes.status === 'rejected') {
+      showToast(statusRes.reason?.message || 'Failed to load hub status', { isError: true });
+      return;
+    }
+
+    if (state.status && !state.status.modelReady) {
       let dismissed = false;
       try {
         dismissed = localStorage.getItem(ONBOARDING_DISMISSED_KEY) === 'true';
@@ -1014,7 +1028,7 @@ function populateSettingsForms() {
   const a = state.automation?.config || state.automation;
   const st = state.status;
 
-  if (st?.model) {
+  if (st?.modelReady && st?.model) {
     $('#set-model-summary').replaceChildren(
       el('div', {}, [el('span', { className: 'eyebrow', text: 'Active tier' }), el('div', { text: st.model.tier === 'deep' ? 'Deep 5M' : 'Lite 1M' })]),
       el('div', {}, [el('span', { className: 'eyebrow', text: 'Tracks' }), el('div', { text: formatNumber(st.model.tracks) })]),
@@ -1455,7 +1469,7 @@ function bindEvents() {
       if (res?.status === 'failed') {
         showToast(res.error || 'Discover Weekly run could not complete', { isError: true });
       } else {
-        showToast(`Discover Weekly generated ${res?.tracksGenerated ?? 0} tracks`);
+        showToast(`Discover Weekly generated ${res?.trackCount ?? 0} tracks`);
       }
     } catch (err) {
       showToast(err.message || 'Run failed', { isError: true });
@@ -1468,7 +1482,7 @@ function bindEvents() {
       if (res?.status === 'failed') {
         showToast(res.error || 'Daily Mixes run could not complete', { isError: true });
       } else {
-        showToast(`Daily Mixes generated ${res?.tracksGenerated ?? 0} tracks`);
+        showToast(`Daily Mixes generated ${res?.trackCount ?? 0} tracks`);
       }
     } catch (err) {
       showToast(err.message || 'Run failed', { isError: true });

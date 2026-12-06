@@ -185,6 +185,7 @@ public sealed class HubMixRequest
     public int Limit { get; set; } = 25;
     public int MixCount { get; set; } = 4;
     public int TracksPerMix { get; set; } = 10;
+    public bool LibraryOnly { get; set; }
     public int? FamiliarityMix { get; set; }
     public double Adventure { get; set; } = 0.5;
     public string? GenreFilter { get; set; }

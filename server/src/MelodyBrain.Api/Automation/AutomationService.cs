@@ -172,12 +172,16 @@ public sealed class AutomationService
 
             if (task == AutomationTaskNames.DiscoverWeekly)
             {
+                var canAutoDownload = config.AutoDownloadMissing
+                    && !string.IsNullOrWhiteSpace(settings.DownloaderProvider)
+                    && !string.Equals(settings.DownloaderProvider, "none", StringComparison.OrdinalIgnoreCase);
                 var result = _recommendations.DiscoverWeekly(new DiscoverWeeklyRequest
                 {
                     History = recent,
                     Limit = 30,
                     Adventure = 0.5,
-                    ExcludeLibrary = true,
+                    ExcludeLibrary = canAutoDownload && libraryIds.Count == 0,
+                    FamiliarityMix = canAutoDownload ? 15 : 25,
                     LibraryTrackIds = libraryIds,
                     UsePersonalization = settings.PersonalizationEnabled,
                 });
@@ -295,6 +299,18 @@ public sealed class AutomationService
                     isrc = item.Isrc,
                 };
             }).ToList();
+            var trackIds = tracks
+                .Where(t => !string.IsNullOrWhiteSpace(t.serverItemId))
+                .Select(t => t.serverItemId!)
+                .ToList();
+            if (trackIds.Count == 0)
+            {
+                _logger.LogInformation(
+                    "Skipping empty playlist upsert '{PlaylistName}' for server {ServerId}: no playable library tracks matched yet.",
+                    playlistName,
+                    server.ServerId);
+                continue;
+            }
             _config.QueuePluginAction(
                 server.ServerId,
                 null,
@@ -302,7 +318,7 @@ public sealed class AutomationService
                 new
                 {
                     name = playlistName,
-                    trackIds = tracks.Where(t => !string.IsNullOrWhiteSpace(t.serverItemId)).Select(t => t.serverItemId!).ToList(),
+                    trackIds,
                     tracks,
                 });
         }

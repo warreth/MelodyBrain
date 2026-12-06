@@ -93,6 +93,8 @@ public sealed class ListenBrainzHistoryImporter
         var matched = 0;
         var skipped = 0;
         var pagesFetched = 0;
+        var consecutive429 = 0;
+        const int maxConsecutive429 = 5;
 
         try
         {
@@ -104,10 +106,6 @@ public sealed class ListenBrainzHistoryImporter
                 if (maxTimestamp is not null)
                 {
                     url += $"&max_ts={maxTimestamp.Value}";
-                }
-                if (watermark is > 0 && maxTimestamp is null)
-                {
-                    url += $"&min_ts={watermark.Value}";
                 }
 
                 HttpResponseMessage response;
@@ -130,14 +128,36 @@ public sealed class ListenBrainzHistoryImporter
                 {
                     if (response.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        var resetDelay = ReadRateLimitReset(response) ?? TimeSpan.FromSeconds(5);
-                        if (_requestDelay == TimeSpan.Zero && resetDelay > TimeSpan.FromMilliseconds(50))
+                        consecutive429++;
+                        if (consecutive429 > maxConsecutive429)
                         {
-                            resetDelay = TimeSpan.FromMilliseconds(50);
+                            return new HistoryImportResult
+                            {
+                                Ok = false,
+                                Imported = imported,
+                                Matched = matched,
+                                Skipped = skipped,
+                                PagesFetched = pagesFetched,
+                                OldestDate = oldestDate,
+                                NewestDate = newestDate,
+                                Message = "ListenBrainz rate limit persisted after multiple retries.",
+                            };
                         }
-                        await Task.Delay(resetDelay, cancellationToken);
+                        var baseDelay = ReadRateLimitReset(response) ?? TimeSpan.FromSeconds(5);
+                        var backoffDelay = TimeSpan.FromMilliseconds(baseDelay.TotalMilliseconds * Math.Pow(2, consecutive429 - 1));
+                        if (backoffDelay > TimeSpan.FromSeconds(60))
+                        {
+                            backoffDelay = TimeSpan.FromSeconds(60);
+                        }
+                        if (_requestDelay == TimeSpan.Zero && backoffDelay > TimeSpan.FromMilliseconds(50))
+                        {
+                            backoffDelay = TimeSpan.FromMilliseconds(50);
+                        }
+                        await Task.Delay(backoffDelay, cancellationToken);
                         continue;
                     }
+
+                    consecutive429 = 0;
 
                     if (!response.IsSuccessStatusCode)
                     {
@@ -246,14 +266,10 @@ public sealed class ListenBrainzHistoryImporter
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (newestSeen is > 0)
-            {
-                _history.SaveListenBrainzWatermark(user, newestSeen.Value);
-            }
             return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate);
         }
 
-        if (newestSeen is > 0)
+        if (newestSeen is > 0 && (watermark is null || newestSeen.Value > watermark.Value))
         {
             _history.SaveListenBrainzWatermark(user, newestSeen.Value);
         }
@@ -527,33 +543,18 @@ public sealed class ListenBrainzHistoryImporter
         StreamingImportState state,
         CancellationToken cancellationToken)
     {
-        // Determine whether JSON starts with '[', single JSON object (e.g. {"items":...}), or JSONL '{...}\n{...}'.
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
-        var prefix = new StringBuilder();
-        var buffer = new char[1];
-        int firstChar = -1;
-        while (true)
+        // Peek the first non-whitespace byte without buffering the entire file in memory.
+        var firstByte = await ReadFirstNonWhitespaceByteAsync(stream, cancellationToken);
+        if (firstByte is null)
         {
-            var read = await reader.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
-            if (read == 0)
-            {
-                return;
-            }
-            if (!char.IsWhiteSpace(buffer[0]))
-            {
-                firstChar = buffer[0];
-                prefix.Append(buffer[0]);
-                break;
-            }
+            return;
         }
 
-        if (firstChar == '[')
+        await using var prepend = new PrependStream(firstByte.Value, stream);
+        if (firstByte.Value == (byte)'[')
         {
-            var rest = await reader.ReadToEndAsync(cancellationToken);
-            prefix.Append(rest);
-            var bytes = Encoding.UTF8.GetBytes(prefix.ToString());
-            await using var ms = new MemoryStream(bytes);
-            await foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(ms, cancellationToken: cancellationToken))
+            await foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(
+                               prepend, cancellationToken: cancellationToken))
             {
                 if (state.TotalSeen >= state.MaxPlays)
                 {
@@ -566,9 +567,9 @@ public sealed class ListenBrainzHistoryImporter
         }
 
         // Starts with '{': read first line to check if JSONL line or multi-line JSON document.
+        using var reader = new StreamReader(prepend, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 16384, leaveOpen: true);
         var restOfFirstLine = await reader.ReadLineAsync(cancellationToken) ?? string.Empty;
-        prefix.Append(restOfFirstLine);
-        var firstLine = prefix.ToString().Trim();
+        var firstLine = restOfFirstLine.Trim();
         try
         {
             using var firstDoc = JsonDocument.Parse(firstLine);
@@ -593,12 +594,127 @@ public sealed class ListenBrainzHistoryImporter
         }
         catch (JsonException)
         {
-            var tail = await reader.ReadToEndAsync(cancellationToken);
-            prefix.AppendLine();
-            prefix.Append(tail);
-            using var doc = JsonDocument.Parse(prefix.ToString());
+            var builder = new StringBuilder(restOfFirstLine);
+            builder.AppendLine();
+            builder.Append(await reader.ReadToEndAsync(cancellationToken));
+            using var doc = JsonDocument.Parse(builder.ToString());
             AddPlaysFromElement(doc.RootElement, state);
         }
+    }
+
+    private static async Task<byte?> ReadFirstNonWhitespaceByteAsync(
+        Stream stream,
+        CancellationToken cancellationToken)
+    {
+        var single = new byte[1];
+        var position = 0;
+        byte b0 = 0;
+        byte b1 = 0;
+        while (true)
+        {
+            var read = await stream.ReadAsync(single.AsMemory(0, 1), cancellationToken);
+            if (read == 0)
+            {
+                return position == 1 ? b0 : position == 2 ? b0 : null;
+            }
+            var value = single[0];
+            if (position == 0 && value == 0xEF)
+            {
+                b0 = value;
+                position = 1;
+                continue;
+            }
+            if (position == 1)
+            {
+                if (value == 0xBB)
+                {
+                    b1 = value;
+                    position = 2;
+                    continue;
+                }
+                if (!IsAsciiWhitespace(b0))
+                {
+                    return b0;
+                }
+                position = 3;
+            }
+            else if (position == 2)
+            {
+                if (value == 0xBF)
+                {
+                    position = 3;
+                    continue;
+                }
+                return b0;
+            }
+
+            if (!IsAsciiWhitespace(value))
+            {
+                return value;
+            }
+            position = 3;
+        }
+    }
+
+    private static bool IsAsciiWhitespace(byte value) =>
+        value is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    private sealed class PrependStream : Stream
+    {
+        private readonly byte _firstByte;
+        private readonly Stream _inner;
+        private bool _hasByte = true;
+
+        public PrependStream(byte firstByte, Stream inner)
+        {
+            _firstByte = firstByte;
+            _inner = inner;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (count == 0)
+            {
+                return 0;
+            }
+            if (_hasByte)
+            {
+                buffer[offset] = _firstByte;
+                _hasByte = false;
+                return 1;
+            }
+            return _inner.Read(buffer, offset, count);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (buffer.Length == 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+            if (_hasByte)
+            {
+                buffer.Span[0] = _firstByte;
+                _hasByte = false;
+                return ValueTask.FromResult(1);
+            }
+            return _inner.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private async Task ParseCsvStreamAsync(

@@ -390,7 +390,10 @@ public sealed class ModelBootstrapTests
         Assert.Equal(0, model.Tracks);
 
         var taste = await client.GetAsync("/api/taste");
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, taste.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, taste.StatusCode);
+
+        var rec = await client.PostAsJsonAsync("/api/v1/recommend/similar", new { seedTrackId = 1, limit = 5 });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, rec.StatusCode);
     }
 
     [Fact]

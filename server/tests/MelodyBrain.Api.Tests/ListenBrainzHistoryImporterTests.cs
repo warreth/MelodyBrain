@@ -415,6 +415,129 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         Assert.Equal("cancelled", cancelled.State);
     }
 
+    [Fact]
+    public async Task ListenBrainzIncrementalSync_FetchesMultiplePagesAboveWatermark()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        const long oldWatermark = 1765000000L;
+        _config.SaveListenBrainzWatermark("incuser", oldWatermark);
+
+        // 150 newer listens across 2 pages (desc timestamps spaced 5m apart: page1=100 newest, page2=50 remaining)
+        var allListens = Enumerable.Range(1, 150)
+            .Select(i => new
+            {
+                listened_at = oldWatermark + (151 - i) * 300L,
+                track_metadata = new
+                {
+                    artist_name = track.ArtistName,
+                    track_name = track.Title,
+                    additional_info = new { recording_mbid = track.RecordingMbid },
+                },
+            })
+            .ToList();
+
+        var handler = new MockHandler(req =>
+        {
+            var query = req.RequestUri!.Query;
+            Assert.DoesNotContain("min_ts=", query, StringComparison.Ordinal);
+            var batch = query.Contains("max_ts=", StringComparison.Ordinal)
+                ? allListens.Skip(100).ToArray()
+                : allListens.Take(100).ToArray();
+            return MockHandler.Json(JsonSerializer.Serialize(new { payload = new { listens = batch } }));
+        });
+
+        var importer = NewImporter(handler);
+        var result = await importer.ImportListenBrainzAsync("incuser", maxListens: 0, userToken: null, incremental: true);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(2, result.PagesFetched);
+        Assert.Equal(150, result.Imported);
+        Assert.Equal(oldWatermark + 150 * 300L, _config.GetListenBrainzWatermark("incuser"));
+    }
+
+    [Fact]
+    public async Task ListenBrainz429RetriesCapAtFiveAndCancelledSyncDoesNotAdvanceWatermark()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        const long oldWatermark = 1765000000L;
+        _config.SaveListenBrainzWatermark("rluser", oldWatermark);
+
+        var attempts = 0;
+        var rateLimitedHandler = new MockHandler(_ =>
+        {
+            attempts++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        });
+        var rlImporter = NewImporter(rateLimitedHandler);
+        var rlResult = await rlImporter.ImportListenBrainzAsync("rluser", maxListens: 0, userToken: null, incremental: true);
+
+        Assert.False(rlResult.Ok);
+        Assert.Equal(6, attempts);
+        Assert.Equal(oldWatermark, _config.GetListenBrainzWatermark("rluser"));
+
+        using var cts = new CancellationTokenSource();
+        var page = 0;
+        var cancelHandler = new MockHandler(_ =>
+        {
+            page++;
+            if (page >= 2)
+            {
+                cts.Cancel();
+            }
+            var listens = Enumerable.Range(0, 100).Select(i => new
+            {
+                listened_at = oldWatermark + 10_000L - (page - 1) * 10_000L - i * 10L,
+                track_metadata = new
+                {
+                    artist_name = track.ArtistName,
+                    track_name = track.Title,
+                    additional_info = new { recording_mbid = track.RecordingMbid },
+                },
+            });
+            return MockHandler.Json(JsonSerializer.Serialize(new { payload = new { listens } }));
+        });
+
+        var cancelImporter = NewImporter(cancelHandler);
+        var cancelledResult = await cancelImporter.ImportListenBrainzAsync(
+            "rluser", maxListens: 0, userToken: null, incremental: true, cancellationToken: cts.Token);
+
+        Assert.False(cancelledResult.Ok);
+        Assert.Equal(oldWatermark, _config.GetListenBrainzWatermark("rluser"));
+    }
+
+    [Fact]
+    public async Task SpotifyJsonArrayWithBomStreamsCleanly()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        var importer = NewImporter(new MockHandler(_ => MockHandler.Empty()));
+        var json = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                ts = "2025-03-01T10:00:00Z",
+                master_metadata_track_name = track.Title,
+                master_metadata_album_artist_name = track.ArtistName,
+                ms_played = 210000,
+            },
+            new
+            {
+                ts = "2025-03-01T10:05:00Z",
+                master_metadata_track_name = track.Title,
+                master_metadata_album_artist_name = track.ArtistName,
+                ms_played = 210000,
+            },
+        });
+        var bytesWithBomAndSpace = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("  \n" + json)).ToArray();
+        await using var stream = new MemoryStream(bytesWithBomAndSpace);
+        var result = await importer.ImportFileAsync(stream, "bom-spotify.json");
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(2, result.Imported);
+    }
+
     private static MemoryStream CreateZip(params (string Name, string Text)[] entries)
     {
         var stream = new MemoryStream();

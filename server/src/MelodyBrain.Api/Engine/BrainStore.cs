@@ -176,7 +176,7 @@ internal sealed class SnapshotHolder
 
     public void Retire()
     {
-        Volatile.Write(ref _retired, 1);
+        Interlocked.Exchange(ref _retired, 1);
         if (Volatile.Read(ref _references) == 0)
         {
             DisposeSnapshot();

@@ -1,5 +1,6 @@
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 
 namespace MelodyBrain.Api.Automation;
 
@@ -8,17 +9,21 @@ public sealed class AutomationWorker : BackgroundService
     private readonly AutomationService _automation;
     private readonly AppConfigStore _config;
     private readonly BrainStore _store;
+    private readonly ListeningHistoryService _history;
     private readonly ILogger<AutomationWorker> _logger;
+    private DateTimeOffset _lastPruneAt = DateTimeOffset.MinValue;
 
     public AutomationWorker(
         AutomationService automation,
         AppConfigStore config,
         BrainStore store,
+        ListeningHistoryService history,
         ILogger<AutomationWorker> logger)
     {
         _automation = automation;
         _config = config;
         _store = store;
+        _history = history;
         _logger = logger;
     }
 
@@ -49,12 +54,25 @@ public sealed class AutomationWorker : BackgroundService
             {
                 try
                 {
+                    var now = DateTimeOffset.UtcNow;
+                    if (now - _lastPruneAt >= TimeSpan.FromHours(24))
+                    {
+                        _lastPruneAt = now;
+                        try
+                        {
+                            _history.Prune();
+                        }
+                        catch (Exception pruneException)
+                        {
+                            _logger.LogWarning(pruneException, "Could not prune old listening events");
+                        }
+                    }
+
                     if (!_store.HasModel)
                     {
                         continue;
                     }
                     var config = _config.GetAutomationConfig();
-                    var now = DateTimeOffset.UtcNow;
                     foreach (var task in new[]
                              {
                                  AutomationTaskNames.DiscoverWeekly,

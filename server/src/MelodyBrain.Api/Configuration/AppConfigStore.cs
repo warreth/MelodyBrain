@@ -633,6 +633,25 @@ public sealed partial class AppConfigStore
     public LibraryStatus GetLibraryStatus(string provider)
     {
         using var connection = Open();
+        if (string.Equals(provider, "hub", StringComparison.OrdinalIgnoreCase))
+        {
+            using var hubCmd = connection.CreateCommand();
+            hubCmd.CommandText = """
+                SELECT count(*), count(track_id), max(updated_at)
+                FROM server_library_map
+                """;
+            using var hubReader = hubCmd.ExecuteReader();
+            if (hubReader.Read() && hubReader.GetInt64(0) > 0)
+            {
+                return new LibraryStatus(
+                    provider,
+                    Convert.ToInt32(hubReader.GetInt64(1)),
+                    Convert.ToInt32(hubReader.GetInt64(0)),
+                    hubReader.IsDBNull(2) || !DateTimeOffset.TryParse(hubReader.GetString(2), out var hubUpdated)
+                        ? null
+                        : hubUpdated);
+            }
+        }
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT count(*), count(track_id), max(updated_at)
@@ -1360,7 +1379,7 @@ public sealed partial class AppConfigStore
             command.Transaction = transaction;
             command.CommandText = """
                 SELECT count(*),
-                       coalesce(sum(CASE WHEN source = 'session_live' THEN 1 ELSE 0 END), 0)
+                       coalesce(sum(CASE WHEN source = 'session_live' OR source LIKE 'plugin%' THEN 1 ELSE 0 END), 0)
                 FROM listening_events
                 """;
             using var reader = command.ExecuteReader();

@@ -80,6 +80,68 @@ public sealed class ListeningApiTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task ColdStart_WithoutModel_TasteReturns200_AndPlaylistActionReturns503()
+    {
+        var emptyModelsRoot = Path.Combine(Path.GetTempPath(), $"melodybrain-nomodel-{Guid.NewGuid():N}");
+        var configPath = Path.Combine(Path.GetTempPath(), $"melodybrain-nomodel-cfg-{Guid.NewGuid():N}", "app_config.sqlite");
+        Directory.CreateDirectory(emptyModelsRoot);
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        try
+        {
+            using var noModelFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>()
+                .WithWebHostBuilder(builder =>
+                {
+                    builder.UseSetting("Model:Path", emptyModelsRoot);
+                    builder.UseSetting("Updater:ModelsRoot", emptyModelsRoot);
+                    builder.UseSetting("Updater:ManifestUrl", TestPaths.DevManifest);
+                    builder.UseSetting("Config:Path", configPath);
+                });
+            using var client = noModelFactory.CreateClient();
+
+            var taste = await client.GetAsync("/api/v1/taste");
+            Assert.Equal(HttpStatusCode.OK, taste.StatusCode);
+            var summary = await taste.Content.ReadFromJsonAsync<TasteSummary>();
+            Assert.NotNull(summary);
+            Assert.Equal(0, summary!.TotalEvents);
+
+            await client.PostAsJsonAsync("/api/v1/playlists/sync", new MelodyBrain.Api.Hub.HubPlaylistsSyncRequest
+            {
+                ServerId = "cold-srv",
+                ReplaceAll = true,
+                Playlists =
+                [
+                    new MelodyBrain.Api.Hub.HubPlaylistSyncItem
+                    {
+                        PlaylistId = "cold-pl",
+                        Name = "Cold Mix",
+                        Tracks =
+                        [
+                            new MelodyBrain.Api.Hub.HubPlaylistTrackInput { ServerItemId = "c1", Artist = "Daft Punk", Title = "One More Time" },
+                        ],
+                    },
+                ],
+            });
+            var act = await client.PostAsJsonAsync("/api/v1/playlists/extend", new MelodyBrain.Api.Hub.HubPlaylistActionRequest
+            {
+                ServerId = "cold-srv",
+                PlaylistId = "cold-pl",
+                Limit = 5,
+            });
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, act.StatusCode);
+        }
+        finally
+        {
+            foreach (var dir in new[] { emptyModelsRoot, Path.GetDirectoryName(configPath) })
+            {
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                {
+                    try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task PersonalizationSettingsRoundTrip()
     {
         var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings

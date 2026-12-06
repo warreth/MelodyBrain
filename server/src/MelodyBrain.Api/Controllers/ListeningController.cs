@@ -35,8 +35,19 @@ public sealed class ListeningController : ControllerBase
     [ProducesResponseType(typeof(TasteSummary), StatusCodes.Status200OK)]
     public ActionResult<TasteSummary> Taste()
     {
-        using var lease = _store.Acquire();
-        return Ok(_history.GetTasteSummary(lease.Snapshot));
+        if (!_store.HasModel)
+        {
+            return Ok(_history.GetTasteSummary(null));
+        }
+        try
+        {
+            using var lease = _store.Acquire();
+            return Ok(_history.GetTasteSummary(lease.Snapshot));
+        }
+        catch (ModelNotInstalledException)
+        {
+            return Ok(_history.GetTasteSummary(null));
+        }
     }
 
     [HttpGet("taste/events")]
@@ -107,8 +118,8 @@ public sealed class ListeningController : ControllerBase
     public ActionResult<HistoryImportStatus> CancelImport() => Ok(_jobs.Cancel());
 
     [HttpPost("history/import/upload")]
-    [RequestSizeLimit(262_144_000)]
-    [RequestFormLimits(MultipartBodyLengthLimit = 262_144_000)]
+    [RequestSizeLimit(277_872_640)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 277_872_640)]
     [ProducesResponseType(typeof(HistoryImportResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<HistoryImportResult>> ImportUpload(

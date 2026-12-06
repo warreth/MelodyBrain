@@ -531,14 +531,15 @@ public sealed class HubService
             };
         }
 
+        var familiarity = request.FamiliarityMix ?? 20;
         var weekly = _recommendations.DiscoverWeekly(new DiscoverWeeklyRequest
         {
             History = history,
             Limit = Math.Clamp(request.Limit, 1, 100),
             Adventure = request.Adventure,
             GenreFilter = request.GenreFilter,
-            ExcludeLibrary = true,
-            FamiliarityMix = request.FamiliarityMix ?? 20,
+            ExcludeLibrary = !request.LibraryOnly && familiarity == 0,
+            FamiliarityMix = request.LibraryOnly ? 100 : familiarity,
             UsePersonalization = settings.PersonalizationEnabled,
             LibraryTrackIds = libraryIds,
         });
@@ -593,8 +594,13 @@ public sealed class HubService
             .ToList();
         var existingTrackIds = new HashSet<long>(seedIds);
 
+        if (!_store.HasModel)
+        {
+            throw new ModelNotInstalledException(_store.InitialPath);
+        }
+
         var recItems = new List<RecommendationItem>();
-        if (request.SelectedTrackIds is { Count: > 0 } && _store.HasModel)
+        if (request.SelectedTrackIds is { Count: > 0 })
         {
             using var lease = _store.Acquire();
             var byId = lease.Snapshot.GetTracksByIds(request.SelectedTrackIds);
@@ -622,7 +628,7 @@ public sealed class HubService
                 });
             }
         }
-        else if (seedIds.Count > 0 && _store.HasModel)
+        else if (seedIds.Count > 0)
         {
             var requestedLimit = actionType == "smart_shuffle"
                 ? Math.Min(120, Math.Max(4, (int)Math.Ceiling(existing.Count / (double)Math.Clamp(request.InsertEvery, 1, 20)) + 4))
@@ -644,6 +650,12 @@ public sealed class HubService
                 .Where(item => !existingTrackIds.Contains(item.TrackId))
                 .Take(requestedLimit)
                 .ToList();
+        }
+        else
+        {
+            throw new RecommendationException(
+                "None of the tracks in this playlist matched the current model yet.",
+                400);
         }
 
         var addedLibrary = new List<HubPlaylistActionTrackDto>();
@@ -869,46 +881,75 @@ public sealed class HubService
             previousTracks = new List<StoredPlaylistTrack>();
         }
 
-        _config.MarkPlaylistSnapshotUndone(snapshotId);
+        if (!_config.MarkPlaylistSnapshotUndone(snapshotId))
+        {
+            throw new RecommendationException("This playlist change was already undone.", 409);
+        }
 
-        string pendingActionId;
+        var cancelledCount = _config.CancelPendingActionsForSnapshot(snapshotId);
+        var pendingActionId = string.Empty;
+        string message;
+
         if (snapshot.Mode == "create_copy")
         {
-            pendingActionId = _config.QueuePluginAction(
-                snapshot.ServerId,
-                snapshot.SnapshotId,
-                "delete_playlist",
-                new
-                {
-                    snapshotId = snapshot.SnapshotId,
-                    playlistId = snapshot.TargetPlaylistId,
-                    name = snapshot.TargetPlaylistName,
-                });
             if (!string.IsNullOrWhiteSpace(snapshot.TargetPlaylistId))
             {
                 _config.DeleteServerPlaylist(snapshot.ServerId, snapshot.TargetPlaylistId);
             }
+
+            if (cancelledCount > 0)
+            {
+                message = $"Cancelled pending creation of '{snapshot.TargetPlaylistName}'.";
+            }
+            else if (!string.IsNullOrWhiteSpace(snapshot.TargetPlaylistId)
+                     && !snapshot.TargetPlaylistId.StartsWith("mb-", StringComparison.Ordinal))
+            {
+                pendingActionId = _config.QueuePluginAction(
+                    snapshot.ServerId,
+                    snapshot.SnapshotId,
+                    "delete_playlist",
+                    new
+                    {
+                        snapshotId = snapshot.SnapshotId,
+                        playlistId = snapshot.TargetPlaylistId,
+                        name = snapshot.TargetPlaylistName,
+                    });
+                message = $"Queued removal of '{snapshot.TargetPlaylistName}'.";
+            }
+            else
+            {
+                message = $"Marked '{snapshot.TargetPlaylistName}' for removal once creation finishes.";
+            }
         }
         else
         {
-            pendingActionId = _config.QueuePluginAction(
-                snapshot.ServerId,
-                snapshot.SnapshotId,
-                "replace_playlist_tracks",
-                new
-                {
-                    snapshotId = snapshot.SnapshotId,
-                    playlistId = snapshot.SourcePlaylistId,
-                    name = snapshot.SourcePlaylistName,
-                    trackIds = previousTracks.Select(t => t.ServerItemId).ToList(),
-                    tracks = previousTracks,
-                });
             _config.UpsertServerPlaylist(new StoredPlaylistDetail(
                 snapshot.ServerId,
                 snapshot.SourcePlaylistId,
                 snapshot.SourcePlaylistName,
                 DateTimeOffset.UtcNow,
                 previousTracks));
+
+            if (cancelledCount > 0)
+            {
+                message = $"Cancelled pending update to '{snapshot.SourcePlaylistName}'.";
+            }
+            else
+            {
+                pendingActionId = _config.QueuePluginAction(
+                    snapshot.ServerId,
+                    snapshot.SnapshotId,
+                    "replace_playlist_tracks",
+                    new
+                    {
+                        snapshotId = snapshot.SnapshotId,
+                        playlistId = snapshot.SourcePlaylistId,
+                        name = snapshot.SourcePlaylistName,
+                        trackIds = previousTracks.Select(t => t.ServerItemId).ToList(),
+                        tracks = previousTracks,
+                    });
+                message = $"Queued restore of '{snapshot.SourcePlaylistName}' ({previousTracks.Count} tracks).";
+            }
         }
 
         return new HubUndoResponse
@@ -917,9 +958,7 @@ public sealed class HubService
             SnapshotId = snapshot.SnapshotId,
             PendingActionId = pendingActionId,
             Undone = true,
-            Message = snapshot.Mode == "create_copy"
-                ? $"Queued removal of '{snapshot.TargetPlaylistName}'."
-                : $"Queued restore of '{snapshot.SourcePlaylistName}' ({previousTracks.Count} tracks).",
+            Message = message,
         };
     }
 

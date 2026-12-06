@@ -33,7 +33,7 @@ public sealed class BrainSnapshot : IDisposable
             .Select(name => new FileInfo(Path.Combine(rootPath, name)).Length)
             .Sum();
         _connectionString =
-            $"Data Source={Path.Combine(rootPath, "brain.sqlite")};Mode=ReadOnly;Pooling=True;Default Timeout=5";
+            $"Data Source={Path.Combine(rootPath, "brain.sqlite")};Mode=ReadOnly;Pooling=False;Default Timeout=5";
     }
 
     public static BrainSnapshot Load(string path)

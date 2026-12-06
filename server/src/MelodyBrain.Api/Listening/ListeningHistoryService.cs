@@ -370,7 +370,7 @@ public sealed class ListeningHistoryService
         return profile;
     }
 
-    public TasteSummary GetTasteSummary(BrainSnapshot snapshot)
+    public TasteSummary GetTasteSummary(BrainSnapshot? snapshot)
     {
         var settings = _config.GetSettings();
         var events = _config.ListListeningEvents(1000);
@@ -379,26 +379,34 @@ public sealed class ListeningHistoryService
         var hourCounts = events.GroupBy(item => ListeningEventClassifier.DayPart(item.HourOfDay))
             .OrderByDescending(group => group.Count())
             .FirstOrDefault();
-        var positiveTrackIds = events
-            .Where(item => item.TrackId is not null && item.EventType is
-                ListeningEventTypes.Completed or ListeningEventTypes.Replayed or ListeningEventTypes.SyncedPlay)
-            .Select(item => item.TrackId!.Value)
-            .Distinct()
-            .Take(500)
-            .ToList();
-        var tracks = snapshot.GetTracksByIds(positiveTrackIds);
         var tagCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var track in tracks.Values)
+        IReadOnlyDictionary<long, TrackRecord> feedbackTracks;
+        if (snapshot is not null)
         {
-            foreach (var tag in (track.Tags ?? string.Empty)
-                         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            var positiveTrackIds = events
+                .Where(item => item.TrackId is not null && item.EventType is
+                    ListeningEventTypes.Completed or ListeningEventTypes.Replayed or ListeningEventTypes.SyncedPlay)
+                .Select(item => item.TrackId!.Value)
+                .Distinct()
+                .Take(500)
+                .ToList();
+            var tracks = snapshot.GetTracksByIds(positiveTrackIds);
+            foreach (var track in tracks.Values)
             {
-                tagCounts[tag] = tagCounts.GetValueOrDefault(tag) + 1;
+                foreach (var tag in (track.Tags ?? string.Empty)
+                             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    tagCounts[tag] = tagCounts.GetValueOrDefault(tag) + 1;
+                }
             }
-        }
 
-        var feedbackTracks = snapshot.GetTracksByIds(
-            feedback.Where(item => item.TrackId is not null).Select(item => item.TrackId!.Value));
+            feedbackTracks = snapshot.GetTracksByIds(
+                feedback.Where(item => item.TrackId is not null).Select(item => item.TrackId!.Value));
+        }
+        else
+        {
+            feedbackTracks = new Dictionary<long, TrackRecord>();
+        }
         var feedbackResponses = feedback.Select(item =>
         {
             var track = item.TrackId is { } id && feedbackTracks.TryGetValue(id, out var value) ? value : null;

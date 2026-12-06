@@ -450,4 +450,155 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         var restoredBody = await restored.Content.ReadFromJsonAsync<HubSimilarResponse>();
         Assert.Contains(restoredBody!.Items, item => item.TrackId == firstRec.TrackId);
     }
+
+    [Fact]
+    public async Task UndoBeforePoll_CancelsPendingCreate_AndLeasingPreventsDuplicates()
+    {
+        var serverId = "jf-lease-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Lease Server",
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/playlists/sync", new HubPlaylistsSyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Playlists =
+            [
+                new HubPlaylistSyncItem
+                {
+                    PlaylistId = "pl-lease",
+                    Name = "Lease Mix",
+                    Tracks =
+                    [
+                        new HubPlaylistTrackInput { ServerItemId = "srv-94", TrackId = 94, Artist = "Daft Punk", Title = "One More Time" },
+                    ],
+                },
+            ],
+        });
+
+        // 1. Create copy, undo BEFORE plugin polls -> cancels pending action with no phantom mb-... delete
+        var ext1Res = await _client.PostAsJsonAsync("/api/v1/playlists/extend", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-lease",
+            Limit = 3,
+            PreviewOnly = false,
+        });
+        ext1Res.EnsureSuccessStatusCode();
+        var ext1 = await ext1Res.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+        Assert.StartsWith("mb-", ext1!.TargetPlaylistId);
+
+        var undoBeforePollRes = await _client.PostAsync($"/api/v1/playlists/actions/{ext1.SnapshotId}/undo", null);
+        undoBeforePollRes.EnsureSuccessStatusCode();
+        var undoBeforePoll = await undoBeforePollRes.Content.ReadFromJsonAsync<HubUndoResponse>();
+        Assert.True(undoBeforePoll!.Undone);
+        Assert.True(string.IsNullOrEmpty(undoBeforePoll.PendingActionId));
+
+        var pendingNone = await _client.GetFromJsonAsync<List<PluginPendingActionDto>>(
+            $"/api/v1/plugins/{serverId}/pending-actions");
+        Assert.Empty(pendingNone!);
+
+        // 2. Second copy polled twice in a row -> leased only once; completing rekeys placeholder mb-... ID
+        var ext2Res = await _client.PostAsJsonAsync("/api/v1/playlists/extend", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-lease",
+            Limit = 3,
+            PreviewOnly = false,
+        });
+        ext2Res.EnsureSuccessStatusCode();
+        var ext2 = await ext2Res.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+
+        var firstPoll = await _client.GetFromJsonAsync<List<PluginPendingActionDto>>(
+            $"/api/v1/plugins/{serverId}/pending-actions");
+        Assert.Single(firstPoll!);
+        Assert.Equal(ext2!.PendingActionId, firstPoll![0].Id);
+
+        var secondImmediatePoll = await _client.GetFromJsonAsync<List<PluginPendingActionDto>>(
+            $"/api/v1/plugins/{serverId}/pending-actions");
+        Assert.Empty(secondImmediatePoll!);
+
+        // Also test lease expiry directly through AppConfigStore
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+        Assert.Single(config.ListPendingPluginActions(serverId, TimeSpan.FromSeconds(-1)));
+
+        var complete = await _client.PostAsJsonAsync(
+            $"/api/v1/plugins/{serverId}/actions/{ext2.PendingActionId}/complete",
+            new PluginActionCompleteRequest { Ok = true, TargetPlaylistId = "real-pl-99" });
+        complete.EnsureSuccessStatusCode();
+
+        var rekeyed = config.GetServerPlaylist("real-pl-99", serverId);
+        Assert.NotNull(rekeyed);
+        Assert.Null(config.GetServerPlaylist(ext2.TargetPlaylistId, serverId));
+    }
+
+    [Fact]
+    public async Task PlaylistAction_ZeroSeeds_Returns400_AndLibraryAndEventCountsWork()
+    {
+        var serverId = "nd-status-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "navidrome",
+            ServerName = "Status Navidrome",
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "nd-1", Artist = "Daft Punk", Title = "One More Time" },
+            ],
+        });
+
+        var libStatus = await _client.GetAsync("/api/library/status");
+        libStatus.EnsureSuccessStatusCode();
+        using var libDoc = JsonDocument.Parse(await libStatus.Content.ReadAsStringAsync());
+        Assert.True(libDoc.RootElement.GetProperty("total").GetInt32() >= 1);
+
+        await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+        {
+            ServerId = serverId,
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            EventType = "completed",
+            DurationSeconds = 320,
+            ListenedSeconds = 300,
+        });
+        var taste = await _client.GetFromJsonAsync<TasteSummary>("/api/v1/taste");
+        Assert.True(taste!.LivePlays >= 1);
+
+        await _client.PostAsJsonAsync("/api/v1/playlists/sync", new HubPlaylistsSyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Playlists =
+            [
+                new HubPlaylistSyncItem
+                {
+                    PlaylistId = "pl-unmatched",
+                    Name = "Unknown Tracks Only",
+                    Tracks =
+                    [
+                        new HubPlaylistTrackInput { ServerItemId = "u-1", Artist = "Unknown Artist 999", Title = "Unknown Song 999" },
+                    ],
+                },
+            ],
+        });
+
+        var extZeroSeeds = await _client.PostAsJsonAsync("/api/v1/playlists/extend", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-unmatched",
+            Limit = 5,
+            PreviewOnly = false,
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, extZeroSeeds.StatusCode);
+    }
 }

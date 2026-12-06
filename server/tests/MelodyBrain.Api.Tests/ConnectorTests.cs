@@ -69,6 +69,10 @@ public sealed class ConnectorTests
             return path switch
             {
                 "/System/Info" => MockHandler.Json("{\"Version\":\"10.9.0\"}"),
+                "/Items" when request.RequestUri!.Query.Contains("IncludeItemTypes=Playlist", StringComparison.Ordinal)
+                    => MockHandler.Json("""
+                    {"Items":[{"Id":"p1","Name":"Drive","ChildCount":2}]}
+                    """),
                 "/Items" => MockHandler.Json("""
                     {"Items":[
                       {"Id":"jf1","Name":"One More Time","AlbumArtist":"Daft Punk","Album":"Discovery",
@@ -79,10 +83,6 @@ public sealed class ConnectorTests
                     ],"TotalRecordCount":2}
                     """),
                 "/Playlists" when request.Method == HttpMethod.Post => MockHandler.Json("{\"Id\":\"p2\"}", HttpStatusCode.OK),
-                "/Items" when request.RequestUri!.Query.Contains("IncludeItemTypes=Playlist", StringComparison.Ordinal)
-                    => MockHandler.Json("""
-                    {"Items":[{"Id":"p1","Name":"Drive","ChildCount":2}]}
-                    """),
                 "/Playlists/p1/Items" => MockHandler.Json("""
                     {"Items":[
                       {"Id":"jf1","PlaylistItemId":"entry1","Name":"One More Time","AlbumArtist":"Daft Punk"},

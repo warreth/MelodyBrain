@@ -85,7 +85,7 @@ func TestRecommendSimilarMapsInLibraryAndPrefetchCount(t *testing.T) {
 	}
 }
 
-func TestPlaybackReportClassifiesEarlyMidCompletedWithoutThrowing(t *testing.T) {
+func TestPlaybackReportClassifiesSkipsWithoutDuplicateComplete(t *testing.T) {
 	var events []EventInput
 	adapter := NewAdapter(HostDeps{
 		ReadConfig: testConfig(nil),
@@ -101,6 +101,11 @@ func TestPlaybackReportClassifiesEarlyMidCompletedWithoutThrowing(t *testing.T) 
 
 	track := TrackEventInput{ID: "tr-1", Artist: "Boards of Canada", Title: "Roygbiv", DurationSeconds: 150}
 
+	// Verify pure stop classifier behavior directly
+	if got := ClassifyPlaybackStop(130, 150); got != "completed" {
+		t.Fatalf("expected ClassifyPlaybackStop to return completed, got %s", got)
+	}
+
 	// Instant skip (<4s) is ignored
 	adapter.ForwardPlaybackReport("alice", track, "stopped", 2000, 1700000000)
 	// Active playing report is ignored until stopped/expired
@@ -109,11 +114,13 @@ func TestPlaybackReportClassifiesEarlyMidCompletedWithoutThrowing(t *testing.T) 
 	adapter.ForwardPlaybackReport("alice", track, "stopped", 12000, 1700000020)
 	// Mid skip (60s of 150s = 40%)
 	adapter.ForwardPlaybackReport("alice", track, "stopped", 60000, 1700000040)
-	// Completed (130s of 150s = 86%)
+	// Completed in PlaybackReport (130s of 150s = 86%) is skipped so ForwardScrobble stays single source of truth
 	adapter.ForwardPlaybackReport("alice", track, "expired", 130000, 1700000060)
+	// ForwardScrobble sends the single completed event
+	adapter.ForwardScrobble("alice", track, 1700000061)
 
 	if len(events) != 3 {
-		t.Fatalf("expected 3 recorded events, got %d (%+v)", len(events), events)
+		t.Fatalf("expected 3 recorded events (early_skip, mid_skip, completed), got %d (%+v)", len(events), events)
 	}
 	if events[0].EventType != "early_skip" || events[1].EventType != "mid_skip" || events[2].EventType != "completed" {
 		t.Fatalf("unexpected classification sequence: %s, %s, %s", events[0].EventType, events[1].EventType, events[2].EventType)
@@ -176,6 +183,116 @@ func TestSyncAllAndPendingActionsNeverCallScan(t *testing.T) {
 	}
 	if len(hubPaths) < 6 {
 		t.Fatalf("expected hub API calls for register, library, playlists, favorites, pending-actions, complete; got %v", hubPaths)
+	}
+}
+
+func TestSubsonicFailedStatusDoesNotWipeHubStateAndReportsActionErrors(t *testing.T) {
+	var hubCalls []string
+	var completedReqs []ActionCompleteRequest
+
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(map[string]string{"server_id": "nd/special id"}),
+		ListUsers:  func() ([]string, error) { return []string{"alice"}, nil },
+		CallSubsonic: func(uri string) (string, error) {
+			switch {
+			case strings.HasPrefix(uri, "getAlbumList2"):
+				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylists"):
+				return `{"subsonic-response":{"status":"failed","error":{"code":50,"message":"permission denied"}}}`, nil
+			case strings.HasPrefix(uri, "getStarred2"):
+				return `{"subsonic-response":{"status":"failed","error":{"code":70,"message":"data unavailable"}}}`, nil
+			case strings.HasPrefix(uri, "createPlaylist?"):
+				return `{"subsonic-response":{"status":"failed","error":{"code":50,"message":"cannot create playlist"}}}`, nil
+			default:
+				return `{"subsonic-response":{"status":"failed"}}`, nil
+			}
+		},
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			hubCalls = append(hubCalls, req.Method+" "+req.URL)
+			if strings.HasSuffix(req.URL, "/pending-actions") {
+				return &HTTPResponseData{
+					StatusCode: 200,
+					Body:       []byte(`[{"id":"act/1","serverId":"nd/special id","actionType":"create_playlist","payload":{"name":"Fail Mix","trackIds":["s-1"]}}]`),
+				}, nil
+			}
+			if strings.Contains(req.URL, "/complete") {
+				var c ActionCompleteRequest
+				_ = json.Unmarshal(req.Body, &c)
+				completedReqs = append(completedReqs, c)
+			}
+			return &HTTPResponseData{StatusCode: 200, Body: []byte(`{"ok":true}`)}, nil
+		},
+	})
+
+	adapter.SyncAll()
+	adapter.ProcessPendingActions()
+
+	for _, call := range hubCalls {
+		if strings.Contains(call, "/playlists/sync") || strings.Contains(call, "/favorites/sync") {
+			t.Fatalf("failed Subsonic read must NOT wipe Hub state: %s", call)
+		}
+	}
+	if !strings.Contains(strings.Join(hubCalls, "\n"), "/plugins/nd%2Fspecial%20id/actions/act%2F1/complete") {
+		t.Fatalf("expected URL-escaped path segments in hub calls, got %v", hubCalls)
+	}
+	if len(completedReqs) != 1 || completedReqs[0].Ok || !strings.Contains(completedReqs[0].Error, "cannot create playlist") {
+		t.Fatalf("expected action completion Ok=false with error message, got %+v", completedReqs)
+	}
+}
+
+func TestUpsertPlaylistCreatesAndUpdatesExistingPlaylist(t *testing.T) {
+	var createdCalls []string
+	var updatedCalls []string
+	var completed []ActionCompleteRequest
+
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(nil),
+		ListUsers:  func() ([]string, error) { return []string{"alice"}, nil },
+		CallSubsonic: func(uri string) (string, error) {
+			switch {
+			case strings.HasPrefix(uri, "getPlaylists"):
+				return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-existing","name":"MelodyBrain Discover Weekly"}]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylist?"):
+				return `{"subsonic-response":{"status":"ok","playlist":{"id":"pl-existing","name":"MelodyBrain Discover Weekly","entry":[{"id":"old-1"}]}}}`, nil
+			case strings.HasPrefix(uri, "updatePlaylist?"):
+				updatedCalls = append(updatedCalls, uri)
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			case strings.HasPrefix(uri, "createPlaylist?"):
+				createdCalls = append(createdCalls, uri)
+				return `{"subsonic-response":{"status":"ok","playlist":{"id":"pl-new-dm"}}}`, nil
+			default:
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			}
+		},
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			if strings.HasSuffix(req.URL, "/pending-actions") {
+				return &HTTPResponseData{
+					StatusCode: 200,
+					Body: []byte(`[
+						{"id":"u1","serverId":"nd-test","actionType":"upsert_playlist","payload":{"name":"MelodyBrain Discover Weekly","trackIds":["s-1","s-2"]}},
+						{"id":"u2","serverId":"nd-test","actionType":"upsert_playlist","payload":{"name":"MelodyBrain Daily Mix 1","trackIds":["s-3"]}}
+					]`),
+				}, nil
+			}
+			if strings.Contains(req.URL, "/complete") {
+				var c ActionCompleteRequest
+				_ = json.Unmarshal(req.Body, &c)
+				completed = append(completed, c)
+			}
+			return &HTTPResponseData{StatusCode: 200, Body: []byte(`{"ok":true}`)}, nil
+		},
+	})
+
+	adapter.ProcessPendingActions()
+
+	if len(updatedCalls) != 1 || !strings.Contains(updatedCalls[0], "playlistId=pl-existing") {
+		t.Fatalf("expected existing playlist update, got %v", updatedCalls)
+	}
+	if len(createdCalls) != 1 || !strings.Contains(createdCalls[0], "name=MelodyBrain+Daily+Mix+1") {
+		t.Fatalf("expected new playlist creation, got %v", createdCalls)
+	}
+	if len(completed) != 2 || completed[0].TargetPlaylistId != "pl-existing" || completed[1].TargetPlaylistId != "pl-new-dm" {
+		t.Fatalf("unexpected completion results: %+v", completed)
 	}
 }
 

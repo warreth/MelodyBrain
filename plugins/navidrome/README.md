@@ -23,6 +23,7 @@ Ultra-thin WebAssembly (`.ndp`) plugin for Navidrome's official plugin system.
 ## Current Navidrome WASM Platform Limits
 
 - **No library deletion webhook**: Navidrome's PDK scheduler pulls read-only album lists periodically (`*/30 * * * *`) with `replaceAll: true` rather than listening to file deletion events.
+- **Primary user scope for playlists**: Navidrome's WASM Subsonic PDK does not provide per-request caller context inside scheduled callbacks, so playlist syncs and pending Hub playlist actions (`create_playlist`, `replace_playlist_tracks`, `upsert_playlist`, `delete_playlist`) run under the first Navidrome user returned by `ListUsers` (favorites still sync per user via `getStarred2?u=<user>`).
 - **Network host approvals**: When running MelodyBrain on a private Docker/LAN IP, approve the HTTP host permission inside Navidrome's plugin settings UI or `navidrome plugin edit melodybrain`.
 
 ## Build & Test

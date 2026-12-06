@@ -206,7 +206,7 @@ func (a *Adapter) ForwardScrobble(username string, track TrackEventInput, unixTi
 	}
 }
 
-// ForwardPlaybackReport classifies real stop/expire reports into early_skip, mid_skip, or completed.
+// ForwardPlaybackReport forwards early_skip and mid_skip stops cleanly while letting ForwardScrobble handle completed plays (avoiding duplicate completes).
 func (a *Adapter) ForwardPlaybackReport(username string, track TrackEventInput, state string, positionMs int64, unixTimestamp int64) {
 	cfg, client := a.loadConfigAndClient()
 	if !cfg.EnableScrobbling {
@@ -224,6 +224,10 @@ func (a *Adapter) ForwardPlaybackReport(username string, track TrackEventInput, 
 	}
 	durSec := int32(track.DurationSeconds)
 	eventType := ClassifyPlaybackStop(listenedSec, durSec)
+	if eventType == "completed" {
+		// Navidrome invokes Scrobble separately for completed plays; skip here to avoid double-counting.
+		return
+	}
 
 	playedAt := time.Unix(unixTimestamp, 0).UTC()
 	if unixTimestamp <= 0 {
@@ -273,6 +277,10 @@ func ClassifyPlaybackStop(listenedSec, durationSec int32) string {
 type subsonicEnvelope struct {
 	Response struct {
 		Status     string `json:"status"`
+		Error      *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 		AlbumList2 struct {
 			Album []struct {
 				ID   string `json:"id"`
@@ -310,6 +318,22 @@ type subsonicSong struct {
 	ISRC          string `json:"isrc"`
 }
 
+func decodeSubsonic(raw string, out *subsonicEnvelope) error {
+	if err := json.Unmarshal([]byte(raw), out); err != nil {
+		return err
+	}
+	if !strings.EqualFold(out.Response.Status, "ok") {
+		if out.Response.Error != nil && out.Response.Error.Message != "" {
+			return fmt.Errorf("subsonic error %d: %s", out.Response.Error.Code, out.Response.Error.Message)
+		}
+		if out.Response.Status == "" {
+			return fmt.Errorf("subsonic response missing status")
+		}
+		return fmt.Errorf("subsonic error: status=%s", out.Response.Status)
+	}
+	return nil
+}
+
 // SyncAll pushes read-only library metadata, playlists, and favorites to MelodyBrain without triggering any library scans.
 func (a *Adapter) SyncAll() {
 	cfg, client := a.loadConfigAndClient()
@@ -325,11 +349,12 @@ func (a *Adapter) SyncAll() {
 	}
 	primaryUser := users[0]
 
-	// 1. Sync library tracks cleanly by paging getAlbumList2 (bounded batches).
+	// 1. Sync library tracks cleanly by paging getAlbumList2 (bounded batches up to 500 pages / 50k albums).
 	const pageSize = 100
+	const maxPages = 500
 	offset := 0
 	replaceAll := true
-	for page := 0; page < 50; page++ {
+	for page := 0; page < maxPages; page++ {
 		rawList, err := a.deps.CallSubsonic(fmt.Sprintf(
 			"getAlbumList2?type=alphabeticalByName&size=%d&offset=%d&u=%s",
 			pageSize, offset, url.QueryEscape(primaryUser),
@@ -339,7 +364,20 @@ func (a *Adapter) SyncAll() {
 			break
 		}
 		var env subsonicEnvelope
-		if err := json.Unmarshal([]byte(rawList), &env); err != nil || len(env.Response.AlbumList2.Album) == 0 {
+		if err := decodeSubsonic(rawList, &env); err != nil {
+			a.warn(fmt.Sprintf("subsonic getAlbumList2 returned error: %v", err))
+			break
+		}
+		if len(env.Response.AlbumList2.Album) == 0 {
+			if page == 0 {
+				if err := client.SyncLibrary(LibrarySyncRequest{
+					ServerId:   cfg.ServerID,
+					ReplaceAll: true,
+					Items:      []LibraryItemInput{},
+				}); err != nil {
+					a.warn(fmt.Sprintf("hub empty library sync failed: %v", err))
+				}
+			}
 			break
 		}
 
@@ -353,7 +391,7 @@ func (a *Adapter) SyncAll() {
 				continue
 			}
 			var albEnv subsonicEnvelope
-			if err := json.Unmarshal([]byte(rawAlb), &albEnv); err != nil {
+			if err := decodeSubsonic(rawAlb, &albEnv); err != nil {
 				continue
 			}
 			for _, s := range albEnv.Response.Album.Song {
@@ -388,14 +426,21 @@ func (a *Adapter) SyncAll() {
 		if len(env.Response.AlbumList2.Album) < pageSize {
 			break
 		}
+		if page == maxPages-1 {
+			a.warn("subsonic album catalog reached 500 pages (50000 albums); remaining albums skipped")
+		}
 		offset += pageSize
 	}
 
 	// 2. Sync playlists.
 	rawPls, err := a.deps.CallSubsonic(fmt.Sprintf("getPlaylists?u=%s", url.QueryEscape(primaryUser)))
-	if err == nil {
+	if err != nil {
+		a.warn(fmt.Sprintf("subsonic getPlaylists failed: %v", err))
+	} else {
 		var plsEnv subsonicEnvelope
-		if json.Unmarshal([]byte(rawPls), &plsEnv) == nil {
+		if err := decodeSubsonic(rawPls, &plsEnv); err != nil {
+			a.warn(fmt.Sprintf("subsonic getPlaylists returned error: %v", err))
+		} else {
 			syncPls := make([]PlaylistSyncItem, 0, len(plsEnv.Response.Playlists.Playlist))
 			for _, p := range plsEnv.Response.Playlists.Playlist {
 				rawPl, err := a.deps.CallSubsonic(fmt.Sprintf(
@@ -406,7 +451,7 @@ func (a *Adapter) SyncAll() {
 					continue
 				}
 				var plEnv subsonicEnvelope
-				if json.Unmarshal([]byte(rawPl), &plEnv) != nil {
+				if err := decodeSubsonic(rawPl, &plEnv); err != nil {
 					continue
 				}
 				tracks := make([]PlaylistTrackInput, 0, len(plEnv.Response.Playlist.Entry))
@@ -439,10 +484,12 @@ func (a *Adapter) SyncAll() {
 	for _, uname := range users {
 		rawStar, err := a.deps.CallSubsonic(fmt.Sprintf("getStarred2?u=%s", url.QueryEscape(uname)))
 		if err != nil {
+			a.warn(fmt.Sprintf("subsonic getStarred2 failed for user '%s': %v", uname, err))
 			continue
 		}
 		var starEnv subsonicEnvelope
-		if json.Unmarshal([]byte(rawStar), &starEnv) != nil {
+		if err := decodeSubsonic(rawStar, &starEnv); err != nil {
+			a.warn(fmt.Sprintf("subsonic getStarred2 returned error for user '%s': %v", uname, err))
 			continue
 		}
 		favs := make([]PlaylistTrackInput, 0, len(starEnv.Response.Starred2.Song))
@@ -517,52 +564,39 @@ func (a *Adapter) ProcessPendingActions() {
 func (a *Adapter) applyPlaylistAction(username, actionType string, p PendingActionPayload) (string, error) {
 	switch actionType {
 	case "create_playlist":
-		q := url.Values{}
-		q.Set("name", p.Name)
-		q.Set("u", username)
-		for _, id := range p.TrackIds {
-			if strings.TrimSpace(id) != "" {
-				q.Add("songId", id)
-			}
-		}
-		raw, err := a.deps.CallSubsonic("createPlaylist?" + q.Encode())
-		if err != nil {
-			return "", err
-		}
-		var env subsonicEnvelope
-		if json.Unmarshal([]byte(raw), &env) == nil && env.Response.Playlist.ID != "" {
-			return env.Response.Playlist.ID, nil
-		}
-		return p.PlaylistId, nil
+		return a.createSubsonicPlaylist(username, p.Name, p.TrackIds)
 
 	case "replace_playlist_tracks":
-		rawPl, err := a.deps.CallSubsonic(fmt.Sprintf(
-			"getPlaylist?id=%s&u=%s",
-			url.QueryEscape(p.PlaylistId), url.QueryEscape(username),
-		))
+		return a.replaceSubsonicPlaylistTracks(username, p.PlaylistId, p.TrackIds)
+
+	case "upsert_playlist":
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = "MelodyBrain Mix"
+		}
+		rawPls, err := a.deps.CallSubsonic(fmt.Sprintf("getPlaylists?u=%s", url.QueryEscape(username)))
 		if err != nil {
 			return "", err
 		}
-		var env subsonicEnvelope
-		if err := json.Unmarshal([]byte(rawPl), &env); err != nil {
+		var plsEnv subsonicEnvelope
+		if err := decodeSubsonic(rawPls, &plsEnv); err != nil {
 			return "", err
 		}
-
-		q := url.Values{}
-		q.Set("playlistId", p.PlaylistId)
-		q.Set("u", username)
-		for idx := range env.Response.Playlist.Entry {
-			q.Add("songIndexToRemove", strconv.Itoa(idx))
-		}
-		for _, id := range p.TrackIds {
-			if strings.TrimSpace(id) != "" {
-				q.Add("songIdToAdd", id)
+		var matchedID string
+		for _, existing := range plsEnv.Response.Playlists.Playlist {
+			if (strings.TrimSpace(p.PlaylistId) != "" && existing.ID == strings.TrimSpace(p.PlaylistId)) ||
+				strings.EqualFold(existing.Name, name) {
+				matchedID = existing.ID
+				break
 			}
 		}
-		if _, err := a.deps.CallSubsonic("updatePlaylist?" + q.Encode()); err != nil {
-			return "", err
+		if matchedID != "" {
+			return a.replaceSubsonicPlaylistTracks(username, matchedID, p.TrackIds)
 		}
-		return p.PlaylistId, nil
+		if len(p.TrackIds) == 0 {
+			return "", nil
+		}
+		return a.createSubsonicPlaylist(username, name, p.TrackIds)
 
 	case "delete_playlist":
 		if strings.TrimSpace(p.PlaylistId) == "" {
@@ -571,10 +605,72 @@ func (a *Adapter) applyPlaylistAction(username, actionType string, p PendingActi
 		q := url.Values{}
 		q.Set("id", p.PlaylistId)
 		q.Set("u", username)
-		_, err := a.deps.CallSubsonic("deletePlaylist?" + q.Encode())
-		return p.PlaylistId, err
+		raw, err := a.deps.CallSubsonic("deletePlaylist?" + q.Encode())
+		if err != nil {
+			return "", err
+		}
+		var env subsonicEnvelope
+		if err := decodeSubsonic(raw, &env); err != nil {
+			return "", err
+		}
+		return p.PlaylistId, nil
 
 	default:
 		return "", fmt.Errorf("unsupported actionType: %s", actionType)
 	}
+}
+
+func (a *Adapter) createSubsonicPlaylist(username, name string, trackIds []string) (string, error) {
+	q := url.Values{}
+	q.Set("name", name)
+	q.Set("u", username)
+	for _, id := range trackIds {
+		if strings.TrimSpace(id) != "" {
+			q.Add("songId", id)
+		}
+	}
+	raw, err := a.deps.CallSubsonic("createPlaylist?" + q.Encode())
+	if err != nil {
+		return "", err
+	}
+	var env subsonicEnvelope
+	if err := decodeSubsonic(raw, &env); err != nil {
+		return "", err
+	}
+	return env.Response.Playlist.ID, nil
+}
+
+func (a *Adapter) replaceSubsonicPlaylistTracks(username, playlistID string, trackIds []string) (string, error) {
+	rawPl, err := a.deps.CallSubsonic(fmt.Sprintf(
+		"getPlaylist?id=%s&u=%s",
+		url.QueryEscape(playlistID), url.QueryEscape(username),
+	))
+	if err != nil {
+		return "", err
+	}
+	var env subsonicEnvelope
+	if err := decodeSubsonic(rawPl, &env); err != nil {
+		return "", err
+	}
+
+	q := url.Values{}
+	q.Set("playlistId", playlistID)
+	q.Set("u", username)
+	for idx := range env.Response.Playlist.Entry {
+		q.Add("songIndexToRemove", strconv.Itoa(idx))
+	}
+	for _, id := range trackIds {
+		if strings.TrimSpace(id) != "" {
+			q.Add("songIdToAdd", id)
+		}
+	}
+	rawUpd, err := a.deps.CallSubsonic("updatePlaylist?" + q.Encode())
+	if err != nil {
+		return "", err
+	}
+	var updEnv subsonicEnvelope
+	if err := decodeSubsonic(rawUpd, &updEnv); err != nil {
+		return "", err
+	}
+	return playlistID, nil
 }

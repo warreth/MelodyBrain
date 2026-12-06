@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -242,12 +243,12 @@ func (c *HubClient) RecommendSimilar(req SimilarRequest) (*SimilarResponse, erro
 
 func (c *HubClient) PendingActions(serverID string) ([]PendingAction, error) {
 	var out []PendingAction
-	if err := c.doJSON("GET", "/api/v1/plugins/"+serverID+"/pending-actions", nil, &out); err != nil {
+	if err := c.doJSON("GET", "/api/v1/plugins/"+url.PathEscape(serverID)+"/pending-actions", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
 func (c *HubClient) CompleteAction(serverID, actionID string, req ActionCompleteRequest) error {
-	return c.doJSON("POST", "/api/v1/plugins/"+serverID+"/actions/"+actionID+"/complete", req, nil)
+	return c.doJSON("POST", "/api/v1/plugins/"+url.PathEscape(serverID)+"/actions/"+url.PathEscape(actionID)+"/complete", req, nil)
 }

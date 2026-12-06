@@ -1,0 +1,334 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+)
+
+func testConfig(overrides map[string]string) ConfigReader {
+	cfg := map[string]string{
+		"melodybrain_url":       "http://melodybrain:8080",
+		"server_id":             "nd-test",
+		"server_name":           "Navidrome Test",
+		"auto_prefetch_missing": "false",
+		"enable_scrobbling":     "true",
+		"enable_library_sync":   "true",
+	}
+	for k, v := range overrides {
+		cfg[k] = v
+	}
+	return func(key string) (string, bool) {
+		v, ok := cfg[key]
+		return v, ok
+	}
+}
+
+func TestRecommendSimilarFailsOpenWhenOffline(t *testing.T) {
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(nil),
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			if req.TimeoutMs != DefaultTimeoutMs {
+				t.Fatalf("expected timeout %d ms, got %d", DefaultTimeoutMs, req.TimeoutMs)
+			}
+			return nil, errors.New("connection refused")
+		},
+	})
+
+	items := adapter.RecommendSimilar(SeedInput{Artist: "Daft Punk", Title: "One More Time"}, "alice", 15)
+	if items != nil {
+		t.Fatalf("expected nil slice when MelodyBrain is unreachable, got %+v", items)
+	}
+}
+
+func TestRecommendSimilarMapsInLibraryAndPrefetchCount(t *testing.T) {
+	var captured SimilarRequest
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(map[string]string{"auto_prefetch_missing": "true"}),
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			if err := json.Unmarshal(req.Body, &captured); err != nil {
+				t.Fatal(err)
+			}
+			body, _ := json.Marshal(SimilarResponse{
+				Items: []RecommendItem{
+					{
+						TrackId:       42,
+						ServerItemId:  "nd-track-99",
+						RecordingMbid: "mbid-99",
+						Isrc:          "US123",
+						ArtistName:    "Justice",
+						Title:         "Genesis",
+						Score:         0.89,
+						MatchPercent:  89,
+						InLibrary:     true,
+					},
+				},
+			})
+			return &HTTPResponseData{StatusCode: 200, Body: body}, nil
+		},
+	})
+
+	items := adapter.RecommendSimilar(SeedInput{Artist: "Daft Punk", Title: "Around the World"}, "alice", 10)
+	if !captured.LibraryOnly {
+		t.Fatal("expected libraryOnly=true for Navidrome Instant Mix")
+	}
+	if captured.PrefetchMissingCount != 3 {
+		t.Fatalf("expected prefetchMissingCount=3 when auto_prefetch_missing=true, got %d", captured.PrefetchMissingCount)
+	}
+	if len(items) != 1 || items[0].ServerItemID != "nd-track-99" || items[0].Artist != "Justice" {
+		t.Fatalf("unexpected mapped items: %+v", items)
+	}
+}
+
+func TestPlaybackReportClassifiesEarlyMidCompletedWithoutThrowing(t *testing.T) {
+	var events []EventInput
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(nil),
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			var ev EventInput
+			if err := json.Unmarshal(req.Body, &ev); err != nil {
+				t.Fatal(err)
+			}
+			events = append(events, ev)
+			return &HTTPResponseData{StatusCode: 200, Body: []byte(`{"accepted":1}`)}, nil
+		},
+	})
+
+	track := TrackEventInput{ID: "tr-1", Artist: "Boards of Canada", Title: "Roygbiv", DurationSeconds: 150}
+
+	// Instant skip (<4s) is ignored
+	adapter.ForwardPlaybackReport("alice", track, "stopped", 2000, 1700000000)
+	// Active playing report is ignored until stopped/expired
+	adapter.ForwardPlaybackReport("alice", track, "playing", 60000, 1700000010)
+	// Early skip (12s of 150s)
+	adapter.ForwardPlaybackReport("alice", track, "stopped", 12000, 1700000020)
+	// Mid skip (60s of 150s = 40%)
+	adapter.ForwardPlaybackReport("alice", track, "stopped", 60000, 1700000040)
+	// Completed (130s of 150s = 86%)
+	adapter.ForwardPlaybackReport("alice", track, "expired", 130000, 1700000060)
+
+	if len(events) != 3 {
+		t.Fatalf("expected 3 recorded events, got %d (%+v)", len(events), events)
+	}
+	if events[0].EventType != "early_skip" || events[1].EventType != "mid_skip" || events[2].EventType != "completed" {
+		t.Fatalf("unexpected classification sequence: %s, %s, %s", events[0].EventType, events[1].EventType, events[2].EventType)
+	}
+}
+
+func TestSyncAllAndPendingActionsNeverCallScan(t *testing.T) {
+	var subsonicCalls []string
+	var hubPaths []string
+	var completedReq ActionCompleteRequest
+
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(nil),
+		ListUsers:  func() ([]string, error) { return []string{"alice"}, nil },
+		CallSubsonic: func(uri string) (string, error) {
+			subsonicCalls = append(subsonicCalls, uri)
+			if strings.Contains(uri, "startScan") {
+				t.Fatalf("plugin must NEVER trigger Subsonic startScan: %s", uri)
+			}
+			switch {
+			case strings.HasPrefix(uri, "getAlbumList2"):
+				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"alb-1","name":"Discovery","year":2001}]}}}`, nil
+			case strings.HasPrefix(uri, "getAlbum?"):
+				return `{"subsonic-response":{"status":"ok","album":{"song":[{"id":"s-1","title":"One More Time","album":"Discovery","artist":"Daft Punk","year":2001,"musicBrainzId":"mbid-1"}]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylists"):
+				return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Late Night"}]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylist?"):
+				return `{"subsonic-response":{"status":"ok","playlist":{"id":"pl-1","name":"Late Night","entry":[{"id":"s-1","title":"One More Time","artist":"Daft Punk"}]}}}`, nil
+			case strings.HasPrefix(uri, "getStarred2"):
+				return `{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"s-1","title":"One More Time","artist":"Daft Punk"}]}}}`, nil
+			case strings.HasPrefix(uri, "createPlaylist?"):
+				return `{"subsonic-response":{"status":"ok","playlist":{"id":"pl-copy-9"}}}`, nil
+			default:
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			}
+		},
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			hubPaths = append(hubPaths, req.Method+" "+req.URL)
+			if strings.HasSuffix(req.URL, "/pending-actions") {
+				return &HTTPResponseData{
+					StatusCode: 200,
+					Body:       []byte(`[{"id":"act-1","serverId":"nd-test","snapshotId":"snap-1","actionType":"create_playlist","payload":{"snapshotId":"snap-1","sourcePlaylistId":"pl-1","name":"Late Night (Extended)","trackIds":["s-1","s-2"]}}]`),
+				}, nil
+			}
+			if strings.HasSuffix(req.URL, "/actions/act-1/complete") {
+				_ = json.Unmarshal(req.Body, &completedReq)
+			}
+			return &HTTPResponseData{StatusCode: 200, Body: []byte(`{"ok":true}`)}, nil
+		},
+	})
+
+	adapter.SyncAll()
+	adapter.ProcessPendingActions()
+
+	if len(subsonicCalls) < 5 {
+		t.Fatalf("expected library, playlist, favorites, and createPlaylist calls, got %v", subsonicCalls)
+	}
+	if !completedReq.Ok || completedReq.TargetPlaylistId != "pl-copy-9" {
+		t.Fatalf("expected pending action completion with target pl-copy-9, got %+v", completedReq)
+	}
+	if len(hubPaths) < 6 {
+		t.Fatalf("expected hub API calls for register, library, playlists, favorites, pending-actions, complete; got %v", hubPaths)
+	}
+}
+
+func TestLiveMelodyBrainIntegration(t *testing.T) {
+	baseURL := strings.TrimRight(os.Getenv("MELODYBRAIN_TEST_URL"), "/")
+	if baseURL == "" {
+		t.Skip("MELODYBRAIN_TEST_URL not set; skipping live server test")
+	}
+
+	httpClient := &http.Client{}
+	realSend := func(req HTTPRequestData) (*HTTPResponseData, error) {
+		var bodyReader io.Reader
+		if req.Body != nil {
+			bodyReader = bytes.NewReader(req.Body)
+		}
+		hreq, err := http.NewRequest(req.Method, req.URL, bodyReader)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range req.Headers {
+			hreq.Header.Set(k, v)
+		}
+		resp, err := httpClient.Do(hreq)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return &HTTPResponseData{StatusCode: int32(resp.StatusCode), Body: b}, nil
+	}
+
+	// Query real tracks from the running dev bundle
+	searchResp, err := realSend(HTTPRequestData{Method: "GET", URL: baseURL + "/api/v1/tracks/search?q=the&limit=6"})
+	if err != nil || searchResp.StatusCode != 200 {
+		t.Fatalf("live search failed: err=%v status=%v", err, searchResp)
+	}
+	var found []struct {
+		RecordingMbid string `json:"recordingMbid"`
+		ArtistName    string `json:"artistName"`
+		Title         string `json:"title"`
+	}
+	if err := json.Unmarshal(searchResp.Body, &found); err != nil || len(found) < 4 {
+		t.Fatalf("expected >=4 tracks in live bundle, got err=%v len=%d", err, len(found))
+	}
+
+	var deletedPlaylistID string
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(map[string]string{
+			"melodybrain_url": baseURL,
+			"server_id":       "nd-live-e2e",
+			"server_name":     "Navidrome Live Test",
+		}),
+		SendHTTP:  realSend,
+		ListUsers: func() ([]string, error) { return []string{"liveuser"}, nil },
+		CallSubsonic: func(uri string) (string, error) {
+			switch {
+			case strings.HasPrefix(uri, "getAlbumList2"):
+				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"alb-1","name":"Live Album"}]}}}`, nil
+			case strings.HasPrefix(uri, "getAlbum?"):
+				songs := make([]subsonicSong, 0, len(found))
+				for i, tr := range found {
+					songs = append(songs, subsonicSong{
+						ID:            "nv-live-" + string(rune('1'+i)),
+						Title:         tr.Title,
+						Artist:        tr.ArtistName,
+						Album:         "Live Album",
+						MusicBrainzID: tr.RecordingMbid,
+					})
+				}
+				payload, _ := json.Marshal(map[string]any{
+					"subsonic-response": map[string]any{
+						"status": "ok",
+						"album":  map[string]any{"song": songs},
+					},
+				})
+				return string(payload), nil
+			case strings.HasPrefix(uri, "getPlaylists"):
+				return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-live-1","name":"Live Mix"}]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylist?"):
+				payload, _ := json.Marshal(map[string]any{
+					"subsonic-response": map[string]any{
+						"status": "ok",
+						"playlist": map[string]any{
+							"id":   "pl-live-1",
+							"name": "Live Mix",
+							"entry": []subsonicSong{
+								{ID: "nv-live-1", Title: found[0].Title, Artist: found[0].ArtistName, MusicBrainzID: found[0].RecordingMbid},
+								{ID: "nv-live-2", Title: found[1].Title, Artist: found[1].ArtistName, MusicBrainzID: found[1].RecordingMbid},
+							},
+						},
+					},
+				})
+				return string(payload), nil
+			case strings.HasPrefix(uri, "getStarred2"):
+				return `{"subsonic-response":{"status":"ok","starred2":{"song":[]}}}`, nil
+			case strings.HasPrefix(uri, "createPlaylist?"):
+				return `{"subsonic-response":{"status":"ok","playlist":{"id":"pl-live-copy"}}}`, nil
+			case strings.HasPrefix(uri, "deletePlaylist?"):
+				deletedPlaylistID = uri
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			default:
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			}
+		},
+	})
+
+	adapter.SyncAll()
+	adapter.ForwardPlaybackReport("liveuser", TrackEventInput{
+		ID:              "nv-live-1",
+		Title:           found[0].Title,
+		Artist:          found[0].ArtistName,
+		MBZRecordingID:  found[0].RecordingMbid,
+		DurationSeconds: 200,
+	}, "stopped", 15000, 1700001000)
+
+	recs := adapter.RecommendSimilar(SeedInput{
+		Mbid:   found[0].RecordingMbid,
+		Artist: found[0].ArtistName,
+		Title:  found[0].Title,
+	}, "liveuser", 5)
+	if len(recs) == 0 {
+		t.Fatal("expected >=1 in-library similar track recommendation from real MelodyBrain.Api")
+	}
+
+	// Trigger extend copy via Hub API, then run pending action + undo
+	extResp, err := realSend(HTTPRequestData{
+		Method:  "POST",
+		URL:     baseURL + "/api/v1/playlists/extend",
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{"serverId":"nd-live-e2e","playlistId":"pl-live-1","mode":"create_copy","previewOnly":false,"limit":3}`),
+	})
+	if err != nil || extResp.StatusCode != 200 {
+		t.Fatalf("live playlist extend failed: err=%v resp=%+v", err, extResp)
+	}
+	var ext struct {
+		SnapshotId string `json:"snapshotId"`
+	}
+	_ = json.Unmarshal(extResp.Body, &ext)
+
+	adapter.ProcessPendingActions()
+
+	undoResp, err := realSend(HTTPRequestData{
+		Method:  "POST",
+		URL:     baseURL + "/api/v1/playlists/actions/" + ext.SnapshotId + "/undo",
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{}`),
+	})
+	if err != nil || undoResp.StatusCode != 200 {
+		t.Fatalf("live playlist undo failed: err=%v resp=%+v", err, undoResp)
+	}
+
+	adapter.ProcessPendingActions()
+	if !strings.Contains(deletedPlaylistID, "pl-live-copy") {
+		t.Fatalf("expected Undo delete_playlist for pl-live-copy, got %q", deletedPlaylistID)
+	}
+}

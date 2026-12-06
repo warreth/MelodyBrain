@@ -9,3 +9,11 @@ __pycache__/
 
 # Live full-stack E2E cache shared with the MelodyBridge checkout
 .e2e-cache/
+
+# Plugin build outputs and packaged archives
+plugins/**/bin/
+plugins/**/obj/
+plugins/**/dist/
+plugins/navidrome/*.wasm
+plugins/navidrome/*.ndp
+plugins/jellyfin/*.zip

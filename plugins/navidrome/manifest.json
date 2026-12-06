@@ -1,0 +1,72 @@
+{
+  "name": "MelodyBrain",
+  "author": "Warreth",
+  "version": "0.1.0",
+  "description": "Instant Mix discovery, listening event scrobbling, library sync, and playlist actions for MelodyBrain.",
+  "website": "https://brain.melodybridge.app",
+  "permissions": {
+    "http": {
+      "reason": "Send playback events, sync library metadata, fetch similar tracks, and poll playlist actions from your local MelodyBrain server.",
+      "requiredHosts": [
+        "*"
+      ]
+    },
+    "users": {
+      "reason": "Attribute playback events, favorites, and playlists to the active Navidrome user."
+    },
+    "subsonicapi": {
+      "reason": "Read library albums, starred tracks, and playlists for Hub sync, and apply requested playlist changes via Subsonic API without triggering library scans."
+    },
+    "scheduler": {
+      "reason": "Run initial server registration, periodic library sync, and pending playlist action checks."
+    }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "melodybrain_url": {
+          "type": "string",
+          "title": "MelodyBrain Hub URL",
+          "description": "Base URL of your local MelodyBrain server (for example http://melodybrain:8080 or http://melodybrain:8090).",
+          "default": "http://melodybrain:8080"
+        },
+        "server_id": {
+          "type": "string",
+          "title": "Server ID",
+          "description": "Identifier shown in MelodyBrain Settings and playlist history.",
+          "default": "navidrome"
+        },
+        "server_name": {
+          "type": "string",
+          "title": "Server name",
+          "description": "Display name shown in MelodyBrain Overview and Settings.",
+          "default": "Navidrome"
+        },
+        "auto_prefetch_missing": {
+          "type": "boolean",
+          "title": "Auto-prefetch missing tracks",
+          "description": "Ask MelodyBrain to queue missing recommendations via MelodyBridge while still returning only in-library tracks.",
+          "default": false
+        },
+        "enable_scrobbling": {
+          "type": "boolean",
+          "title": "Send playback and skip events",
+          "description": "Forward playback start, completion, and skip events to MelodyBrain in real time.",
+          "default": true
+        },
+        "enable_library_sync": {
+          "type": "boolean",
+          "title": "Sync library and playlists periodically",
+          "description": "Push track metadata, favorites, playlists, and execute pending playlist actions on a schedule.",
+          "default": true
+        }
+      }
+    },
+    "uiSchema": {
+      "melodybrain_url": {
+        "ui:placeholder": "http://melodybrain:8080"
+      }
+    }
+  }
+}

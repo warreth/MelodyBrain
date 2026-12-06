@@ -1,0 +1,580 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SongCandidate is a transport-neutral similar-song result mapped into Navidrome PDK SongRef/SonicMatch.
+type SongCandidate struct {
+	ServerItemID string
+	Title        string
+	Artist       string
+	MBID         string
+	ISRC         string
+	Similarity   float64
+}
+
+// TrackEventInput carries normalized track metadata from Scrobble or PlaybackReport hooks.
+type TrackEventInput struct {
+	ID              string
+	Title           string
+	Artist          string
+	Album           string
+	DurationSeconds float32
+	MBZRecordingID  string
+}
+
+// HostDeps abstracts Navidrome PDK host functions for testability across WASM and native test builds.
+type HostDeps struct {
+	ReadConfig        ConfigReader
+	SendHTTP          HTTPSender
+	CallSubsonic      func(uri string) (string, error)
+	ListUsers         func() ([]string, error)
+	ScheduleOneTime   func(delaySeconds int32, payload, scheduleID string) (string, error)
+	ScheduleRecurring func(cronExpr, payload, scheduleID string) (string, error)
+	LogInfo           func(msg string)
+	LogWarn           func(msg string)
+}
+
+// Adapter implements all Navidrome plugin capabilities cleanly and fails open when MelodyBrain is offline.
+type Adapter struct {
+	deps HostDeps
+}
+
+func NewAdapter(deps HostDeps) *Adapter {
+	return &Adapter{deps: deps}
+}
+
+func (a *Adapter) loadConfigAndClient() (Config, *HubClient) {
+	cfg := LoadConfig(a.deps.ReadConfig)
+	return cfg, NewHubClient(cfg.MelodyBrainURL, a.deps.SendHTTP)
+}
+
+func (a *Adapter) info(msg string) {
+	if a.deps.LogInfo != nil {
+		a.deps.LogInfo(msg)
+	}
+}
+
+func (a *Adapter) warn(msg string) {
+	if a.deps.LogWarn != nil {
+		a.deps.LogWarn(msg)
+	}
+}
+
+// RegisterServer announces this Navidrome instance to MelodyBrain's Hub API.
+func (a *Adapter) RegisterServer() {
+	cfg, client := a.loadConfigAndClient()
+	err := client.RegisterServer(ServerRegisterRequest{
+		ServerId:      cfg.ServerID,
+		ServerType:    "navidrome",
+		ServerName:    cfg.ServerName,
+		PluginVersion: DefaultPluginVersion,
+		Capabilities: []string{
+			"metadata.similar_songs",
+			"sonicsimilarity",
+			"scrobbler",
+			"subsonic_sync",
+			"pending_playlist_actions",
+		},
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("melodybrain register skipped (%v)", err))
+	} else {
+		a.info(fmt.Sprintf("registered server '%s' with %s", cfg.ServerID, cfg.MelodyBrainURL))
+	}
+}
+
+// OnInit runs on Navidrome startup/settings reload and schedules sync and pending-action polling.
+func (a *Adapter) OnInit() error {
+	a.RegisterServer()
+	cfg := LoadConfig(a.deps.ReadConfig)
+	if cfg.EnableLibrarySync && a.deps.ScheduleOneTime != nil && a.deps.ScheduleRecurring != nil {
+		if _, err := a.deps.ScheduleOneTime(15, "sync", "melodybrain-initial-sync"); err != nil {
+			a.warn(fmt.Sprintf("failed to schedule initial sync: %v", err))
+		}
+		if _, err := a.deps.ScheduleRecurring("*/30 * * * *", "sync", "melodybrain-library-sync"); err != nil {
+			a.warn(fmt.Sprintf("failed to schedule library sync: %v", err))
+		}
+		if _, err := a.deps.ScheduleRecurring("*/2 * * * *", "actions", "melodybrain-pending-actions"); err != nil {
+			a.warn(fmt.Sprintf("failed to schedule action poll: %v", err))
+		}
+	}
+	return nil
+}
+
+// OnSchedulerCallback executes background metadata sync or pending playlist actions.
+func (a *Adapter) OnSchedulerCallback(scheduleID, payload string) error {
+	switch payload {
+	case "sync":
+		a.SyncAll()
+	case "actions":
+		a.ProcessPendingActions()
+	default:
+		a.warn(fmt.Sprintf("unknown scheduler payload '%s' for schedule '%s'", payload, scheduleID))
+	}
+	return nil
+}
+
+// RecommendSimilar calls MelodyBrain with libraryOnly=true and returns safe candidates (empty slice if offline).
+func (a *Adapter) RecommendSimilar(seed SeedInput, username string, count int32) []SongCandidate {
+	if count <= 0 {
+		count = 20
+	}
+	if count > 100 {
+		count = 100
+	}
+	cfg, client := a.loadConfigAndClient()
+	prefetch := int32(0)
+	if cfg.AutoPrefetchMissing {
+		prefetch = 3
+	}
+
+	resp, err := client.RecommendSimilar(SimilarRequest{
+		ServerId:             cfg.ServerID,
+		UserId:               username,
+		Seed:                 &seed,
+		LibraryOnly:          true,
+		IncludeMissing:       false,
+		Limit:                count,
+		PrefetchMissingCount: prefetch,
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("melodybrain recommend failed (failing open): %v", err))
+		return nil
+	}
+
+	out := make([]SongCandidate, 0, len(resp.Items))
+	for _, item := range resp.Items {
+		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.ServerItemId) == "" {
+			continue
+		}
+		out = append(out, SongCandidate{
+			ServerItemID: item.ServerItemId,
+			Title:        item.Title,
+			Artist:       item.ArtistName,
+			MBID:         item.RecordingMbid,
+			ISRC:         item.Isrc,
+			Similarity:   item.Score,
+		})
+	}
+	return out
+}
+
+// IsScrobbleAuthorized reports whether playback tracking is enabled.
+func (a *Adapter) IsScrobbleAuthorized() bool {
+	cfg := LoadConfig(a.deps.ReadConfig)
+	return cfg.EnableScrobbling
+}
+
+// ForwardScrobble sends a completed play event to MelodyBrain non-fatally.
+func (a *Adapter) ForwardScrobble(username string, track TrackEventInput, unixTimestamp int64) {
+	cfg, client := a.loadConfigAndClient()
+	if !cfg.EnableScrobbling {
+		return
+	}
+
+	dur := int32(track.DurationSeconds)
+	var durPtr *int32
+	if dur > 0 {
+		durPtr = &dur
+	}
+	playedAt := time.Unix(unixTimestamp, 0).UTC()
+	if unixTimestamp <= 0 {
+		playedAt = time.Now().UTC()
+	}
+
+	err := client.SendEvent(EventInput{
+		ServerId:        cfg.ServerID,
+		UserId:          username,
+		ServerItemId:    track.ID,
+		Mbid:            track.MBZRecordingID,
+		Artist:          track.Artist,
+		Title:           track.Title,
+		EventType:       "completed",
+		DurationSeconds: durPtr,
+		ListenedSeconds: durPtr,
+		PlayedAt:        playedAt.Format(time.RFC3339),
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("failed to forward scrobble (non-fatal): %v", err))
+	}
+}
+
+// ForwardPlaybackReport classifies real stop/expire reports into early_skip, mid_skip, or completed.
+func (a *Adapter) ForwardPlaybackReport(username string, track TrackEventInput, state string, positionMs int64, unixTimestamp int64) {
+	cfg, client := a.loadConfigAndClient()
+	if !cfg.EnableScrobbling {
+		return
+	}
+	normalizedState := strings.ToLower(strings.TrimSpace(state))
+	if normalizedState != "stopped" && normalizedState != "expired" {
+		return
+	}
+
+	listenedSec := int32(positionMs / 1000)
+	if listenedSec < 4 {
+		// Ignore accidental instantaneous transitions (<4s) to keep taste profile clean.
+		return
+	}
+	durSec := int32(track.DurationSeconds)
+	eventType := ClassifyPlaybackStop(listenedSec, durSec)
+
+	playedAt := time.Unix(unixTimestamp, 0).UTC()
+	if unixTimestamp <= 0 {
+		playedAt = time.Now().UTC()
+	}
+	var durPtr *int32
+	if durSec > 0 {
+		durPtr = &durSec
+	}
+
+	err := client.SendEvent(EventInput{
+		ServerId:        cfg.ServerID,
+		UserId:          username,
+		ServerItemId:    track.ID,
+		Mbid:            track.MBZRecordingID,
+		Artist:          track.Artist,
+		Title:           track.Title,
+		EventType:       eventType,
+		DurationSeconds: durPtr,
+		ListenedSeconds: &listenedSec,
+		PlayedAt:        playedAt.Format(time.RFC3339),
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("failed to forward playback report (non-fatal): %v", err))
+	}
+}
+
+// ClassifyPlaybackStop classifies playback completion ratio cleanly.
+func ClassifyPlaybackStop(listenedSec, durationSec int32) string {
+	if durationSec > 0 {
+		ratio := float64(listenedSec) / float64(durationSec)
+		if ratio >= 0.75 {
+			return "completed"
+		}
+		if ratio < 0.25 || listenedSec < 30 {
+			return "early_skip"
+		}
+		return "mid_skip"
+	}
+	if listenedSec < 30 {
+		return "early_skip"
+	}
+	return "completed"
+}
+
+// Subsonic JSON envelopes (minimal projection for read-only metadata and playlist sync).
+type subsonicEnvelope struct {
+	Response struct {
+		Status     string `json:"status"`
+		AlbumList2 struct {
+			Album []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+				Year int32  `json:"year"`
+			} `json:"album"`
+		} `json:"albumList2"`
+		Album struct {
+			Song []subsonicSong `json:"song"`
+		} `json:"album"`
+		Playlists struct {
+			Playlist []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"playlist"`
+		} `json:"playlists"`
+		Playlist struct {
+			ID    string         `json:"id"`
+			Name  string         `json:"name"`
+			Entry []subsonicSong `json:"entry"`
+		} `json:"playlist"`
+		Starred2 struct {
+			Song []subsonicSong `json:"song"`
+		} `json:"starred2"`
+	} `json:"subsonic-response"`
+}
+
+type subsonicSong struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Album         string `json:"album"`
+	Artist        string `json:"artist"`
+	Year          int32  `json:"year"`
+	MusicBrainzID string `json:"musicBrainzId"`
+	ISRC          string `json:"isrc"`
+}
+
+// SyncAll pushes read-only library metadata, playlists, and favorites to MelodyBrain without triggering any library scans.
+func (a *Adapter) SyncAll() {
+	cfg, client := a.loadConfigAndClient()
+	if !cfg.EnableLibrarySync || a.deps.CallSubsonic == nil || a.deps.ListUsers == nil {
+		return
+	}
+	a.RegisterServer()
+
+	users, err := a.deps.ListUsers()
+	if err != nil || len(users) == 0 {
+		a.warn(fmt.Sprintf("sync skipped: no users accessible (%v)", err))
+		return
+	}
+	primaryUser := users[0]
+
+	// 1. Sync library tracks cleanly by paging getAlbumList2 (bounded batches).
+	const pageSize = 100
+	offset := 0
+	replaceAll := true
+	for page := 0; page < 50; page++ {
+		rawList, err := a.deps.CallSubsonic(fmt.Sprintf(
+			"getAlbumList2?type=alphabeticalByName&size=%d&offset=%d&u=%s",
+			pageSize, offset, url.QueryEscape(primaryUser),
+		))
+		if err != nil {
+			a.warn(fmt.Sprintf("subsonic getAlbumList2 failed: %v", err))
+			break
+		}
+		var env subsonicEnvelope
+		if err := json.Unmarshal([]byte(rawList), &env); err != nil || len(env.Response.AlbumList2.Album) == 0 {
+			break
+		}
+
+		batch := make([]LibraryItemInput, 0, 250)
+		for _, alb := range env.Response.AlbumList2.Album {
+			rawAlb, err := a.deps.CallSubsonic(fmt.Sprintf(
+				"getAlbum?id=%s&u=%s",
+				url.QueryEscape(alb.ID), url.QueryEscape(primaryUser),
+			))
+			if err != nil {
+				continue
+			}
+			var albEnv subsonicEnvelope
+			if err := json.Unmarshal([]byte(rawAlb), &albEnv); err != nil {
+				continue
+			}
+			for _, s := range albEnv.Response.Album.Song {
+				var yearPtr *int32
+				if s.Year > 0 {
+					y := s.Year
+					yearPtr = &y
+				}
+				batch = append(batch, LibraryItemInput{
+					ServerItemId: s.ID,
+					Mbid:         s.MusicBrainzID,
+					Isrc:         s.ISRC,
+					Artist:       s.Artist,
+					Title:        s.Title,
+					Album:        s.Album,
+					Year:         yearPtr,
+				})
+			}
+		}
+
+		if len(batch) > 0 {
+			if err := client.SyncLibrary(LibrarySyncRequest{
+				ServerId:   cfg.ServerID,
+				ReplaceAll: replaceAll,
+				Items:      batch,
+			}); err != nil {
+				a.warn(fmt.Sprintf("hub library sync failed: %v", err))
+				break
+			}
+			replaceAll = false
+		}
+		if len(env.Response.AlbumList2.Album) < pageSize {
+			break
+		}
+		offset += pageSize
+	}
+
+	// 2. Sync playlists.
+	rawPls, err := a.deps.CallSubsonic(fmt.Sprintf("getPlaylists?u=%s", url.QueryEscape(primaryUser)))
+	if err == nil {
+		var plsEnv subsonicEnvelope
+		if json.Unmarshal([]byte(rawPls), &plsEnv) == nil {
+			syncPls := make([]PlaylistSyncItem, 0, len(plsEnv.Response.Playlists.Playlist))
+			for _, p := range plsEnv.Response.Playlists.Playlist {
+				rawPl, err := a.deps.CallSubsonic(fmt.Sprintf(
+					"getPlaylist?id=%s&u=%s",
+					url.QueryEscape(p.ID), url.QueryEscape(primaryUser),
+				))
+				if err != nil {
+					continue
+				}
+				var plEnv subsonicEnvelope
+				if json.Unmarshal([]byte(rawPl), &plEnv) != nil {
+					continue
+				}
+				tracks := make([]PlaylistTrackInput, 0, len(plEnv.Response.Playlist.Entry))
+				for _, e := range plEnv.Response.Playlist.Entry {
+					tracks = append(tracks, PlaylistTrackInput{
+						ServerItemId: e.ID,
+						Mbid:         e.MusicBrainzID,
+						Isrc:         e.ISRC,
+						Artist:       e.Artist,
+						Title:        e.Title,
+					})
+				}
+				syncPls = append(syncPls, PlaylistSyncItem{
+					PlaylistId: p.ID,
+					Name:       p.Name,
+					Tracks:     tracks,
+				})
+			}
+			if err := client.SyncPlaylists(PlaylistsSyncRequest{
+				ServerId:   cfg.ServerID,
+				ReplaceAll: true,
+				Playlists:  syncPls,
+			}); err != nil {
+				a.warn(fmt.Sprintf("hub playlists sync failed: %v", err))
+			}
+		}
+	}
+
+	// 3. Sync starred favorites per user.
+	for _, uname := range users {
+		rawStar, err := a.deps.CallSubsonic(fmt.Sprintf("getStarred2?u=%s", url.QueryEscape(uname)))
+		if err != nil {
+			continue
+		}
+		var starEnv subsonicEnvelope
+		if json.Unmarshal([]byte(rawStar), &starEnv) != nil {
+			continue
+		}
+		favs := make([]PlaylistTrackInput, 0, len(starEnv.Response.Starred2.Song))
+		for _, s := range starEnv.Response.Starred2.Song {
+			favs = append(favs, PlaylistTrackInput{
+				ServerItemId: s.ID,
+				Mbid:         s.MusicBrainzID,
+				Isrc:         s.ISRC,
+				Artist:       s.Artist,
+				Title:        s.Title,
+			})
+		}
+		if err := client.SyncFavorites(FavoritesSyncRequest{
+			ServerId: cfg.ServerID,
+			UserId:   uname,
+			Items:    favs,
+		}); err != nil {
+			a.warn(fmt.Sprintf("hub favorites sync failed for user '%s': %v", uname, err))
+		}
+	}
+}
+
+// ProcessPendingActions applies queued playlist extend, smart shuffle, and undo actions from MelodyBrain.
+func (a *Adapter) ProcessPendingActions() {
+	cfg, client := a.loadConfigAndClient()
+	if !cfg.EnableLibrarySync || a.deps.CallSubsonic == nil || a.deps.ListUsers == nil {
+		return
+	}
+
+	actions, err := client.PendingActions(cfg.ServerID)
+	if err != nil {
+		a.warn(fmt.Sprintf("pending actions poll skipped (%v)", err))
+		return
+	}
+	if len(actions) == 0 {
+		return
+	}
+
+	users, err := a.deps.ListUsers()
+	if err != nil || len(users) == 0 {
+		a.warn(fmt.Sprintf("cannot apply pending actions: no users (%v)", err))
+		return
+	}
+	primaryUser := users[0]
+
+	for _, act := range actions {
+		var payload PendingActionPayload
+		if err := json.Unmarshal(act.Payload, &payload); err != nil {
+			_ = client.CompleteAction(cfg.ServerID, act.Id, ActionCompleteRequest{
+				Ok:    false,
+				Error: "invalid payload: " + err.Error(),
+			})
+			continue
+		}
+
+		targetID, applyErr := a.applyPlaylistAction(primaryUser, act.ActionType, payload)
+		if applyErr != nil {
+			_ = client.CompleteAction(cfg.ServerID, act.Id, ActionCompleteRequest{
+				Ok:    false,
+				Error: applyErr.Error(),
+			})
+			continue
+		}
+
+		_ = client.CompleteAction(cfg.ServerID, act.Id, ActionCompleteRequest{
+			Ok:               true,
+			TargetPlaylistId: targetID,
+		})
+	}
+}
+
+func (a *Adapter) applyPlaylistAction(username, actionType string, p PendingActionPayload) (string, error) {
+	switch actionType {
+	case "create_playlist":
+		q := url.Values{}
+		q.Set("name", p.Name)
+		q.Set("u", username)
+		for _, id := range p.TrackIds {
+			if strings.TrimSpace(id) != "" {
+				q.Add("songId", id)
+			}
+		}
+		raw, err := a.deps.CallSubsonic("createPlaylist?" + q.Encode())
+		if err != nil {
+			return "", err
+		}
+		var env subsonicEnvelope
+		if json.Unmarshal([]byte(raw), &env) == nil && env.Response.Playlist.ID != "" {
+			return env.Response.Playlist.ID, nil
+		}
+		return p.PlaylistId, nil
+
+	case "replace_playlist_tracks":
+		rawPl, err := a.deps.CallSubsonic(fmt.Sprintf(
+			"getPlaylist?id=%s&u=%s",
+			url.QueryEscape(p.PlaylistId), url.QueryEscape(username),
+		))
+		if err != nil {
+			return "", err
+		}
+		var env subsonicEnvelope
+		if err := json.Unmarshal([]byte(rawPl), &env); err != nil {
+			return "", err
+		}
+
+		q := url.Values{}
+		q.Set("playlistId", p.PlaylistId)
+		q.Set("u", username)
+		for idx := range env.Response.Playlist.Entry {
+			q.Add("songIndexToRemove", strconv.Itoa(idx))
+		}
+		for _, id := range p.TrackIds {
+			if strings.TrimSpace(id) != "" {
+				q.Add("songIdToAdd", id)
+			}
+		}
+		if _, err := a.deps.CallSubsonic("updatePlaylist?" + q.Encode()); err != nil {
+			return "", err
+		}
+		return p.PlaylistId, nil
+
+	case "delete_playlist":
+		if strings.TrimSpace(p.PlaylistId) == "" {
+			return "", nil
+		}
+		q := url.Values{}
+		q.Set("id", p.PlaylistId)
+		q.Set("u", username)
+		_, err := a.deps.CallSubsonic("deletePlaylist?" + q.Encode())
+		return p.PlaylistId, err
+
+	default:
+		return "", fmt.Errorf("unsupported actionType: %s", actionType)
+	}
+}

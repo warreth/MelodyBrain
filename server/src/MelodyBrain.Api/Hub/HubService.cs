@@ -462,9 +462,10 @@ public sealed class HubService
         var picked = sequence.Take(limit).ToList();
 
         var prefetchQueued = 0;
-        if (!libraryOnly && request.PrefetchMissingCount > 0)
+        if (request.PrefetchMissingCount > 0)
         {
-            prefetchQueued = EnqueueMissingPrefetch(picked, request.PrefetchMissingCount, "autoplay");
+            var pool = libraryOnly ? result.Items : picked;
+            prefetchQueued = EnqueueMissingPrefetch(pool, request.PrefetchMissingCount, "autoplay");
         }
 
         return new HubSimilarResponse

@@ -115,6 +115,20 @@ public sealed class SessionWatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task SessionStoppedAfterFifteenSecondsIsAnEarlySkip()
+    {
+        await Poll(94, 15);
+        _server.Sessions.Clear();
+
+        await _watcher.PollOnceAsync();
+
+        Assert.Contains(
+            _config.ListListeningEvents(10),
+            item => item.TrackId == 94
+                    && item.EventType == ListeningEventTypes.EarlySkip);
+    }
+
+    [Fact]
     public async Task MicroTapIsRemovedInsteadOfStored()
     {
         await Poll(94, 1);

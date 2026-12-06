@@ -98,6 +98,11 @@ public sealed class SmartQueueService
                 Adventure = 0.45,
                 FamiliarityMix = settings.FamiliarityMix,
                 UsePersonalization = true,
+                // The reranker's familiarity mix needs the real library to
+                // reserve slots for playable tracks; without it autoplay
+                // can end up with only discovery candidates and queue
+                // nothing while it prefetches.
+                LibraryTrackIds = _config.GetLibraryTrackIds().ToList(),
             });
         }
         catch (Exception exception) when (exception is RecommendationException or InvalidOperationException)

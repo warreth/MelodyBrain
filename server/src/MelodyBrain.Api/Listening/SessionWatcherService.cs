@@ -131,7 +131,11 @@ public sealed class SessionWatcherService
             {
                 continue;
             }
-            Finish(state, now, trackChanged: false);
+            // A session that stops reporting a now-playing item was stopped
+            // or closed by the listener. That is an end, not a track change,
+            // but the classifier still has to see it so a stop after a few
+            // seconds lands as an early skip instead of disappearing.
+            Finish(state, now, trackChanged: true);
             _active.TryRemove(sessionId, out _);
             _queue.ForgetSession(sessionId);
         }
@@ -165,6 +169,10 @@ public sealed class SessionWatcherService
                                snapshot.NowPlaying!.ServerId, out var last)
                            && now - last < TimeSpan.FromMinutes(2));
         state.EventId = _history.StartLiveEvent(snapshot, track, now);
+        _logger.LogInformation(
+            "Live session {Session} started '{Title}' at {Position:0.0}s of {Duration:0.0}s",
+            snapshot.SessionId, track?.Title ?? snapshot.NowPlaying?.Title ?? "unknown",
+            snapshot.PositionSeconds, snapshot.DurationSeconds ?? 0);
         state.SessionId = snapshot.SessionId;
         state.ServerItemId = snapshot.NowPlaying!.ServerId;
         state.TrackId = track?.TrackId;
@@ -206,6 +214,9 @@ public sealed class SessionWatcherService
             {
                 eventType = ListeningEventTypes.Replayed;
             }
+            _logger.LogInformation(
+                "Live session {Session} ended as {EventType} after {Position:0.0}s of {Duration:0.0}s",
+                state.SessionId, eventType, state.LastPosition, state.DurationSeconds ?? 0);
             _history.FinishLiveEvent(
                 state.EventId,
                 now,

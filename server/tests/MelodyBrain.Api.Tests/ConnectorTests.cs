@@ -79,7 +79,8 @@ public sealed class ConnectorTests
                     ],"TotalRecordCount":2}
                     """),
                 "/Playlists" when request.Method == HttpMethod.Post => MockHandler.Json("{\"Id\":\"p2\"}", HttpStatusCode.OK),
-                "/Playlists" => MockHandler.Json("""
+                "/Items" when request.RequestUri!.Query.Contains("IncludeItemTypes=Playlist", StringComparison.Ordinal)
+                    => MockHandler.Json("""
                     {"Items":[{"Id":"p1","Name":"Drive","ChildCount":2}]}
                     """),
                 "/Playlists/p1/Items" => MockHandler.Json("""
@@ -203,6 +204,47 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task Jellyfin12NestedCapabilitiesAndItemIdsAreUsed()
+    {
+        var handler = new MockHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/Sessions" => MockHandler.Json("""
+                    [{
+                      "Id":"s1",
+                      "UserId":"user1",
+                      "DeviceName":"Living Room",
+                      "SupportsMediaControl":false,
+                      "Capabilities":{"SupportsMediaControl":true},
+                      "NowPlayingItem":{
+                        "Id":"audio-1","Name":"One More Time","MediaType":"Audio",
+                        "AlbumArtist":"Daft Punk","RunTimeTicks":3200000000
+                      },
+                      "PlayState":{"PositionTicks":1000000000}
+                    }]
+                    """),
+                _ => MockHandler.Empty(HttpStatusCode.OK),
+            };
+        });
+        var connector = new JellyfinConnector(new HttpClient(handler), JellyfinConnection);
+
+        var live = await connector.GetLiveSessionsAsync();
+        var session = Assert.Single(live);
+        Assert.True(session.SupportsMediaControl);
+
+        Assert.True(await connector.QueueLastAsync("s1", ["audio-2", "audio-3"]));
+        var queueRequest = Assert.Single(handler.Requests, request =>
+            request.Method == HttpMethod.Post
+            && request.RequestUri!.AbsolutePath == "/Sessions/s1/Playing");
+        var query = ParseQuery(queueRequest.RequestUri!);
+        Assert.Equal("PlayLast", query["playCommand"]);
+        Assert.Equal("audio-2,audio-3", query["itemIds"]);
+        Assert.False(query.ContainsKey("ids"));
+    }
+
+    [Fact]
     public async Task JellyfinPlaylistItemsArePaged()
     {
         var firstPage = Enumerable.Range(0, 1000)
@@ -219,7 +261,8 @@ public sealed class ConnectorTests
         var handler = new MockHandler(request =>
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/Playlists")
+            if (path == "/Items"
+                && request.RequestUri.Query.Contains("IncludeItemTypes=Playlist", StringComparison.Ordinal))
             {
                 return MockHandler.Json("""
                     {"Items":[{"Id":"p1","Name":"Long list","ChildCount":1001}]}

@@ -177,8 +177,11 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
         var start = 0;
         while (true)
         {
+            // Jellyfin 12 removed the GET /Playlists list route; an item
+            // query with IncludeItemTypes=Playlist is the supported way
+            // and works on 10 and 11 too.
             using var document = await GetJsonAsync(
-                "/Playlists",
+                "/Items",
                 cancellationToken,
                 ScopeToUser(
                     ("Recursive", "true"),
@@ -348,14 +351,23 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
                            && paused.ValueKind == JsonValueKind.True;
             var track = MapTrack(nowPlaying);
             var duration = track.DurationMs is { } ms ? ms / 1000.0 : (double?)null;
+            // Jellyfin 12 reports the effective flag under Capabilities and
+            // leaves the session-level copy at false, older servers only
+            // have the session-level one. Accept either.
+            var supportsMediaControl =
+                (session.TryGetProperty("SupportsMediaControl", out var control)
+                 && control.ValueKind == JsonValueKind.True)
+                || (session.TryGetProperty("Capabilities", out var capabilities)
+                    && capabilities.ValueKind == JsonValueKind.Object
+                    && capabilities.TryGetProperty("SupportsMediaControl", out var capabilityControl)
+                    && capabilityControl.ValueKind == JsonValueKind.True);
             sessions.Add(new LiveSessionSnapshot
             {
                 SessionId = ReadString(session, "Id") ?? string.Empty,
                 DeviceName = ReadString(session, "DeviceName"),
                 Client = ReadString(session, "Client"),
                 UserId = ReadString(session, "UserId"),
-                SupportsMediaControl = session.TryGetProperty("SupportsMediaControl", out var control)
-                                       && control.ValueKind == JsonValueKind.True,
+                SupportsMediaControl = supportsMediaControl,
                 IsPaused = isPaused,
                 NowPlaying = track,
                 PositionSeconds = positionTicks / 10_000_000.0,
@@ -379,7 +391,9 @@ public sealed class JellyfinConnector : IMusicServer, ILiveSessionSource, ILiveQ
             HttpMethod.Post,
             $"/Sessions/{Uri.EscapeDataString(sessionId)}/Playing",
             ("playCommand", "PlayLast"),
-            ("ids", string.Join(',', trackIds)));
+            // Jellyfin names this query parameter "itemIds"; the older
+            // "ids" spelling is not read and queues nothing.
+            ("itemIds", string.Join(',', trackIds)));
         using var response = await _http.SendAsync(request, cancellationToken);
         return response.IsSuccessStatusCode;
     }

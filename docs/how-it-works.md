@@ -42,23 +42,17 @@ The profile produces a weighted taste vector, per-track and per-artist affinity,
 
 ## Listening history
 
-Events live in `listening_events` with the track, artist, start time, listened seconds, completion ratio and classifier result. The web UI can import a Spotify Extended Streaming History zip, a JSON file, a CSV file, or public ListenBrainz listens.
+Events pushed from connected plugins live in `listening_events` with track, artist, start time, listened seconds, completion ratio and classifier result. You can also import full Spotify Extended Streaming History `.zip` archives or official ListenBrainz `.zip` exports up to 250 MB, or run an incremental ListenBrainz API sync with background progress and cancellation.
 
-The zip importer reads every `.json` and `.csv` entry, skips other files and paths that try to escape the archive, and refuses archives that are too large, contain too many entries or decompress past the safety limits.
+Zip and archive uploads stream entry by entry (`.json`, `.jsonl`, `.ndjson`, `.csv`), enforce entry count, uncompressed byte limits, and path-traversal guards, and store plays in batches with deduplication. Raw events older than 180 days are folded into `listening_aggregates` so long-term taste survives pruning.
 
-Raw events are pruned after 180 days. Before deletion they are folded into `listening_aggregates` by user, track MBID or track id and artist. The reranker reads the aggregate counts at a lower weight, so long-term taste survives the cleanup without keeping every raw event forever.
+## Playlist extender &amp; Smart Shuffle
 
-## Smart Shuffle and autoplay
-
-Smart Shuffle reads a server playlist, maps its tracks to the model, shuffles with artist spacing and inserts one discovery every N tracks. It writes a separate `<name> (Smart Shuffle)` playlist and never edits the source.
-
-Live Autoplay only works on Jellyfin sessions with media control. Once a track passes halfway, MelodyBrain asks for a short radio, maps available tracks through the library cache and appends them to the session. Missing tracks can be prefetched through MelodyBridge within a daily limit. Paused sessions and unsupported clients are left alone.
+Playlists synced from Jellyfin or Navidrome plugins can be extended or Smart Shuffled (`<name> (Extended)` or `<name> (Smart Shuffle)` by default). Updating an existing playlist in place is also supported and stores a reversible snapshot (`playlist_action_snapshots`). Clicking Undo queues a restore action for the connected server plugin without MelodyBrain holding server credentials.
 
 ## Downloads
 
-MelodyBrain talks to MelodyBridge through `/api/v1/*` with an `X-Api-Key` header. Missing tracks go to the `Downloads` playlist by default, or another playlist you choose. When the bridge already has a track in the requested quality it answers with `already_exists`, and MelodyBrain stops polling.
-
-Favorites and playlist additions are promoted by MelodyBridge and stay. Unused previews are removed by its retention rule. MelodyBrain never deletes audio files.
+MelodyBrain talks to MelodyBridge over the local `/api/v1/tracks/request` contract without API keys. Missing tracks go to the `Downloads` playlist by default, or another playlist you choose. Favorites and playlist additions are kept while unused previews are cleaned up by MelodyBridge retention rules. MelodyBrain never deletes audio files.
 
 ## Automation
 

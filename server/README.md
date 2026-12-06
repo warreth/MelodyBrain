@@ -86,26 +86,15 @@ updater hot-swap.
   artifact, which makes offline integration tests possible.
 
 
-## Connectors and web UI
+## Hub API and web UI
 
-The API now also serves the local web app from `wwwroot/` at `/`.
+The API serves the local web app from `wwwroot/` at `/`.
 
-- `JellyfinConnector`: library items, recent plays, playlists, playlist update, library refresh.
-- `OpenSubsonicConnector`: Navidrome-compatible salt+MD5 token auth, album-derived library, recent albums, playlists and scan extension.
-- `MelodyBridgeDownloader`: MelodyBridge v1 with `X-Api-Key` auth:
-  - `GET /api/v1/health`
-  - `POST /api/v1/tracks/request`
-  - `GET /api/v1/tracks/status/{job_id}`
-  - `GET /api/v1/playlists`
-  - `GET` and `PUT /api/v1/downloads-playlist/settings`
-  - `GET` and `POST /api/v1/connections/default`
-- `GenericWebhookDownloader`: the original open webhook contract with
-  `POST /api/v1/tracks/request` and `GET /api/v1/tracks/status/{job_id}`.
-- `DownloadQueue`: bounded background processing with persisted `download_jobs` in the local `app_config.sqlite`.
-- `app_config.sqlite`: settings, library matching cache and download job state.
-- `LibrarySyncService`: matches server tracks to model track ids by MBID, ISRC and normalized metadata. A hosted worker refreshes the library cache every 30 minutes when a server is configured.
+- Credential-free Hub endpoints under `/api/v1/*` (`servers/register`, `library/sync`, `playlists/sync`, `events`, `favorites/sync`, `recommend/similar`, `recommend/mix`, `playlists/extend`, `playlists/smart-shuffle`, `playlists/actions/{id}/undo`, `plugins/{serverId}/pending-actions`).
+- `MelodyBridgeDownloader` & `GenericWebhookDownloader`: open local downloader contract (`/api/v1/health`, `/api/v1/tracks/request`, `/api/v1/tracks/status/{job_id}`, `/api/v1/playlists`, `/api/v1/downloads-playlist/settings`) with zero API keys.
+- `DownloadQueue`: bounded background processing with persisted `download_jobs` in local `app_config.sqlite`.
 
-The web app has three working views: Discover, Playlist extender and Settings. It uses plain ES modules and CSS, no Node build in the container.
+The web app has four views (`Overview`, `Explore`, `Playlists`, `Settings`) plus a first-install Setup guide modal. It uses plain ES modules and CSS, with no Node build in the container.
 
 ## Docker
 
@@ -116,13 +105,11 @@ docker compose up -d
 ```
 
 The compose file pulls `ghcr.io/warreth/melodybrain:latest` and starts on
-`127.0.0.1:8080`. Open the UI and install Lite or Deep in Settings, Model. The
-model manager downloads the public beta bundle and hot-swaps it.
+`127.0.0.1:8080`. Open the UI and use the Setup guide (or Settings, Model & updates)
+to download and hot-swap the local model bundle.
 
-MelodyBridge starts by default. Remove its service if you already run it or use
-your own downloader. Create the API key in the MelodyBridge UI and paste it in
-MelodyBrain Settings, Connections; the endpoint is prefilled with
-`http://melodybridge:3333`.
+The full stack compose file (`site/compose-stack.yml`) pre-configures
+`DOWNLOADER_URL=http://melodybridge:3333` with zero API keys required.
 
 The published image is `linux/amd64` because the current USearch NuGet package
 only ships `linux-x64` native binaries. To build locally:

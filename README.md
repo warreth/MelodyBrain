@@ -12,9 +12,10 @@ MelodyBrain is that piece. It runs an offline 1M or 5M track model, ranks the re
 
 - Song Radio, Discover Weekly and Daily Mixes, including scheduled runs.
 - Discovery outside your library from a local vector model. Lite covers 1M tracks, Deep covers 5M. No cloud account and no GPU at runtime.
-- Local personalization from plays, early skips, favorites, `Less like this` and optional ListenBrainz or Spotify history. A Spotify history zip can be uploaded as downloaded.
-- Smart Shuffle for Jellyfin, Finamp, Symfonium and Navidrome, with optional Live Autoplay on compatible Jellyfin clients.
-- Missing tracks can be cached, queued and downloaded through MelodyBridge. Favorites and playlist tracks stay; previews are cleaned up. Any downloader that implements the open webhook contract works too.
+- Local personalization from plays, early skips, favorites, `Less like this` and full ListenBrainz or Spotify history imports (zip upload or background ListenBrainz sync with cancel and progress tracking).
+- Credential-free Hub API (`/api/v1/*`): thin Jellyfin and Navidrome plugins push library items, playlists and playback events directly to MelodyBrain with zero outbound server logins or API keys.
+- Smart Shuffle and playlist extender with explicit copy vs in-place safety and one-click snapshot Undo.
+- Missing tracks can be queued through MelodyBridge over your local network with zero API keys. Favorites and playlist tracks stay; previews are cleaned up. Any downloader that implements the open webhook contract works too.
 - Light and dark themes. The UI follows your system preference and remembers your choice.
 
 
@@ -44,7 +45,7 @@ wget https://brain.melodybridge.app/compose.yml
 docker compose up -d
 ```
 
-Open <http://localhost:8080>. The compose file uses `ghcr.io/warreth/melodybrain:latest`; switch to `:beta` for the beta channel. It keeps state in `./data` and models in `./models`, both next to the compose file. The entrypoint creates them and gives them to `PUID:PGID`, 1000 by default, so no manual `mkdir` or `chown` is needed.
+Open <http://localhost:8080>. Follow the first-install Setup guide to download Lite 1M, copy your local Hub URL for the Jellyfin or Navidrome plugin, and test MelodyBridge. The compose file uses `ghcr.io/warreth/melodybrain:latest`; switch to `:beta` for the beta channel. It keeps state in `./data` and models in `./models`, both next to the compose file. The entrypoint creates them and gives them to `PUID:PGID`, 1000 by default, so no manual `mkdir` or `chown` is needed.
 
 For a complete stack with MelodyBridge and FlareSolverr on one network:
 
@@ -53,7 +54,7 @@ wget https://brain.melodybridge.app/compose-stack.yml
 docker compose -f compose-stack.yml up -d
 ```
 
-MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3333>. The stack sets a local API key for both containers and points MelodyBrain at `http://melodybridge:3333`, so the downloader works without pasting a key. Change `MELODYBRIDGE_API_KEY` in the compose file before you expose either port. The Import from MelodyBridge button can copy the shared media connection. The stack enables credential export for that flow.
+MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3333>. Both services run credential-free on the local Docker network, and MelodyBrain is pre-configured to reach MelodyBridge at `http://melodybridge:3333` with zero API keys.
 
 If you already run MelodyBridge, or use your own downloader, use the standalone file. For another downloader, choose `Custom webhook` in Settings and point it at that service.
 

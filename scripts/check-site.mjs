@@ -54,13 +54,14 @@ if (!readFileSync(join(root, 'compose-beta.yml'), 'utf8').includes('melodybrain:
 
 for (const file of ['compose-stack.yml', 'compose-stack-beta.yml']) {
   const text = readFileSync(join(root, file), 'utf8')
-  if (!text.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true'))
-    fail(`site/${file} must enable the credential export flag`)
+  if (text.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT'))
+    fail(`site/${file} must not reference MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT`)
+  if (text.includes('MELODYBRIDGE_API_KEY'))
+    fail(`site/${file} must not pass MELODYBRIDGE_API_KEY`)
   if (!text.includes('TZ=Europe/Brussels')) fail(`site/${file} must set TZ=Europe/Brussels`)
   if (!text.includes('./melodybridge/data/music:/music')) fail(`site/${file} must keep the local bridge mounts`)
   if (!text.includes('./melodybrain/data:/app/data')) fail(`site/${file} must keep the local brain mounts`)
   if (!text.includes('PUID=') || !text.includes('PGID=')) fail(`site/${file} must pass PUID and PGID`)
-  if (!text.includes('MELODYBRIDGE_API_KEY')) fail(`site/${file} must pass a shared API key`)
 }
 
 const appTokens = readFileSync('server/src/MelodyBrain.Api/wwwroot/css/melody-tokens.css', 'utf8')

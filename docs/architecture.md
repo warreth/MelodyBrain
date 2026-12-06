@@ -8,11 +8,10 @@ MelodyBrain is one ASP.NET Core service with a static web UI. A local SQLite dat
 - `BrainStore` loads a bundle, keeps immutable snapshots and swaps a new bundle in without dropping in-flight requests.
 - `RecommendationService` resolves seeds, runs USearch queries, applies diversity and returns the response.
 - `PersonalReranker` reorders candidates with local taste signals.
-- `AppConfigStore` is the only writer for `app_config.sqlite`. It uses WAL and a write gate.
-- `SessionWatcherWorker` polls Jellyfin or OpenSubsonic for live playback when tracking is enabled.
-- `SmartQueueService` appends tracks to Jellyfin sessions that support media control.
-- `SmartShuffleService` reads, previews and writes server playlists.
-- `AutomationWorker` runs the scheduled playlists.
+- `AppConfigStore` persists settings, synced server library maps (`server_library_map`), synced playlists, playlist undo snapshots, and listening history in `app_config.sqlite`.
+- `HubService` handles `/api/v1/*` registration, plugin sync, playlist extend/Smart Shuffle action queuing, and snapshot Undo.
+- `HistoryImportJobService` runs background paginated ListenBrainz imports alongside streaming `.zip`/`.json`/`.csv` archive uploads.
+- `AutomationWorker` runs scheduled Discover Weekly and Daily Mixes.
 - `ModelUpdater` downloads and verifies a model bundle from the manifest.
 
 ## Storage
@@ -44,20 +43,18 @@ The browser never sees the model files. It receives JSON and static assets only.
 
 ## Network calls
 
-MelodyBrain only calls out when a feature needs it:
+MelodyBrain only makes outbound calls when an enabled feature needs them:
 
-- The configured Jellyfin or Navidrome server.
-- MelodyBridge on the downloader endpoint.
-- ListenBrainz for a public history import.
+- MelodyBridge on the configured local downloader endpoint (unauthenticated `/api/v1/*`).
+- ListenBrainz for a user-initiated history import.
 - Hugging Face for a model download or update check.
 
-There is no telemetry. The web UI loads no third party scripts or fonts.
+MelodyBrain never calls Jellyfin or Navidrome outbound; thin plugins connect inward to MelodyBrain's Hub API. There is no telemetry and the web UI loads no third-party scripts or fonts.
 
 ## Safety boundaries
 
 - CORS is not opened for arbitrary origins. The UI is served from the same origin.
-- Media server URLs are validated and local network targets are allowed only through explicit configuration.
-- Uploaded history is capped at 50 MB. Zip entries are read entry by entry with limits on entry count, expanded size and path names.
+- Uploaded archives are capped at 250 MB compressed / 1 GB decompressed with zip-bomb and path-traversal guards.
 - Model bundles are checked against the manifest hash before they are made active.
 - MelodyBrain never deletes audio, never writes to the music library and never changes files owned by MelodyBridge.
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Guide | MelodyBrain</title>
-  <meta name="description" content="A short MelodyBrain guide: choose a model, connect Jellyfin or Navidrome, use Smart Shuffle or Live Autoplay, link MelodyBridge and import listening history.">
+  <meta name="description" content="A short MelodyBrain guide: choose a model, connect Jellyfin or Navidrome plugins, use Smart Shuffle and Undo, link MelodyBridge and import listening history.">
   <meta name="theme-color" content="#0F766E">
   <link rel="canonical" href="https://brain.melodybridge.app/guide.html">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -14,7 +14,7 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="MelodyBrain">
   <meta property="og:title" content="MelodyBrain guide">
-  <meta property="og:description" content="Choose a model, connect your server, use Smart Shuffle or Live Autoplay, link MelodyBridge and import history.">
+  <meta property="og:description" content="Choose a model, connect your server plugin, use Smart Shuffle and Undo, link MelodyBridge and import history.">
   <meta property="og:url" content="https://brain.melodybridge.app/guide.html">
   <meta property="og:image" content="https://brain.melodybridge.app/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -101,29 +101,28 @@
         </section>
 
         <section class="guide-section" id="server">
-          <h2>Connect Jellyfin or Navidrome</h2>
-          <p>Open Settings, Connections, pick the provider, enter the server URL and credentials, and press Test connection. Then run Sync library. MelodyBrain reads the library over the API and stores a local match cache. It never changes files and never writes to the library on its own.</p>
-          <p>For Jellyfin, an API key is enough for most setups. A user id is optional and only needed for playlists and favorites. For Navidrome, use the username and password of a normal account; the OpenSubsonic API is used read only.</p>
-          <p>Inside Docker, use the service name or host address. A Jellyfin on the host is reachable through <code>host.docker.internal</code> in the full stack, or through the host IP when you run the standalone container.</p>
+          <h2>Connect Jellyfin or Navidrome plugins</h2>
+          <p>MelodyBrain never stores server passwords or API keys. Open Settings, Plugins &amp; Hub API (or Step 2 of the Setup guide) and copy your local Hub URL.</p>
+          <p>Paste that Hub URL into your Jellyfin or Navidrome plugin settings. The plugin registers itself, pushes library track metadata and playlists over `/api/v1/*`, and sends live playback events as you listen.</p>
+          <p>Inside Docker, point plugins running on the same host at <code>http://localhost:8080</code> or your LAN IP. Plugins in containers on the same Docker network can reach <code>http://melodybrain:8080</code>.</p>
         </section>
 
         <section class="guide-section" id="shuffle">
-          <h2>Smart Shuffle or Live Autoplay</h2>
-          <p>Smart Shuffle is the universal path. Pick a playlist in Playlist extender, set how often a discovery should appear, preview the result and save it as a separate <code>(Smart Shuffle)</code> playlist. It works with Jellyfin, Finamp, Symfonium and Navidrome. The original playlist is never modified.</p>
-          <p>Live Autoplay only works on Jellyfin sessions that report media control, such as Jellyfin Web or a compatible client. When the current track passes halfway, MelodyBrain adds a few matching tracks to the session. It stays off by default and keeps a per-session cooldown.</p>
+          <h2>Smart Shuffle &amp; playlist extender</h2>
+          <p>Open Playlists, pick a synced server playlist, choose <strong>Extend</strong> or <strong>Smart Shuffle</strong>, and select whether to create a safe new copy or update in place.</p>
+          <p>Creating a new copy leaves your original playlist untouched. Even when updating an existing playlist in place, MelodyBrain saves a reversible snapshot and lets your plugin restore it with one click on <strong>Undo</strong>.</p>
         </section>
 
         <section class="guide-section" id="bridge">
           <h2>Link MelodyBridge</h2>
-          <p>MelodyBridge downloads missing tracks and manages the Jellyfin library. In its web UI, create an API key under Advanced, API access. In MelodyBrain, open Settings, Connections, choose MelodyBridge as the downloader, use <code>http://melodybridge:3333</code> in the full stack, and paste the key.</p>
-          <p>The Import from MelodyBridge button copies the shared Jellyfin or Navidrome connection. MelodyBridge only returns real credentials when credential export is enabled, or when the container has <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true</code>. The full stack enables it for you.</p>
-          <div class="note"><strong>Downloads cleanup.</strong> Missing tracks land in the MelodyBridge Downloads playlist. Favorites and playlist additions stay; unused previews are removed by the retention rule.</div>
+          <p>MelodyBridge downloads missing tracks and manages the music folders. In MelodyBrain Settings, MelodyBridge, choose MelodyBridge, enter <code>http://melodybridge:3333</code> in the full stack (or your LAN host address), and click <strong>Test connection</strong>. Zero API keys are needed.</p>
+          <div class="note"><strong>Downloads cleanup.</strong> Missing tracks land in the MelodyBridge Downloads playlist. Favorites and playlist additions stay; unused previews are removed by retention rules you can tune right from Settings.</div>
         </section>
 
         <section class="guide-section" id="history">
           <h2>Import listening history</h2>
-          <p>Open Taste &amp; activity, Import listening history. A Spotify Extended Streaming History zip can be uploaded as downloaded, even when it contains several <code>Streaming_History_Audio_*.json</code> files. Plain <code>.json</code> and <code>.csv</code> files work too.</p>
-          <p>For ListenBrainz, enter a public username and a listen count; no token is needed for public listens. Uploads are matched against the local model, and a file that matches nothing is reported, not silently dropped.</p>
+          <p>Open Explore, Taste &amp; history. You can upload a Spotify Extended Streaming History <code>.zip</code> or a ListenBrainz export archive up to 250 MB (`.zip`, `.json`, `.jsonl`, `.ndjson`, `.csv`).</p>
+          <p>For direct ListenBrainz sync, enter your username (and an optional user token for higher rate limits) and start a full background sync. All pages load incrementally without any 5,000-listen cap, and you can watch progress or cancel any time.</p>
         </section>
 
         <section class="guide-section" id="backups">
@@ -136,10 +135,10 @@
         <section class="guide-section" id="trouble">
           <h2>When something looks wrong</h2>
           <ul>
-            <li>The web UI opens but radio returns an error: install a model in Settings, Model first.</li>
-            <li>Library sync matches nothing: check the server URL and credentials, and confirm the provider is Jellyfin or Navidrome.</li>
-            <li>MelodyBridge import says credentials are masked: enable credential export in MelodyBridge Advanced settings, or set the environment variable and restart.</li>
-            <li>Downloads never leave the queue: test the downloader connection and check the target playlist in MelodyBridge.</li>
+            <li>The web UI opens but radio returns an error: install Lite 1M in Setup guide or Settings, Model first.</li>
+            <li>Library sync matches nothing: verify the Jellyfin or Navidrome plugin pushed a sync to your Hub URL.</li>
+            <li>Playlists list is empty: trigger a playlist sync from your connected server plugin.</li>
+            <li>Downloads never leave the queue: click Test connection in Settings, MelodyBridge and check the target playlist.</li>
           </ul>
         </section>
       </article>

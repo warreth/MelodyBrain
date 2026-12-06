@@ -128,18 +128,18 @@
         <ol class="steps">
           <li>
             <span class="step-number" aria-hidden="true">01</span>
-            <h3>Connect your server</h3>
-            <p>Add the URL and credentials for Jellyfin or Navidrome. MelodyBrain reads the library over the API and keeps a match cache beside the model.</p>
+            <h3>Install Lite or Deep</h3>
+            <p>Download the 1M Lite or 5M Deep local model inside the first-install Setup guide. Everything runs on CPU with no cloud account.</p>
           </li>
           <li>
             <span class="step-number" aria-hidden="true">02</span>
-            <h3>Install Lite or Deep</h3>
-            <p>Lite covers 1M tracks and fits a small server. Deep covers 5M. Both run on the CPU, with no cloud account.</p>
+            <h3>Point your plugin at the Hub</h3>
+            <p>Copy your local Hub URL into the Jellyfin or Navidrome plugin. Plugins push library metadata and plays directly with zero server passwords.</p>
           </li>
           <li>
             <span class="step-number" aria-hidden="true">03</span>
-            <h3>Listen, skip, refine</h3>
-            <p>Song Radio, Discover Weekly and Daily Mixes use recent plays and feedback. Less like this removes a track from the next pass.</p>
+            <h3>Listen, shuffle, undo</h3>
+            <p>Use Song Radio, Discover Weekly, Daily Mixes and Smart Shuffle. Every playlist change saves a snapshot you can undo.</p>
           </li>
         </ol>
       </div>
@@ -173,18 +173,18 @@
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11v10H4zM15 10h3l2 3v4h-5"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="17.5" cy="18.5" r="1.5"/></svg>
-            <h3>Smart Shuffle and autoplay</h3>
-            <p>Smart Shuffle works with Jellyfin, Finamp, Symfonium and Navidrome. Live autoplay is optional and only touches supported Jellyfin sessions.</p>
+            <h3>Smart Shuffle and Undo</h3>
+            <p>Create a safe copy or edit a synced playlist in place for Jellyfin and Navidrome, with reversible snapshots and one-click Undo.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
             <h3>Automatic downloads</h3>
-            <p>In the full stack, missing recommendations go straight to MelodyBridge Downloads. The connection, folders and API key are pre-wired, and the retention rule cleans up what you do not keep.</p>
+            <p>In the full stack, missing recommendations go straight to MelodyBridge Downloads with zero API keys, and retention rules clean up unused previews.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h5M10 17h4"/></svg>
-            <h3>History in one upload</h3>
-            <p>Import a Spotify Extended Streaming History zip as it is, or a JSON or CSV file. ListenBrainz users can pull public listens by name.</p>
+            <h3>Full history import</h3>
+            <p>Upload Spotify Extended Streaming History or ListenBrainz archives up to 250 MB, or sync your full ListenBrainz timeline with live progress.</p>
           </article>
         </div>
       </div>
@@ -227,9 +227,9 @@
           </div>
         </div>
         <p class="lede quick-lede">
-          You need Docker and a music server. Start MelodyBrain, install a model in
-          Settings, Model, then connect Jellyfin or Navidrome. The full stack also
-          pre-wires MelodyBridge, so missing picks can download without setup.
+          You need Docker and a music server plugin. Start MelodyBrain, install a
+          model in the Setup guide, then paste your local Hub URL into Jellyfin or
+          Navidrome. The full stack also pre-wires MelodyBridge with zero API keys.
         </p>
         <button class="button primary" type="button" data-install-open>Get compose file</button>
         <p class="hero-meta">Both compose options bind to localhost only. Put a reverse proxy in front when you need remote access.</p>
@@ -298,7 +298,7 @@
       "title": "MelodyBridge + MelodyBrain",
       "short": "Full stack",
       "badge": "Both apps",
-      "description": "Discover new tracks and download the missing ones automatically. The stack pre-wires MelodyBridge, the folders and the API key.",
+      "description": "Discover new tracks and download the missing ones automatically. The stack pre-wires MelodyBridge on one local network with zero API keys.",
       "meta": "3 containers: melodybridge, flaresolverr, melodybrain",
       "files": { "stable": "compose-stack.yml", "beta": "compose-stack-beta.yml" },
       "urls": ["http://localhost:8080", "http://localhost:3333"],

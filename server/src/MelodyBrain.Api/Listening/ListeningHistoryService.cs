@@ -224,7 +224,7 @@ public sealed class ListeningHistoryService
                 profile.ArtistSkips[TryArtistId(snapshot, trackId)] =
                     profile.ArtistSkips.GetValueOrDefault(TryArtistId(snapshot, trackId)) + 1;
                 profile.NegativeEvents++;
-                var weight = -0.5 * Math.Max(decay, 0.35);
+                var weight = 0.5 * Math.Max(decay, 0.35);
                 negativeVectors.Add((trackId, weight));
                 continue;
             }
@@ -273,9 +273,9 @@ public sealed class ListeningHistoryService
                     profile.LessLikeTracks.Add(negativeTrack);
                     profile.TrackWeights[negativeTrack] =
                         profile.TrackWeights.GetValueOrDefault(negativeTrack) - 2.5;
-                    negativeVectors.Add((negativeTrack, -2.0));
+                    negativeVectors.Add((negativeTrack, 2.0));
                 }
-                if (feedback.ArtistId is { } mutedArtist)
+                if (feedback.Action == FeedbackActions.ArtistMute && feedback.ArtistId is { } mutedArtist)
                 {
                     profile.MutedArtists.Add(mutedArtist);
                     profile.ArtistWeights[mutedArtist] =
@@ -360,7 +360,7 @@ public sealed class ListeningHistoryService
             }
             else
             {
-                negativeVectors.Add((resolvedId.Value, weight));
+                negativeVectors.Add((resolvedId.Value, Math.Abs(weight)));
             }
         }
 

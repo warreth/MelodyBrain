@@ -1,6 +1,7 @@
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyBrain.Api.Tests;
@@ -207,6 +208,131 @@ public sealed class PersonalRerankerTests : IDisposable
     {
         Assert.Equal("daft punk", TextNormalizer.PrimaryArtistKey("Daft Punk feat. Pharrell"));
         Assert.Equal("daft punk", TextNormalizer.PrimaryArtistKey("Daft Punk, Pharrell Williams & Nile Rodgers"));
+    }
+
+    [Fact]
+    public void LessLikeFeedbackSuppressesOnlyThatTrackAndNotOtherTracksBySameArtist()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var pair = snapshot.GetPopularTracks(200)
+            .GroupBy(t => t.ArtistId)
+            .First(g => g.Count() >= 2)
+            .Take(2)
+            .ToList();
+        var disliked = pair[0];
+        var sameArtistOther = pair[1];
+        var neutral = snapshot.GetPopularTracks(200).First(t => t.ArtistId != disliked.ArtistId);
+
+        AddCompleted(neutral.TrackId, 10);
+        _history.RecordFeedback(new FeedbackRequest
+        {
+            TrackId = disliked.TrackId,
+            Action = FeedbackActions.LessLike,
+        });
+
+        var profile = _history.BuildTasteProfile(snapshot, DateTimeOffset.UtcNow);
+        Assert.Contains(disliked.TrackId, profile.LessLikeTracks);
+        Assert.DoesNotContain(disliked.ArtistId, profile.MutedArtists);
+
+        var results = _reranker.Rerank(
+            snapshot,
+            Candidates(snapshot, [neutral.TrackId, disliked.TrackId, sameArtistOther.TrackId]),
+            new RerankRequest
+            {
+                Limit = 3,
+                UsePersonalization = true,
+                FamiliarityMix = 0,
+            });
+
+        Assert.DoesNotContain(results, item => item.Track.TrackId == disliked.TrackId);
+        Assert.Contains(results, item => item.Track.TrackId == sameArtistOther.TrackId);
+
+        _history.RecordFeedback(new FeedbackRequest
+        {
+            ArtistId = disliked.ArtistId,
+            Action = FeedbackActions.ArtistMute,
+        });
+        var mutedResults = _reranker.Rerank(
+            snapshot,
+            Candidates(snapshot, [neutral.TrackId, disliked.TrackId, sameArtistOther.TrackId]),
+            new RerankRequest
+            {
+                Limit = 3,
+                UsePersonalization = true,
+                FamiliarityMix = 0,
+            });
+
+        Assert.DoesNotContain(mutedResults, item => item.Track.ArtistId == disliked.ArtistId);
+        Assert.Contains(mutedResults, item => item.Track.TrackId == neutral.TrackId);
+    }
+
+    [Fact]
+    public void NegativeVectorPointsTowardDislikedTracksAndPenalizesSimilarCandidates()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var popular = snapshot.GetPopularTracks(20).ToList();
+        var disliked = popular[0];
+        var anchor = popular[1];
+        AddCompleted(anchor.TrackId, 10);
+
+        var dislikedVec = snapshot.GetTrackVector(disliked.TrackId)!;
+        var syntheticDislikedNeighbor = popular[2] with
+        {
+            TrackId = 9_999_001,
+            ArtistId = 9_999_001,
+            ArtistName = "Synthetic Test A",
+            Title = "Aligned Negative Neighbor",
+        };
+
+        var beforeResults = _reranker.Rerank(
+            snapshot,
+            [new RerankCandidate(syntheticDislikedNeighbor, dislikedVec, 0.70, false, "radio")],
+            new RerankRequest
+            {
+                Limit = 1,
+                UsePersonalization = true,
+                FamiliarityMix = 0,
+            }).ToDictionary(item => item.Track.TrackId);
+        var beforeItem = beforeResults[9_999_001];
+
+        _history.RecordFeedback(new FeedbackRequest
+        {
+            TrackId = disliked.TrackId,
+            Action = FeedbackActions.LessLike,
+        });
+
+        var profile = _history.BuildTasteProfile(snapshot, DateTimeOffset.UtcNow);
+        Assert.NotNull(profile.NegativeVector);
+
+        double dot = 0;
+        double norm = 0;
+        for (var i = 0; i < profile.NegativeVector!.Length; i++)
+        {
+            dot += profile.NegativeVector[i] * (dislikedVec[i] / 127.0);
+            norm += (dislikedVec[i] / 127.0) * (dislikedVec[i] / 127.0);
+        }
+        var cos = dot / Math.Sqrt(norm);
+        Assert.True(cos > 0.5, $"Expected NegativeVector to align positively with disliked track, got cosine={cos:F4}");
+
+        var afterResults = _reranker.Rerank(
+            snapshot,
+            [new RerankCandidate(syntheticDislikedNeighbor, dislikedVec, 0.70, false, "radio")],
+            new RerankRequest
+            {
+                Limit = 1,
+                UsePersonalization = true,
+                FamiliarityMix = 0,
+            }).ToDictionary(item => item.Track.TrackId);
+        var afterItem = afterResults[9_999_001];
+
+        Assert.True(
+            afterItem.RawScore < beforeItem.RawScore - 0.20,
+            $"Expected NegativeVector raw penalty >= 0.20 (before={beforeItem.RawScore:F4}, after={afterItem.RawScore:F4})");
+        Assert.True(
+            afterItem.Score < beforeItem.Score,
+            $"Expected NegativeVector to penalize aligned candidate (before={beforeItem.Score:F4}, after={afterItem.Score:F4})");
     }
 
     private void AddCompleted(long trackId, int count, DateTimeOffset? at = null)

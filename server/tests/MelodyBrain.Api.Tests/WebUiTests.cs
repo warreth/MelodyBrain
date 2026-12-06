@@ -28,21 +28,25 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         var html = await index.Content.ReadAsStringAsync();
         Assert.Contains("MelodyBrain", html);
         Assert.Contains("Playlist extender", html);
-        Assert.Contains("<h2 id=\"settings-title\">Settings</h2>", html);
-        Assert.Contains("<h3 id=\"automation-title\">Automation</h3>", html);
-        Assert.Contains("MelodyBridge integration", html);
-        Assert.Contains("Downloads cleanup", html);
+        Assert.Contains("<h1 id=\"overview-heading\">Overview</h1>", html);
+        Assert.Contains("<h1 id=\"explore-heading\">Explore</h1>", html);
+        Assert.Contains("<h1 id=\"playlists-heading\">Playlists</h1>", html);
+        Assert.Contains("<h1 id=\"settings-heading\">Settings</h1>", html);
+        Assert.Contains("<h2>Scheduled mixes</h2>", html);
+        Assert.Contains("<h2>MelodyBridge downloader</h2>", html);
+        Assert.Contains("<h2>Downloads cleanup</h2>", html);
         Assert.Contains("download-target-playlist", html);
         Assert.Contains("downloader-public-url", html);
-        Assert.Contains("Taste &amp; activity", html);
+        Assert.Contains("Taste &amp; history", html);
         Assert.Contains("Song radio", html);
         Assert.Contains("Search artist or title, then press /", html);
-        Assert.Contains("data-radio-link", html);
         Assert.Contains("Smart Shuffle", html);
-        Assert.Contains("Live Jellyfin autoplay", html);
-        Assert.Contains("Personalization &amp; tracking", html);
+        Assert.Contains("Personalization &amp; taste rules", html);
+        Assert.Contains("onboarding-modal", html);
+        Assert.DoesNotContain("Live Jellyfin autoplay", html);
+        Assert.DoesNotContain("apiKey", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("css/melody-tokens.css", html);
-        Assert.Contains("accept=\".zip,.json,.csv", html);
+        Assert.Contains("accept=\".zip,.json,.jsonl,.ndjson,.csv\"", html);
 
         foreach (var asset in new[]
                  {

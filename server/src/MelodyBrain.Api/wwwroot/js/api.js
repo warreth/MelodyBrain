@@ -1,182 +1,148 @@
-const JSON_HEADERS = { "Content-Type": "application/json" };
+async function request(path, options = {}) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const headers = isFormData
+    ? { ...(options.headers || {}) }
+    : { 'Content-Type': 'application/json', ...(options.headers || {}) };
 
-export class ApiError extends Error {
-  constructor(message, status) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
+  const response = await fetch(path, {
+    ...options,
+    headers,
+  });
+
+  if (response.status === 204) {
+    return null;
   }
+
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { message: text };
+    }
+  }
+
+  if (!response.ok) {
+    const detail = data?.detail || data?.message || data?.error || data?.title || `Request failed (${response.status})`;
+    const err = new Error(detail);
+    err.status = response.status;
+    err.payload = data;
+    throw err;
+  }
+
+  return data;
 }
 
-async function request(path, options = {}) {
-  const response = await fetch(path, options);
-  const contentType = response.headers.get("content-type") || "";
-  const body = contentType.includes("application/json")
-    ? await response.json().catch(() => null)
-    : await response.text().catch(() => "");
-  if (!response.ok) {
-    const message =
-      (body && (body.detail || body.message || body.title)) ||
-      (typeof body === "string" && body) ||
-      `Request failed (${response.status})`;
-    throw new ApiError(message, response.status);
+function buildQuery(params = {}) {
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      sp.set(key, String(value));
+    }
   }
-  return body;
+  const str = sp.toString();
+  return str ? `?${str}` : '';
 }
 
 export const api = {
-  settings: () => request("/api/settings"),
-  saveSettings: (settings) =>
-    request("/api/settings", {
-      method: "PUT",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(settings),
-    }),
-  testMusic: (settings) =>
-    request("/api/settings/test/music", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(settings),
-    }),
-  testDownloader: (settings) =>
-    request("/api/settings/test/downloader", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(settings),
-    }),
-  model: () => request("/api/model"),
-  automation: () => request("/api/automation"),
-  saveAutomation: (config) =>
-    request("/api/automation", {
-      method: "PUT",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(config),
-    }),
-  runAutomation: (task) =>
-    request(`/api/automation/${encodeURIComponent(task)}/run`, { method: "POST" }),
-  melodyBridgePlaylists: () => request("/api/settings/melodybridge/playlists"),
-  melodyBridgeDownloads: () => request("/api/settings/melodybridge/downloads-settings"),
-  saveMelodyBridgeDownloads: (settings) =>
-    request("/api/settings/melodybridge/downloads-settings", {
-      method: "PUT",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(settings),
-    }),
-  importMelodyBridgeConnection: () =>
-    request("/api/settings/melodybridge/import-connection", { method: "POST" }),
-  syncMelodyBridgeConnection: (updateExisting = false) =>
-    request("/api/settings/melodybridge/sync-connection", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ updateExisting }),
-    }),
-  resolve: (query) => request(`/api/tracks/resolve?query=${encodeURIComponent(query)}`),
-  search: (query) =>
-    request(`/api/tracks/search?q=${encodeURIComponent(query)}&limit=8`),
-  radio: (seed, limit = 12, adventure = 0.5, familiarityMix = 60) =>
-    request("/api/recommend/radio", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({
-        seeds: [typeof seed === "number" ? { trackId: seed } : seed],
-        limit,
-        adventure,
-        familiarityMix,
-      }),
-    }),
-  discoverWeekly: (history, genreFilter = "", familiarityMix = 20) =>
-    request("/api/recommend/discover-weekly", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ history, limit: 12, genreFilter, familiarityMix }),
-    }),
-  dailyMixes: (history, familiarityMix = 60) =>
-    request("/api/recommend/daily-mixes", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ history, mixCount: 4, tracksPerMix: 8, familiarityMix }),
-    }),
-  feedback: (payload) =>
-    request("/api/feedback", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(payload),
-    }),
-  deleteFeedback: (id) =>
-    request(`/api/feedback/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  taste: () => request("/api/taste"),
-  queueActions: (limit = 20) => request(`/api/queue/actions?limit=${limit}`),
-  historyEvents: (limit = 50) => request(`/api/taste/events?limit=${limit}`),
-  importListenBrainz: (username, maxListens = 500) =>
-    request("/api/history/import/listenbrainz", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ username, maxListens }),
-    }),
+  health: () => request('/api/v1/health'),
+  status: () => request('/api/v1/status'),
+  model: () => request('/api/v1/model'),
+
+  updaterStatus: () => request('/api/v1/updater/status'),
+  updaterCheck: (params = {}) => request(`/api/v1/updater/check${buildQuery(params)}`),
+  updaterProgress: () => request('/api/v1/updater/progress'),
+  updaterApply: (body = {}) => request('/api/v1/updater/apply', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+
+  settings: () => request('/api/v1/settings'),
+  saveSettings: (body) => request('/api/v1/settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  }),
+  testDownloader: (body) => request('/api/v1/settings/test/downloader', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  melodyBridgePlaylists: () => request('/api/v1/settings/melodybridge/playlists'),
+  melodyBridgeDownloads: () => request('/api/v1/settings/melodybridge/downloads-settings'),
+  saveMelodyBridgeDownloads: (body) => request('/api/v1/settings/melodybridge/downloads-settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  }),
+
+  search: (q, limit = 8) => request(`/api/v1/tracks/search${buildQuery({ q, limit })}`),
+  resolve: (params) => request(`/api/v1/tracks/resolve${buildQuery(params)}`),
+
+  recommendSimilar: (body) => request('/api/v1/recommend/similar', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  recommendMix: (body) => request('/api/v1/recommend/mix', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+
+  playlists: (serverId = '') => request(`/api/v1/playlists${buildQuery({ serverId })}`),
+  playlist: (id, serverId = '') => request(`/api/v1/playlists/${encodeURIComponent(id)}${buildQuery({ serverId })}`),
+  extendPlaylist: (body) => request('/api/v1/playlists/extend', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  smartShufflePlaylist: (body) => request('/api/v1/playlists/smart-shuffle', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  playlistActions: (limit = 25) => request(`/api/v1/playlists/actions${buildQuery({ limit })}`),
+  undoPlaylistAction: (snapshotId) => request(`/api/v1/playlists/actions/${encodeURIComponent(snapshotId)}/undo`, {
+    method: 'POST',
+    body: '{}',
+  }),
+
+  taste: () => request('/api/v1/taste'),
+  feedback: (body) => request('/api/v1/feedback', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  deleteFeedback: (id) => request(`/api/v1/feedback/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
+
+  importListenBrainz: (body) => request('/api/v1/history/import/listenbrainz', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  importStatus: () => request('/api/v1/history/import/status'),
+  importCancel: () => request('/api/v1/history/import/cancel', {
+    method: 'POST',
+    body: '{}',
+  }),
   importHistoryFile: (file) => {
-    const body = new FormData();
-    body.append("file", file);
-    return request("/api/history/import/upload", { method: "POST", body });
+    const form = new FormData();
+    form.append('file', file);
+    return request('/api/v1/history/import/upload', {
+      method: 'POST',
+      body: form,
+    });
   },
-  smartShuffle: (payload) =>
-    request("/api/playlists/smart-shuffle", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(payload),
-    }),
-  recentHistory: (limit = 50) => request(`/api/library/recent?limit=${limit}`),
-  syncLibrary: () => request("/api/library/sync", { method: "POST" }),
-  libraryStatus: () => request("/api/library/status"),
-  scanLibrary: () => request("/api/library/scan", { method: "POST" }),
-  playlists: () => request("/api/playlists"),
-  playlist: (id) => request(`/api/playlists/${encodeURIComponent(id)}`),
-  createPlaylist: (name, trackIds, format, target) =>
-    request("/api/playlists", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ name, trackIds, format, target }),
-    }),
-  extendPlaylist: (id, payload) =>
-    request(`/api/playlists/${encodeURIComponent(id)}/extend`, {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(payload),
-    }),
-  playlistExtend: (seeds, limit = 12, clusters = 3, adventure = 0.5, genreFilter = "", familiarityMix = 60) =>
-    request("/api/recommend/playlist-extend", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({
-        seeds: seeds.map((trackId) => ({ trackId })),
-        limit,
-        clusters,
-        adventure,
-        genreFilter,
-        familiarityMix,
-      }),
-    }),
-  download: (jobId) => request(`/api/downloads/${encodeURIComponent(jobId)}`),
-  downloads: (limit = 50) => request(`/api/downloads?limit=${limit}`),
-  enqueueDownload: (track) =>
-    request("/api/downloads", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({
-        trackId: track.trackId,
-        mbid: track.recordingMbid,
-        isrc: track.isrc,
-        artist: track.artistName,
-        title: track.title,
-        target: "discovery",
-      }),
-    }),
-  updateCheck: (tier, channel) =>
-    request(`/api/updater/check?tier=${encodeURIComponent(tier)}&channel=${encodeURIComponent(channel)}`),
-  updateApply: (tier, channel) =>
-    request("/api/updater/apply", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ tier, channel }),
-    }),
-  updateProgress: () => request("/api/updater/progress"),
+
+  automation: () => request('/api/v1/automation'),
+  saveAutomation: (body) => request('/api/v1/automation', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  }),
+  runAutomation: (kind) => request(`/api/v1/automation/${encodeURIComponent(kind)}/run`, {
+    method: 'POST',
+    body: '{}',
+  }),
+
+  enqueueDownload: (body) => request('/api/v1/downloads', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  download: (jobId) => request(`/api/v1/downloads/${encodeURIComponent(jobId)}`),
+  downloads: (limit = 30) => request(`/api/v1/downloads${buildQuery({ limit })}`),
 };

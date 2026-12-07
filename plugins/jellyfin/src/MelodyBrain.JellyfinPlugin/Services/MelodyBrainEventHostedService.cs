@@ -291,7 +291,9 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         }
     }
 
-    private static Guid ResolveUserId(IReadOnlyList<Jellyfin.Data.Entities.User>? users, Guid sessionUserId)
+    private static Guid ResolveUserId(
+        IReadOnlyList<Jellyfin.Database.Implementations.Entities.User>? users,
+        Guid sessionUserId)
     {
         if (users is { Count: > 0 })
         {

@@ -42,7 +42,7 @@ public sealed class ProcessPendingActionsScheduledTask : IScheduledTask
         [
             new TaskTriggerInfo
             {
-                Type = TaskTriggerInfo.TriggerInterval,
+                Type = TaskTriggerInfoType.IntervalTrigger,
                 IntervalTicks = TimeSpan.FromMinutes(2).Ticks,
             },
         ];

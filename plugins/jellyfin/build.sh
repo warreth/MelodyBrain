@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-RAW_VER="${1:-0.1.0.0}"
+RAW_VER="${1:-0.2.0.0}"
 VER_CORE="${RAW_VER#v}"
 VER_CORE="${VER_CORE%%-*}"
 if [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -55,6 +55,13 @@ for bad in "$PKG_DIR"/MediaBrowser.*.dll "$PKG_DIR"/Jellyfin.*.dll "$PKG_DIR"/Mi
   fi
 done
 
+# Jellyfin supplies every runtime dependency. Ship just the plugin assembly
+# and its manifest, not publish sidecars that could drift from the host.
+find "$PKG_DIR" -maxdepth 1 -type f \
+  ! -name 'MelodyBrain.JellyfinPlugin.dll' \
+  ! -name 'meta.json' \
+  -delete
+
 cat > "$PKG_DIR/meta.json" <<EOF
 {
   "guid": "e6f4a8d2-5b1c-4f2d-9e1a-7c3b8f2014d9",
@@ -64,7 +71,7 @@ cat > "$PKG_DIR/meta.json" <<EOF
   "owner": "warreth",
   "category": "General",
   "version": "${ASSEMBLY_VER}",
-  "targetAbi": "10.10.0.0"
+  "targetAbi": "12.0.0.0"
 }
 EOF
 

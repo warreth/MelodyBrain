@@ -51,7 +51,7 @@ jobs:
           path: plugins/navidrome/dist/melodybrain.ndp
 
   jellyfin:
-    name: Jellyfin 10.10 plugin
+    name: Jellyfin 12.4 plugin
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -61,7 +61,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Restore Jellyfin plugin solution
         working-directory: plugins/jellyfin
@@ -101,15 +101,12 @@ jobs:
       - name: Package Jellyfin plugin zip and manifest
         working-directory: plugins/jellyfin
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.1.0}"
-          CORE="${TAG#v}"
-          CORE="${CORE%%-*}"
-          if [[ "$CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            ASSEMBLY_VER="${CORE}.0"
-          elif [[ "$CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            ASSEMBLY_VER="$CORE"
-          else
-            ASSEMBLY_VER="0.1.0.0"
+          TAG="${GITHUB_REF_NAME:-v0.2.0}"
+          ASSEMBLY_VER="$(sed -n 's:.*<AssemblyVersion>\(.*\)</AssemblyVersion>.*:\1:p' \
+            src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj | head -n 1)"
+          if [[ ! "$ASSEMBLY_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Could not read a four-part plugin version from the project." >&2
+            exit 1
           fi
           bash build.sh "$ASSEMBLY_VER" "$TAG"
 

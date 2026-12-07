@@ -1,4 +1,6 @@
+using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
@@ -30,7 +32,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
 
     public IReadOnlyList<JellyfinUserRef> GetUsers()
     {
-        return _userManager.Users
+        return _userManager.GetUsers()
             .Select(u => new JellyfinUserRef(u.Id, u.Username))
             .ToList();
     }
@@ -75,7 +77,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
     public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists()
     {
         var playlists = new Dictionary<Guid, JellyfinPlaylistSummary>();
-        foreach (var user in _userManager.Users)
+        foreach (var user in _userManager.GetUsers())
         {
             foreach (var pl in _playlistManager.GetPlaylists(user.Id))
             {
@@ -182,7 +184,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         {
             Name = name,
             UserId = ownerId,
-            MediaType = MediaType.Audio,
+            MediaType = Jellyfin.Data.Enums.MediaType.Audio,
             ItemIdList = trackIds.ToList(),
             Public = false,
         }).ConfigureAwait(false);
@@ -231,7 +233,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         {
             return preferred;
         }
-        return _userManager.Users.FirstOrDefault()?.Id ?? Guid.Empty;
+        return _userManager.GetUsers().FirstOrDefault()?.Id ?? Guid.Empty;
     }
 
     private JellyfinPlaylistSummary MapPlaylist(Playlist playlist, Guid fallbackUserId)
@@ -239,7 +241,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         var ownerId = ResolveUserId(playlist.OwnerUserId != Guid.Empty ? playlist.OwnerUserId : fallbackUserId);
         var owner = ownerId != Guid.Empty ? _userManager.GetUserById(ownerId) : null;
         var children = owner is not null
-            ? playlist.GetChildren(owner, includeLinkedChildren: true)
+            ? playlist.GetChildren(owner, includeLinkedChildren: true, new InternalItemsQuery(owner))
             : playlist.GetLinkedChildren();
 
         var tracks = new List<JellyfinAudioTrack>();

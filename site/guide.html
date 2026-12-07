@@ -102,21 +102,21 @@
 
         <section class="guide-section" id="server">
           <h2>Connect Jellyfin or Navidrome plugins</h2>
-          <p>MelodyBrain never stores server passwords or API keys. Open Settings, Plugins &amp; Hub API (or Step 2 of the Setup guide) and copy your local Hub URL (<code>http://melodybrain:8080</code> inside Docker, or <code>http://localhost:8080</code> on the host).</p>
-          <p><strong>Navidrome (<code>melodybrain.ndp</code>):</strong> enable plugins in <code>navidrome.toml</code>, drop <code>melodybrain.ndp</code> into your Navidrome plugins folder, enable MelodyBrain in Navidrome Settings, Plugins, paste your Hub URL, and approve the HTTP host permission.</p>
-          <p><strong>Jellyfin (12.4.x plugin):</strong> in Dashboard, Plugins, Repositories, add <code>https://brain.melodybridge.app/plugins/jellyfin/manifest.json</code>, install MelodyBrain from the catalog (or extract the release zip into Jellyfin's plugin folder and restart), open Dashboard, Plugins, MelodyBrain, paste your Hub URL, click Test connection, and click Sync library now.</p>
+          <p>MelodyBrain never stores server passwords or API keys. Open Settings -&gt; Plugins (or Step 2 of the Setup guide) and copy your local Hub URL (<code>http://melodybrain:8080</code> inside Docker, or <code>http://localhost:8080</code> on the host).</p>
+          <p><strong>Navidrome (<code>melodybrain.ndp</code>):</strong> enable plugins in <code>navidrome.toml</code>, drop <code>melodybrain.ndp</code> into your Navidrome plugins folder, enable MelodyBrain in Navidrome Settings -&gt; Plugins, approve the HTTP host access permission (<code>requiredHosts: [&quot;*&quot;]</code> allows connecting to any local or LAN MelodyBrain URL), paste your Hub URL, and save.</p>
+          <p><strong>Jellyfin (12.4.x plugin):</strong> open <strong>Dashboard -&gt; Plugins -&gt; Repositories -&gt; +</strong>, add <code>https://brain.melodybridge.app/plugins/jellyfin/manifest.json</code>, install <strong>MelodyBrain</strong> from the catalog, and <strong>Restart Jellyfin</strong> (required before configuration appears). Then open <strong>Dashboard -&gt; Plugins -&gt; MelodyBrain</strong>, paste your Hub URL, click <strong>Test connection</strong>, and click <strong>Sync library now</strong>.</p>
         </section>
 
         <section class="guide-section" id="shuffle">
-          <h2>Smart Shuffle &amp; playlist extender</h2>
-          <p>Open Playlists, pick a synced server playlist, choose <strong>Extend</strong> or <strong>Smart Shuffle</strong>, and select whether to create a safe new copy or update in place.</p>
-          <p>Creating a new copy leaves your original playlist untouched. Even when updating an existing playlist in place, MelodyBrain saves a reversible snapshot and lets your plugin restore it with one click on <strong>Undo</strong>.</p>
+          <h2>Smart Queue, Smart Shuffle &amp; playlist extender</h2>
+          <p>Configure <strong>Smart Queue (Autoplay)</strong> and <strong>Smart Shuffle (Playlists)</strong> in Overview or Settings -&gt; Features. When Smart Queue is enabled, the Jellyfin plugin automatically appends matching tracks when a song passes your configured playback threshold. Smart Shuffle can inject recommendations live into Jellyfin playback every N tracks, or generate a new Smart Shuffle playlist copy under Playlists for any client.</p>
+          <p>Under Playlists, pick any synced server playlist, choose <strong>Smart Shuffle</strong> or <strong>Extend Playlist</strong>, tune the <strong>Familiarity Mix</strong> slider (0% new discoveries to 100% library favorites), preview every proposed track, and save either a copy or an in-place update with snapshot <strong>Undo</strong>.</p>
         </section>
 
         <section class="guide-section" id="bridge">
-          <h2>Link MelodyBridge</h2>
-          <p>MelodyBridge downloads missing tracks and manages the music folders. In MelodyBrain Settings, MelodyBridge, choose MelodyBridge, enter <code>http://melodybridge:3333</code> in the full stack (or your LAN host address), and click <strong>Test connection</strong>. Zero API keys are needed.</p>
-          <div class="note"><strong>Downloads cleanup.</strong> Missing tracks land in the MelodyBridge Downloads playlist. Favorites and playlist additions stay; unused previews are removed by retention rules you can tune right from Settings.</div>
+          <h2>Link MelodyBridge (optional)</h2>
+          <p>MelodyBrain is 100% usable standalone without MelodyBridge. If you also want missing-track downloads, open Settings -&gt; MelodyBridge, enter <code>http://melodybridge:3333</code> in the full stack (or your LAN host address), click <strong>Test connection</strong>, and pick your target playlist (<code>Downloads</code> by default). Zero API keys are needed.</p>
+          <div class="note"><strong>Downloads cleanup &amp; library folders.</strong> Missing tracks land in the MelodyBridge Downloads playlist (or another chosen playlist). Ensure that folder is added as a music library folder in Jellyfin or Navidrome so downloaded songs appear after scanning; Overview automatically warns you if completed downloads wait more than 3 minutes without showing up in your library.</div>
         </section>
 
         <section class="guide-section" id="history">
@@ -138,7 +138,7 @@
             <li>The web UI opens but radio returns an error: install Lite 1M in Setup guide or Settings, Model first.</li>
             <li>Library sync matches nothing: verify the Jellyfin or Navidrome plugin pushed a sync to your Hub URL.</li>
             <li>Playlists list is empty: trigger a playlist sync from your connected server plugin.</li>
-            <li>Downloads never leave the queue: click Test connection in Settings, MelodyBridge and check the target playlist.</li>
+            <li>Downloads never leave the queue or never show up in Jellyfin: check Overview download diagnostics, click Test connection in Settings -&gt; MelodyBridge, and ensure your MelodyBridge Downloads folder is added to your Jellyfin or Navidrome music library.</li>
           </ul>
         </section>
       </article>

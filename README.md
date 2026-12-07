@@ -10,7 +10,8 @@ MelodyBrain is that piece. It runs an offline 1M or 5M track model, ranks the re
 
 ## What it does
 
-- Song Radio, Discover Weekly and Daily Mixes, including scheduled runs.
+- Song Radio, Discover Weekly and Daily Mixes with true 0% to 100% Familiarity Mix balancing between library tracks and new discoveries.
+- Smart Queue (Autoplay) and Live Smart Shuffle in the Jellyfin plugin, controlled from MelodyBrain Overview or Settings -> Features.
 - Discovery outside your library from a local vector model. Lite covers 1M tracks, Deep covers 5M. No cloud account and no GPU at runtime.
 - Local personalization from plays, early skips, favorites, `Less like this` and full ListenBrainz or Spotify history imports (zip upload or background ListenBrainz sync with cancel and progress tracking).
 - Credential-free Hub API (`/api/v1/*`): thin Jellyfin and Navidrome plugins push library items, playlists and playback events directly to MelodyBrain with zero outbound server logins or API keys.
@@ -62,8 +63,8 @@ If you already run MelodyBridge, or use your own downloader, use the standalone 
 
 MelodyBrain never stores Jellyfin or Navidrome credentials. Install the matching server plugin and point it at your local Hub URL:
 
-- **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port).
-- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 12.4.x)**: In **Dashboard -> Plugins -> Repositories -> +**, add `https://brain.melodybridge.app/plugins/jellyfin/manifest.json`, install **MelodyBrain** from the catalog, open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**. You can also extract the release zip into Jellyfin's plugin folder and restart. See the [Jellyfin plugin](plugins/jellyfin/README.md) for both paths.
+- **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, approve the HTTP host permission (`requiredHosts: ["*"]`), and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port).
+- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 12.4.x)**: In **Dashboard -> Plugins -> Repositories -> +**, add `https://brain.melodybridge.app/plugins/jellyfin/manifest.json`, install **MelodyBrain** from the catalog, and **Restart Jellyfin**. Then open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**. You can also extract the release zip into Jellyfin's plugin folder and restart. See the [Jellyfin plugin](plugins/jellyfin/README.md) for both paths.
 
 ## Documentation
 

@@ -9,6 +9,7 @@ __pycache__/
 
 # Live full-stack E2E cache shared with the MelodyBridge checkout
 .e2e-cache/
+/private/
 
 # Plugin build outputs and packaged archives
 plugins/**/bin/

@@ -391,7 +391,7 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
                     },
                 }));
             }
-            Thread.Sleep(250);
+            Thread.Sleep(1500);
             return MockHandler.Json("""{"payload":{"listens":[]}}""");
         });
 

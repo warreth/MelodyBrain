@@ -121,7 +121,8 @@ public sealed class ConnectorTests
 
         Assert.True(result.Ok);
         Assert.Equal("1.4.0", result.Version);
-        Assert.Contains("system-liked", result.Message, StringComparison.Ordinal);
+        Assert.Contains("Downloads & Liked Songs ready", result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("system-liked", result.Message, StringComparison.Ordinal);
         Assert.Contains(handler.Requests, request =>
             request.RequestUri!.AbsolutePath == "/api/v1/health");
         Assert.DoesNotContain(handler.Requests, request =>

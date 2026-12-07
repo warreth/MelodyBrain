@@ -28,7 +28,7 @@
         "melodybrain_url": {
           "type": "string",
           "title": "MelodyBrain Hub URL",
-          "description": "Base URL of your local MelodyBrain server (for example http://melodybrain:8080 or http://melodybrain:8090).",
+          "description": "Base URL of your local MelodyBrain server (for example http://melodybrain:8080; change the port only if your Hub uses a different one).",
           "default": "http://melodybrain:8080"
         },
         "server_id": {

@@ -63,7 +63,7 @@ If you already run MelodyBridge, or use your own downloader, use the standalone 
 MelodyBrain never stores Jellyfin or Navidrome credentials. Install the matching server plugin and point it at your local Hub URL:
 
 - **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port).
-- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 10.10.x)**: Add the [Jellyfin plugin](plugins/jellyfin/README.md) repository manifest in **Dashboard -> Plugins -> Repositories** (or unzip into `/config/plugins/MelodyBrain/`), open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**.
+- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 12.4.x)**: In **Dashboard -> Plugins -> Repositories -> +**, add `https://brain.melodybridge.app/plugins/jellyfin/manifest.json`, install **MelodyBrain** from the catalog, open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**. You can also extract the release zip into Jellyfin's plugin folder and restart. See the [Jellyfin plugin](plugins/jellyfin/README.md) for both paths.
 
 ## Documentation
 

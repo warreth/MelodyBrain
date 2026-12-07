@@ -17,14 +17,14 @@ Ultra-thin WebAssembly (`.ndp`) plugin for Navidrome's official plugin system.
    Enabled = true
    Folder = "/data/plugins"
    ```
-2. Download `melodybrain.ndp` from Releases (or build it via `./build.sh`) and drop it into your Navidrome plugins folder.
-3. Open Navidrome **Settings -> Plugins**, enable **MelodyBrain**, set **MelodyBrain Hub URL** (default `http://melodybrain:8080`, or e.g. `http://melodybrain:8090` if customized), and grant the requested HTTP host permission for your local Hub address.
+2. Download `melodybrain.ndp` from the matching [GitHub release](https://github.com/warreth/MelodyBrain/releases) (or build it via `./build.sh`) and drop it into your Navidrome plugins folder. Navidrome does not provide a Jellyfin-style remote plugin repository yet, so this direct package install is the supported path.
+3. Open Navidrome **Settings -> Plugins**, enable **MelodyBrain**, and set **MelodyBrain Hub URL** (default `http://melodybrain:8080`; change the port only if your Hub uses a different one). The manifest requests `requiredHosts: ["*"]`, so local Docker, LAN, and custom Hub URLs work without a per-IP host entry; approve the permission if your Navidrome build still prompts.
 
 ## Current Navidrome WASM Platform Limits
 
 - **No library deletion webhook**: Navidrome's PDK scheduler pulls read-only album lists periodically (`*/30 * * * *`) with `replaceAll: true` rather than listening to file deletion events.
 - **Primary user scope for playlists**: Navidrome's WASM Subsonic PDK does not provide per-request caller context inside scheduled callbacks, so playlist syncs and pending Hub playlist actions (`create_playlist`, `replace_playlist_tracks`, `upsert_playlist`, `delete_playlist`) run under the first Navidrome user returned by `ListUsers` (favorites still sync per user via `getStarred2?u=<user>`).
-- **Network host approvals**: When running MelodyBrain on a private Docker/LAN IP, approve the HTTP host permission inside Navidrome's plugin settings UI or `navidrome plugin edit melodybrain`.
+- **Network host approvals**: The manifest declares `requiredHosts: ["*"]` so a Hub on a Docker service name, LAN address, or custom port is allowed. If your Navidrome build still shows a host approval prompt, approve it in the plugin settings or with `navidrome plugin edit melodybrain`.
 
 ## Build & Test
 

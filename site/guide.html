@@ -104,7 +104,7 @@
           <h2>Connect Jellyfin or Navidrome plugins</h2>
           <p>MelodyBrain never stores server passwords or API keys. Open Settings, Plugins &amp; Hub API (or Step 2 of the Setup guide) and copy your local Hub URL (<code>http://melodybrain:8080</code> inside Docker, or <code>http://localhost:8080</code> on the host).</p>
           <p><strong>Navidrome (<code>melodybrain.ndp</code>):</strong> enable plugins in <code>navidrome.toml</code>, drop <code>melodybrain.ndp</code> into your Navidrome plugins folder, enable MelodyBrain in Navidrome Settings, Plugins, paste your Hub URL, and approve the HTTP host permission.</p>
-          <p><strong>Jellyfin (10.10.x plugin):</strong> add the MelodyBrain plugin repository in Dashboard, Plugins, Repositories (or extract the release zip to <code>/config/plugins/MelodyBrain/</code> and restart), open Dashboard, Plugins, MelodyBrain, paste your Hub URL, click Test connection, and click Sync library now.</p>
+          <p><strong>Jellyfin (12.4.x plugin):</strong> in Dashboard, Plugins, Repositories, add <code>https://brain.melodybridge.app/plugins/jellyfin/manifest.json</code>, install MelodyBrain from the catalog (or extract the release zip into Jellyfin's plugin folder and restart), open Dashboard, Plugins, MelodyBrain, paste your Hub URL, click Test connection, and click Sync library now.</p>
         </section>
 
         <section class="guide-section" id="shuffle">

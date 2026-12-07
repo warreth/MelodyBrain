@@ -1,11 +1,11 @@
 # MelodyBrain Jellyfin Plugin (`MelodyBrain.JellyfinPlugin`)
 
-Thin Jellyfin 10.10 (`.NET 8`) plugin that connects Jellyfin to your local MelodyBrain Hub API (`/api/v1/*`) without polling or triggering library scans.
+Thin Jellyfin 12.4 plugin that connects Jellyfin to your local MelodyBrain Hub API (`/api/v1/*`) without polling or triggering library scans.
 
 ## Supported Jellyfin Versions
 
-- **Targets Jellyfin 10.10.x (`net8.0`, `targetAbi: 10.10.0.0`)** built against `Jellyfin.Controller` and `Jellyfin.Model` `10.10.7`.
-- Newer server branches such as Jellyfin 10.11+ require `.NET 9`.
+- **Targets Jellyfin 12.4.x** (`net10.0`, `targetAbi: 12.0.0.0`) and is built against `Jellyfin.Controller` and `Jellyfin.Model` `12.4.0`.
+- Jellyfin 10.10 and older use the previous plugin line and are not supported by this package.
 
 ## Features
 
@@ -13,18 +13,32 @@ Thin Jellyfin 10.10 (`.NET 8`) plugin that connects Jellyfin to your local Melod
 - **Debounced Read-Only Sync**: Pushes audio item metadata, playlists, and favorites on scheduled tasks and debounced library updates. Never writes files to disk and never calls Jellyfin library refresh APIs.
 - **Safe Playlist Extend, Smart Shuffle & Undo**: Applies queued changes from MelodyBrain's Web UI and exposes direct **Extend playlist**, **Smart shuffle**, and **Undo** actions in Dashboard (**Plugins -> MelodyBrain**) and via `/MelodyBrain/*` plugin API routes.
 - **Optional Web UI Action Script**: Serves a lightweight client helper at `/MelodyBrain/web/melodybrain-jellyfin.js` compatible with Jellyfin File Transformation. All playlist tools also work out of the box from the plugin's Dashboard settings page with zero Web UI injection.
-- **Non-Blocking Native API Note**: Because Jellyfin 10.10 does not expose a third-party `IMusicManager` extension hook for the built-in *Instant Mix* menu item, Instant Mix recommendations are surfaced via `/MelodyBrain/similar` and playlist actions in Dashboard / Web UI without mutating Jellyfin core assemblies.
+- **No Core Mutation**: Jellyfin 12.4 still has no official third-party Instant Mix plugin hook. The plugin exposes recommendations through `/MelodyBrain/similar` and playlist actions in Dashboard and the Web UI, without reflection or changes to Jellyfin assemblies.
 
-## Quick Install (< 2 minutes)
+## Install From The Plugin Repository
 
-1. In Jellyfin Dashboard, go to **Plugins -> Repositories -> +**, add `MelodyBrain`, and paste the repository manifest URL from Releases (or unzip `melodybrain-jellyfin-<version>.zip` into `/config/plugins/MelodyBrain/` and restart Jellyfin).
-2. Open **Dashboard -> Plugins -> MelodyBrain**.
-3. Set **MelodyBrain Hub URL** (default `http://melodybrain:8080`, or e.g. `http://melodybrain:8090` if customized), click **Test connection**, click **Save**, and click **Sync library now**.
+1. In Jellyfin, open **Dashboard -> Plugins -> Repositories -> +**.
+2. Name it `MelodyBrain` and use this repository URL:
+
+   ```text
+   https://brain.melodybridge.app/plugins/jellyfin/manifest.json
+   ```
+
+3. Save, open the **Catalog**, install **MelodyBrain**, and restart Jellyfin when prompted.
+4. Open **Dashboard -> Plugins -> MelodyBrain**.
+5. Set **MelodyBrain Hub URL** (default `http://melodybrain:8080`; change the port only if your Hub uses a different one), click **Test connection**, click **Save**, and click **Sync library now**.
+
+## Manual Install
+
+Download `melodybrain-jellyfin-<release>.zip` from the matching [GitHub release](https://github.com/warreth/MelodyBrain/releases), extract `MelodyBrain.JellyfinPlugin.dll` and `meta.json` into a `MelodyBrain` folder inside Jellyfin's plugin directory, and restart Jellyfin. The package intentionally contains only those two files; every Jellyfin and Microsoft.Extensions assembly comes from the host.
 
 ## Build & Test
 
+Requires the .NET 10 SDK. MelodyBrain itself stays on .NET 8.
+
 ```bash
-dotnet build MelodyBrain.JellyfinPlugin.sln -c Release
 dotnet test MelodyBrain.JellyfinPlugin.sln -c Release
-./build.sh 0.1.0
+./build.sh 0.2.0.0 v1.0.0-beta3
 ```
+
+The build writes the zip and a repository manifest to `dist/`. The manifest uses the Jellyfin MD5 checksum and the release asset URL, so it can be attached to a GitHub release or copied to the website plugin repository path.

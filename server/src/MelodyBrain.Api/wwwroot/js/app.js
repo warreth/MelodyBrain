@@ -1,1668 +1,2159 @@
 import { api } from './api.js';
+import {
+  EXPLORE_MODULES,
+  PERSONAL_MIX_CARDS,
+  describeFamiliarityMix,
+} from './explore-modules.js';
 
-const ONBOARDING_DISMISSED_KEY = 'melodybrain-onboarding-dismissed';
+const STORAGE_THEME = 'melodybrain.theme';
+const STORAGE_ONBOARDING_DONE = 'melodybrain.onboarding.dismissed';
+const DEFAULT_JF_MANIFEST_URL = 'https://brain.melodybridge.app/plugins/jellyfin/manifest.json';
 
 const state = {
   view: 'overview',
   exploreTab: 'radio',
-  settingsCat: 'model',
-  obStep: 1,
-  obTier: 'lite',
+  settingsCategory: 'features',
   status: null,
   settings: null,
   automation: null,
   taste: null,
+  activity: null,
+  selectedSeed: null,
+  radioResponse: null,
+  activeMixType: 'discover_weekly',
+  activeMixResponse: null,
+  activeDailyCluster: 0,
   playlists: [],
-  activePlaylist: null,
-  plAction: 'extend',
-  seedTrack: null,
-  lastRadioResults: null,
-  activeMixIndex: 0,
-  lastMixKind: null,
-  importPollTimer: null,
-  updaterPollTimer: null,
+  activePlaylistDetail: null,
+  plAction: 'smart_shuffle',
+  playlistPreview: null,
+  plPreviewFilter: 'all_new',
+  mbPlaylists: [],
+  onboardingOpen: false,
+  onboardingStep: 1,
+  onboardingTier: 'lite',
+  onboardingServerTab: 'jellyfin',
+  pollTimer: null,
+  lbTimer: null,
+  modelTimer: null,
 };
 
-const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+function $(id) {
+  return document.getElementById(id);
+}
 
-function el(tag, attrs = {}, children = []) {
+export function el(tag, className, text) {
   const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === 'className') node.className = String(v);
-    else if (k === 'text') node.textContent = String(v);
-    else if (k === 'dataset') {
-      for (const [dk, dv] of Object.entries(v)) {
-        if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
-      }
-    } else if (k.startsWith('on') && typeof v === 'function') {
-      node.addEventListener(k.slice(2).toLowerCase(), v);
-    } else if (k === 'disabled' || k === 'checked' || k === 'hidden' || k === 'readOnly') {
-      node[k] = Boolean(v);
-    } else {
-      node.setAttribute(k, String(v));
-    }
-  }
-  const list = Array.isArray(children) ? children : [children];
-  for (const child of list) {
-    if (child === null || child === undefined || child === false) continue;
-    node.appendChild(typeof child === 'string' || typeof child === 'number' ? document.createTextNode(String(child)) : child);
-  }
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
 }
 
 export function scoreLabel(item) {
-  if (Number.isFinite(item?.matchPercent)) {
-    return `${Math.max(5, Math.min(97, Math.round(item.matchPercent)))}%`;
+  if (typeof item?.matchPercent === 'number' && Number.isFinite(item.matchPercent)) {
+    return `${Math.max(1, Math.min(99, Math.round(item.matchPercent)))}% match`;
   }
-  const raw = Number(item?.score ?? 0);
-  const normalized = raw <= 1 ? raw * 100 : raw;
-  const pct = Math.max(5, Math.min(97, Math.min(99, Math.round(normalized))));
-  return `${pct}%`;
+  const raw = Number(item?.matchScore ?? item?.score ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return '75% match';
+  const pct = raw <= 1 ? raw * 100 : raw;
+  return `${Math.max(1, Math.min(99, Math.round(pct)))}% match`;
 }
 
-function showToast(message, options = {}) {
-  const region = $('#toast-region');
+function showToast(message, tone = 'info', timeoutMs = 4200) {
+  const region = $('toast-region');
   if (!region) return;
-
-  const toast = el('div', {
-    className: `toast${options.isError ? ' is-error' : ''}`,
-    role: 'status',
-  }, [
-    el('span', { text: message }),
-  ]);
-
-  if (options.actionLabel && typeof options.onAction === 'function') {
-    const actionBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-ghost btn-sm',
-      text: options.actionLabel,
-      onClick: async () => {
-        toast.remove();
-        try {
-          await options.onAction();
-        } catch (err) {
-          showToast(err.message || 'Undo failed', { isError: true });
-        }
-      },
-    });
-    toast.appendChild(actionBtn);
-  }
-
-  while (region.children.length >= 2) {
-    region.firstElementChild?.remove();
-  }
+  const toast = el('div', `toast toast-${tone}`, message);
   region.appendChild(toast);
-  setTimeout(() => {
-    toast.remove();
-  }, options.durationMs || (options.actionLabel ? 5200 : 2500));
+  window.setTimeout(() => {
+    toast.classList.add('is-leaving');
+    window.setTimeout(() => toast.remove(), 220);
+  }, timeoutMs);
+}
+
+function setBanner(node, text, tone = '') {
+  if (!node) return;
+  node.hidden = !text;
+  node.textContent = text || '';
+  node.className = `status-banner${tone ? ` is-${tone}` : ''}`;
 }
 
 function formatNumber(n) {
-  return Number(n || 0).toLocaleString();
+  const num = Number(n ?? 0);
+  return Number.isFinite(num) ? num.toLocaleString() : '0';
 }
 
-function formatDate(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function formatRelativeTime(iso) {
+  if (!iso) return 'just now';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'recently';
+  const diffSec = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}h ago`;
+  return date.toLocaleDateString();
 }
 
-function formatBytes(bytes) {
-  const b = Number(bytes || 0);
-  if (!b) return '0 MB';
-  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
-  return `${Math.round(b / 1e6)} MB`;
+function isMelodyBridgeConfigured() {
+  if (state.status?.melodyBridge?.configured) return true;
+  return state.settings?.downloaderProvider === 'melodybridge'
+    && Boolean((state.settings?.downloaderUrl || '').trim());
 }
 
-function toggleTheme() {
-  const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-  const next = cur === 'light' ? 'dark' : 'light';
+function setTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = next;
-  document.documentElement.dataset.themeIcon = next === 'light' ? 'sun' : 'moon';
-  try {
-    localStorage.setItem('melody-theme', next);
-  } catch {
-    // Ignore storage block
+  localStorage.setItem(STORAGE_THEME, next);
+  const btn = $('theme-toggle');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(next === 'dark'));
+    const label = btn.querySelector('.theme-label');
+    if (label) label.textContent = next === 'dark' ? 'Dark' : 'Light';
   }
 }
 
-async function copyText(text) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below
-    }
-  }
-  const ta = el('textarea', { className: 'sr-only' });
-  ta.value = text;
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  }
-  ta.remove();
-  return ok;
+function initTheme() {
+  const saved = localStorage.getItem(STORAGE_THEME);
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  setTheme(saved || (prefersDark ? 'dark' : 'light'));
 }
 
-// NAVIGATION
-function setView(viewName, subTarget = null) {
-  const valid = ['overview', 'explore', 'playlists', 'settings'];
-  const next = valid.includes(viewName) ? viewName : 'overview';
-  state.view = next;
+function setView(viewName, settingsCat = null) {
+  const valid = ['overview', 'explore', 'playlists', 'settings'].includes(viewName)
+    ? viewName
+    : 'overview';
+  state.view = valid;
 
-  $$('.nav-btn').forEach((btn) => {
-    const active = btn.dataset.nav === next;
-    btn.classList.toggle('is-active', active);
-    if (active) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
-  });
-
-  $$('.view-panel').forEach((panel) => {
-    const active = panel.id === `view-${next}`;
-    panel.hidden = !active;
-    panel.classList.toggle('is-active', active);
-  });
-
-  if (next === 'explore' && subTarget) {
-    setExploreTab(subTarget);
-  }
-  if (next === 'settings' && subTarget) {
-    setSettingsCategory(subTarget);
-  }
-
-  if (next === 'overview') refreshOverview();
-  if (next === 'explore' && state.exploreTab === 'taste') refreshTaste();
-  if (next === 'playlists') refreshPlaylistsView();
-  if (next === 'settings') refreshSettingsView();
-}
-
-function setExploreTab(tab) {
-  state.exploreTab = tab === 'taste' ? 'taste' : 'radio';
-  $$('[data-explore-tab]').forEach((btn) => {
-    const active = btn.dataset.exploreTab === state.exploreTab;
+  for (const btn of document.querySelectorAll('.nav-btn[data-nav]')) {
+    const active = btn.dataset.nav === valid;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
-  });
-  $('#explore-panel-radio').hidden = state.exploreTab !== 'radio';
-  $('#explore-panel-taste').hidden = state.exploreTab !== 'taste';
+  }
 
-  if (state.exploreTab === 'taste') {
+  for (const section of document.querySelectorAll('section.view-panel[id^="view-"]')) {
+    const active = section.id === `view-${valid}`;
+    section.hidden = !active;
+    section.classList.toggle('is-active', active);
+  }
+
+  if (valid === 'explore') {
+    setExploreTab(state.exploreTab);
+  } else if (valid === 'playlists') {
+    refreshPlaylistsView();
+  } else if (valid === 'settings') {
+    setSettingsCategory(settingsCat || state.settingsCategory);
+  } else if (valid === 'overview') {
+    refreshOverview();
+  }
+}
+
+function renderExploreModuleCards() {
+  const host = $('explore-module-cards');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const mod of EXPLORE_MODULES) {
+    const btn = el(
+      'button',
+      `explore-mod-card${state.exploreTab === mod.tabAttr ? ' is-active' : ''}`,
+    );
+    btn.type = 'button';
+    btn.dataset.exploreModule = mod.tabAttr;
+    const head = el('div', 'mod-card-head');
+    head.appendChild(el('strong', '', mod.title));
+    head.appendChild(el('span', 'pill pill-muted', mod.badge));
+    btn.appendChild(head);
+    btn.appendChild(el('p', 'subtle mod-card-desc', mod.description));
+    btn.addEventListener('click', () => setExploreTab(mod.tabAttr));
+    host.appendChild(btn);
+  }
+}
+
+function setExploreTab(tabId) {
+  const valid = EXPLORE_MODULES.some((m) => m.tabAttr === tabId) ? tabId : 'radio';
+  state.exploreTab = valid;
+
+  for (const btn of document.querySelectorAll('#explore-module-tabs [data-explore-tab]')) {
+    const active = btn.dataset.exploreTab === valid;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  for (const card of document.querySelectorAll('#explore-module-cards [data-explore-module]')) {
+    card.classList.toggle('is-active', card.dataset.exploreModule === valid);
+  }
+  for (const mod of EXPLORE_MODULES) {
+    const panel = $(mod.panelId);
+    if (panel) panel.hidden = mod.tabAttr !== valid;
+  }
+
+  if (valid === 'mixes') {
+    renderPersonalMixCards();
+    if (!state.activeMixResponse && state.status?.modelReady) {
+      loadPersonalMix(state.activeMixType);
+    }
+  } else if (valid === 'taste') {
     refreshTaste();
-    checkImportStatusLoop();
   }
 }
 
 function setSettingsCategory(cat) {
-  const valid = ['model', 'personalization', 'downloader', 'plugins', 'system'];
-  state.settingsCat = valid.includes(cat) ? cat : 'model';
-  $$('.rail-btn').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.settingsCat === state.settingsCat);
-  });
-  $$('.settings-panel').forEach((panel) => {
-    const active = panel.id === `settings-sec-${state.settingsCat}`;
-    panel.hidden = !active;
-    panel.classList.toggle('is-active', active);
-  });
+  const allowed = ['features', 'model', 'downloader', 'plugins', 'history'];
+  const valid = allowed.includes(cat) ? cat : 'features';
+  state.settingsCategory = valid;
+
+  for (const btn of document.querySelectorAll('[data-settings-cat]')) {
+    btn.classList.toggle('is-active', btn.dataset.settingsCat === valid);
+  }
+  for (const name of allowed) {
+    const sec = $(`settings-sec-${name}`);
+    if (sec) sec.hidden = name !== valid;
+  }
+
+  if (valid === 'plugins') {
+    renderPluginsSection();
+  } else if (valid === 'downloader') {
+    refreshMelodyBridgeSettingsUi();
+  } else if (valid === 'model') {
+    refreshModelSummary();
+  }
 }
 
-// STATUS & OVERVIEW
-async function refreshOverview() {
+async function copyText(text, label = 'Copied to clipboard') {
   try {
-    const [statusRes, settingsRes, automationRes, tasteRes] = await Promise.allSettled([
-      api.status(),
-      api.settings(),
-      api.automation(),
-      api.taste(),
-    ]);
-
-    if (statusRes.status === 'fulfilled') {
-      state.status = statusRes.value;
-    }
-    if (settingsRes.status === 'fulfilled') {
-      state.settings = settingsRes.value;
-    }
-    if (automationRes.status === 'fulfilled') {
-      state.automation = automationRes.value;
-    }
-    if (tasteRes.status === 'fulfilled') {
-      state.taste = tasteRes.value;
-    }
-
-    renderStatusCards();
-    renderOverviewSwitches();
-    renderOverviewSnapshot();
-
-    if (statusRes.status === 'rejected') {
-      showToast(statusRes.reason?.message || 'Failed to load hub status', { isError: true });
-      return;
-    }
-
-    if (state.status && !state.status.modelReady) {
-      let dismissed = false;
-      try {
-        dismissed = localStorage.getItem(ONBOARDING_DISMISSED_KEY) === 'true';
-      } catch {
-        dismissed = false;
-      }
-      if (!dismissed) {
-        openOnboarding(1);
-      }
-    }
-  } catch (err) {
-    showToast(err.message || 'Failed to load hub status', { isError: true });
+    await navigator.clipboard.writeText(text);
+    showToast(label, 'ok');
+  } catch {
+    showToast('Copy failed. Select the text manually.', 'warn');
   }
 }
 
-function renderStatusCards() {
-  const st = state.status;
-  if (!st) return;
+function renderTopStatusPill() {
+  const pill = $('nav-status-pill');
+  if (!pill) return;
+  const status = state.status;
+  if (!status) {
+    pill.textContent = 'Checking status...';
+    pill.className = 'status-pill';
+    return;
+  }
+  if (!status.modelReady) {
+    pill.textContent = 'Model setup needed';
+    pill.className = 'status-pill is-warn';
+    return;
+  }
+  const servers = status.servers || [];
+  const connected = servers.filter((s) => s.isConnected);
+  const labelServers = connected.length > 0
+    ? `${connected.length} server${connected.length === 1 ? '' : 's'} connected`
+    : 'Ready (no server yet)';
+  pill.textContent = `${(status.activeTier || 'lite').toUpperCase()} ready · ${labelServers}`;
+  pill.className = `status-pill ${connected.length > 0 ? 'is-ok' : 'is-ready'}`;
+}
 
-  const navPill = $('#nav-status-pill');
-  const modelBadge = $('#ov-model-badge');
-  const modelTitle = $('#ov-model-title');
-  const modelMeta = $('#ov-model-meta');
+function renderOverviewStatusCards() {
+  const status = state.status;
+  const settings = state.settings;
+  const modelReady = Boolean(status?.modelReady);
+  const modelInfo = status?.model;
+  const trackCount = modelInfo?.trackCount ?? modelInfo?.tracks ?? 0;
 
-  if (st.modelReady && st.model) {
-    const tierLabel = st.activeTier === 'deep' ? 'Deep 5M' : 'Lite 1M';
-    navPill.textContent = tierLabel;
-    navPill.className = 'status-pill is-ok';
-    modelBadge.textContent = 'Ready';
-    modelBadge.className = 'status-pill is-ok';
-    modelTitle.textContent = tierLabel;
-    modelMeta.textContent = `${formatNumber(st.model.tracks)} tracks, ${st.model.dims} dims`;
-  } else {
-    navPill.textContent = 'Setup needed';
-    navPill.className = 'status-pill is-warn';
-    modelBadge.textContent = 'Not installed';
-    modelBadge.className = 'status-pill is-warn';
-    modelTitle.textContent = 'No model';
-    modelMeta.textContent = 'Open Setup guide to download the Lite 1M bundle.';
+  if ($('ov-model-badge')) {
+    $('ov-model-badge').textContent = modelReady ? 'Ready' : 'Setup';
+    $('ov-model-badge').className = `pill ${modelReady ? 'pill-ok' : 'pill-warn'}`;
+  }
+  if ($('ov-model-title')) {
+    $('ov-model-title').textContent = modelReady
+      ? `${(status?.activeTier || 'lite').toUpperCase()} bundle active`
+      : 'Model not installed';
+  }
+  if ($('ov-model-meta')) {
+    $('ov-model-meta').textContent = modelReady
+      ? `${formatNumber(trackCount)} tracks indexed for local discovery.`
+      : 'Open Setup guide to install the Lite or Deep bundle.';
   }
 
-  const servers = st.servers || [];
-  const plugBadge = $('#ov-plugins-badge');
-  const plugTitle = $('#ov-plugins-title');
-  const plugMeta = $('#ov-plugins-meta');
-  plugBadge.textContent = `${servers.length} connected`;
-  plugBadge.className = servers.length > 0 ? 'status-pill is-ok' : 'status-pill is-neutral';
-  if (servers.length > 0) {
-    plugTitle.textContent = servers.map((s) => s.serverName).join(', ');
-    const totalSynced = servers.reduce((sum, s) => sum + (s.syncedTrackCount || 0), 0);
-    plugMeta.textContent = `${formatNumber(totalSynced)} synced tracks pushed by plugins`;
+  const servers = status?.servers || [];
+  const primary = servers[0];
+  const anyConnected = servers.some((s) => s.isConnected);
+  if ($('ov-plugins-badge')) {
+    $('ov-plugins-badge').textContent = servers.length > 0
+      ? `${servers.length} connected`
+      : 'Waiting';
+    $('ov-plugins-badge').className = `pill ${servers.length > 0 ? (anyConnected ? 'pill-ok' : 'pill-warn') : 'pill-muted'}`;
+  }
+  if (servers.length > 0 && primary) {
+    const serverType = primary.serverType === 'navidrome' ? 'Navidrome' : 'Jellyfin';
+    const synced = primary.syncedTracks ?? primary.syncedTrackCount ?? 0;
+    if ($('ov-plugins-title')) {
+      $('ov-plugins-title').textContent = `Connected: ${primary.serverName} (${serverType} · ${formatNumber(synced)} tracks)`;
+    }
+    if ($('ov-plugins-meta')) {
+      const extra = servers.length > 1 ? ` · +${servers.length - 1} more` : '';
+      $('ov-plugins-meta').textContent = `Last seen ${formatRelativeTime(primary.lastSeenAt)} · ${formatNumber(primary.playlistCount || 0)} playlists synced${extra}.`;
+    }
   } else {
-    plugTitle.textContent = 'No servers yet';
-    plugMeta.textContent = 'Copy your local Hub URL in Settings to connect Jellyfin or Navidrome.';
+    if ($('ov-plugins-title')) $('ov-plugins-title').textContent = 'Waiting for first plugin heartbeat...';
+    if ($('ov-plugins-meta')) {
+      $('ov-plugins-meta').textContent = 'Auto-checking every 5s. Copy the MelodyBrain URL inside Setup or Settings -> Plugins.';
+    }
   }
 
-  const mb = st.melodyBridge || {};
-  const mbBadge = $('#ov-mb-badge');
-  const mbTitle = $('#ov-mb-title');
-  const mbMeta = $('#ov-mb-meta');
-  if (!mb.configured) {
-    mbBadge.textContent = 'Disabled';
-    mbBadge.className = 'status-pill is-neutral';
-    mbTitle.textContent = 'Not configured';
-    mbMeta.textContent = 'Optional. Configure in Settings to download missing tracks.';
-  } else if (mb.reachable) {
-    mbBadge.textContent = 'Online';
-    mbBadge.className = 'status-pill is-ok';
-    mbTitle.textContent = mb.version ? `v${mb.version}` : 'Connected';
-    mbMeta.textContent = mb.url || 'Reachable on local network';
-  } else {
-    mbBadge.textContent = 'Unreachable';
-    mbBadge.className = 'status-pill is-warn';
-    mbTitle.textContent = 'Offline';
-    mbMeta.textContent = mb.message || 'Check MelodyBridge URL in Settings.';
+  const mbConfigured = isMelodyBridgeConfigured();
+  const mb = status?.melodyBridge;
+  if ($('ov-mb-badge')) {
+    if (!mbConfigured) {
+      $('ov-mb-badge').textContent = 'Optional';
+      $('ov-mb-badge').className = 'pill pill-muted';
+    } else if (mb?.reachable) {
+      $('ov-mb-badge').textContent = 'Connected';
+      $('ov-mb-badge').className = 'pill pill-ok';
+    } else {
+      $('ov-mb-badge').textContent = 'Offline';
+      $('ov-mb-badge').className = 'pill pill-err';
+    }
+  }
+  if ($('ov-mb-title')) {
+    if (!mbConfigured) {
+      $('ov-mb-title').textContent = 'Not configured (optional)';
+    } else if (mb?.reachable) {
+      $('ov-mb-title').textContent = 'MelodyBridge connected';
+    } else {
+      $('ov-mb-title').textContent = 'MelodyBridge unreachable';
+    }
+  }
+  if ($('ov-mb-meta')) {
+    if (!mbConfigured) {
+      $('ov-mb-meta').textContent = 'MelodyBrain works 100% standalone. Configure MelodyBridge only if you want missing-track downloads.';
+    } else if (mb?.reachable) {
+      $('ov-mb-meta').textContent = `Saving downloads to "${settings?.downloadTargetPlaylist || 'downloads'}" playlist.`;
+    } else {
+      $('ov-mb-meta').textContent = mb?.message || 'Check your MelodyBridge container URL in Settings -> MelodyBridge.';
+    }
   }
 }
 
-function renderOverviewSwitches() {
-  if (state.settings) {
-    $('#ov-toggle-personalization').checked = Boolean(state.settings.personalizationEnabled);
-    $('#ov-toggle-auto-prefetch').checked = Boolean(state.settings.autoPrefetchMissing);
+function renderOverviewFeatures() {
+  const s = state.settings;
+  if (!s) return;
+
+  if ($('ov-toggle-smart-queue')) $('ov-toggle-smart-queue').checked = Boolean(s.smartQueueEnabled);
+  if ($('ov-smart-queue-summary')) {
+    $('ov-smart-queue-summary').textContent = s.smartQueueEnabled
+      ? `Active · Adds ${s.smartQueueBatchSize} songs at ${s.smartQueueTriggerPercent}% (${s.smartQueueFamiliarityMix}% familiar)`
+      : `Off · Toggle on to add songs near the end of Jellyfin playback`;
   }
-  if (state.automation) {
-    const cfg = state.automation.config || state.automation;
-    $('#ov-toggle-scheduled-mixes').checked = Boolean(
-      cfg.discoverWeeklyEnabled || cfg.dailyMixesEnabled,
-    );
+
+  if ($('ov-toggle-smart-shuffle')) $('ov-toggle-smart-shuffle').checked = Boolean(s.smartShuffleLiveEnabled);
+  if ($('ov-smart-shuffle-summary')) {
+    $('ov-smart-shuffle-summary').textContent = s.smartShuffleLiveEnabled
+      ? `Live on · Inserts 1 recommendation every ${s.smartShuffleInsertEvery} tracks (${s.smartShuffleFamiliarityMix}% familiar)`
+      : `Live off · Create Smart Shuffle playlist copies anytime under Playlists`;
+  }
+
+  if ($('ov-toggle-personalization')) $('ov-toggle-personalization').checked = Boolean(s.personalizationEnabled);
+  if ($('ov-reranking-summary')) {
+    $('ov-reranking-summary').textContent = s.personalizationEnabled
+      ? `Active · ${s.rerankerPreset || 'balanced'} · Familiarity Mix ${s.familiarityMix ?? 60}%`
+      : 'Paused · Using pure acoustic and tag similarity without personal taste weighting';
+  }
+
+  const mbConfigured = isMelodyBridgeConfigured();
+  const autoDlToggle = $('ov-toggle-auto-prefetch');
+  const autoDlSummary = $('ov-autodownload-summary');
+  if (autoDlToggle) {
+    autoDlToggle.checked = mbConfigured && Boolean(s.autoPrefetchMissing);
+    autoDlToggle.disabled = !mbConfigured;
+  }
+  if (autoDlSummary) {
+    if (!mbConfigured) {
+      autoDlSummary.textContent = 'Connect MelodyBridge in Settings to download missing recommendations automatically.';
+    } else if (s.autoPrefetchMissing) {
+      autoDlSummary.textContent = `Active · Up to ${s.autoPrefetchDailyLimit ?? 20} tracks/day -> "${s.downloadTargetPlaylist || 'downloads'}"`;
+    } else {
+      autoDlSummary.textContent = 'Manual only · Click Download next to missing tracks whenever you want them.';
+    }
   }
 }
 
-function renderOverviewSnapshot() {
-  const taste = state.taste;
-  if (!taste) return;
-  $('#ov-plays-count').textContent = formatNumber(taste.totalEvents);
-  $('#ov-library-count').textContent = formatNumber(taste.libraryTracks);
-  $('#ov-feedback-count').textContent = formatNumber((taste.lessLike || []).length);
+function renderActivityStrip() {
+  const bar = $('ov-activity-bar');
+  if (!bar) return;
+  const act = state.activity;
+  if (!act || !act.configured) {
+    bar.hidden = true;
+    return;
+  }
 
-  const list = $('#ov-recent-list');
-  list.replaceChildren();
-  const recent = (taste.recent || []).slice(0, 4);
-  if (!recent.length) {
-    list.appendChild(el('p', { className: 'muted small-text', text: 'No playback events recorded yet. Connect a plugin or import history.' }));
+  const warnings = act.warnings || [];
+  const items = act.items || [];
+  const hasVisibleWork = act.activeCount > 0
+    || act.waitingForLibraryCount > 0
+    || act.missingInLibraryCount > 0
+    || act.failedCount > 0
+    || warnings.length > 0;
+
+  if (!hasVisibleWork) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+
+  const titleNode = $('ov-activity-title');
+  const metaNode = $('ov-activity-meta');
+  const pillNode = $('ov-activity-pill');
+  const progWrap = $('ov-activity-progress-wrap');
+  const progFill = $('ov-activity-progress-fill');
+  const warnHost = $('ov-activity-warnings');
+
+  if (act.activeCount > 0) {
+    if (titleNode) titleNode.textContent = `MelodyBridge Downloads (${act.activeCount} active)`;
+    const activeItems = items.filter((i) => i.status === 'downloading' || i.status === 'queued');
+    const avgPct = activeItems.length > 0
+      ? Math.round(activeItems.reduce((sum, i) => sum + (Number(i.progressPercent) || 0), 0) / activeItems.length)
+      : 0;
+    const first = activeItems[0];
+    if (metaNode) {
+      metaNode.textContent = first
+        ? `${first.artist} - ${first.title}${activeItems.length > 1 ? ` (+${activeItems.length - 1} queued)` : ''}`
+        : `${act.downloadingCount} downloading · ${act.queuedCount} queued`;
+    }
+    if (pillNode) {
+      pillNode.textContent = `${avgPct}%`;
+      pillNode.className = 'pill pill-accent';
+    }
+    if (progWrap) progWrap.hidden = false;
+    if (progFill) {
+      const step = Math.max(10, Math.min(100, Math.round(avgPct / 10) * 10 || 10));
+      progFill.className = `progress-fill w-${step}`;
+    }
+  } else if (act.waitingForLibraryCount > 0) {
+    if (titleNode) titleNode.textContent = 'Waiting for media server scan';
+    if (metaNode) metaNode.textContent = `${act.waitingForLibraryCount} downloaded track(s) waiting to appear in Jellyfin or Navidrome.`;
+    if (pillNode) {
+      pillNode.textContent = 'Scanning';
+      pillNode.className = 'pill pill-warn';
+    }
+    if (progWrap) progWrap.hidden = true;
+  } else {
+    if (titleNode) titleNode.textContent = 'MelodyBridge Download Diagnostics';
+    if (metaNode) metaNode.textContent = `${act.completedCount} completed · ${act.failedCount} failed`;
+    if (pillNode) {
+      pillNode.textContent = warnings.some((w) => w.severity === 'error') ? 'Attention' : 'Notice';
+      pillNode.className = `pill ${warnings.some((w) => w.severity === 'error') ? 'pill-err' : 'pill-warn'}`;
+    }
+    if (progWrap) progWrap.hidden = true;
+  }
+
+  if (warnHost) {
+    warnHost.innerHTML = '';
+    warnHost.hidden = warnings.length === 0;
+    for (const w of warnings) {
+      const cls = w.severity === 'error' ? 'diag-banner is-err' : 'diag-banner';
+      const box = el('div', cls, w.message);
+      warnHost.appendChild(box);
+    }
+  }
+}
+
+function renderOverviewStats() {
+  const t = state.taste;
+  if ($('ov-plays-count')) $('ov-plays-count').textContent = formatNumber(t?.totalEvents ?? 0);
+  if ($('ov-library-count')) $('ov-library-count').textContent = formatNumber(t?.libraryTracks ?? 0);
+  if ($('ov-feedback-count')) $('ov-feedback-count').textContent = formatNumber((t?.lessLike || []).length);
+
+  const list = $('ov-recent-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const recent = (t?.recent || []).slice(0, 6);
+  if (recent.length === 0) {
+    list.appendChild(el('p', 'empty-state', 'No playback events synced yet.'));
     return;
   }
   for (const ev of recent) {
-    list.appendChild(el('div', { className: 'compact-row' }, [
-      el('div', {}, [
-        el('strong', { text: ev.title }),
-        el('span', { className: 'muted small-text', text: ` by ${ev.artist}` }),
-      ]),
-      el('span', { className: 'status-pill is-neutral', text: ev.eventType }),
-    ]));
+    const row = el('div', 'compact-row');
+    const left = el('div', 'compact-main');
+    left.appendChild(el('strong', '', `${ev.artist || 'Unknown'} - ${ev.title || 'Untitled'}`));
+    left.appendChild(el('span', 'subtle', `${ev.eventType} · ${ev.source} · ${formatRelativeTime(ev.startedAt)}`));
+    row.appendChild(left);
+    list.appendChild(row);
   }
 }
 
-// AUTOCOMPLETE SEARCH COMBOBOX
-function wireSearchBox(inputEl, listEl, onPick) {
-  let timer = null;
-  let items = [];
-  let activeIndex = -1;
+async function refreshOverview() {
+  renderOverviewStatusCards();
+  renderOverviewFeatures();
+  renderOverviewStats();
 
-  function close() {
-    listEl.hidden = true;
-    listEl.replaceChildren();
-    items = [];
-    activeIndex = -1;
-  }
-
-  function highlight(idx) {
-    activeIndex = idx;
-    Array.from(listEl.children).forEach((child, i) => {
-      child.classList.toggle('is-highlighted', i === activeIndex);
-    });
-  }
-
-  async function runQuery(q) {
-    if (!q || q.trim().length < 2) {
-      close();
-      return;
-    }
+  if (isMelodyBridgeConfigured()) {
     try {
-      const results = await api.search(q.trim(), 8);
-      items = Array.isArray(results) ? results : [];
-      listEl.replaceChildren();
-      activeIndex = -1;
-      if (!items.length) {
-        listEl.appendChild(el('div', { className: 'autocomplete-item muted', text: 'No catalog matches found' }));
-        listEl.hidden = false;
-        return;
-      }
-      items.forEach((track, idx) => {
-        const btn = el('button', {
-          type: 'button',
-          role: 'option',
-          className: 'autocomplete-item',
-          onClick: () => {
-            close();
-            onPick(track);
-          },
-        }, [
-          el('div', {}, [
-            el('strong', { text: track.title }),
-            el('div', { className: 'muted small-text', text: track.artistName }),
-          ]),
-          track.releaseYear
-            ? el('span', { className: 'status-pill is-neutral', text: String(track.releaseYear) })
-            : null,
-        ]);
-        btn.addEventListener('mouseenter', () => highlight(idx));
-        listEl.appendChild(btn);
-      });
-      listEl.hidden = false;
+      state.activity = await api.activityDownloads();
+      renderActivityStrip();
     } catch {
-      close();
+      state.activity = null;
+      renderActivityStrip();
     }
+  } else {
+    state.activity = { configured: false, warnings: [] };
+    renderActivityStrip();
   }
+}
 
-  inputEl.addEventListener('input', () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => runQuery(inputEl.value), 160);
-  });
+async function saveQuickFeatureToggle(patch) {
+  if (!state.settings) return;
+  const next = { ...state.settings, ...patch };
+  try {
+    state.settings = await api.saveSettings(next);
+    syncSettingsForms();
+    renderOverviewFeatures();
+    showToast('Setting updated.', 'ok', 2200);
+  } catch (err) {
+    showToast(err.message || 'Could not update setting.', 'err');
+    renderOverviewFeatures();
+  }
+}
 
-  inputEl.addEventListener('keydown', (e) => {
-    if (listEl.hidden || !items.length) {
-      if (e.key === 'Enter' && inputEl.value.trim()) {
-        e.preventDefault();
-        onPick({ freeQuery: inputEl.value.trim() });
-      }
+function wireSearchBox(inputId, resultsId, onPick) {
+  const input = $(inputId);
+  const results = $(resultsId);
+  if (!input || !results) return;
+
+  let timer = null;
+  input.addEventListener('input', () => {
+    window.clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) {
+      results.hidden = true;
+      results.innerHTML = '';
       return;
     }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      highlight(Math.min(items.length - 1, activeIndex + 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      highlight(Math.max(0, activeIndex - 1));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      const chosen = activeIndex >= 0 ? items[activeIndex] : items[0];
-      if (chosen) {
-        close();
-        onPick(chosen);
+    timer = window.setTimeout(async () => {
+      try {
+        const res = await api.search(q, 8);
+        const items = Array.isArray(res) ? res : (res?.items || res?.tracks || []);
+        results.innerHTML = '';
+        if (items.length === 0) {
+          results.hidden = false;
+          results.appendChild(el('div', 'search-empty', 'No matching tracks found in catalog.'));
+          return;
+        }
+        results.hidden = false;
+        for (const item of items) {
+          const btn = el('button', 'search-hit');
+          btn.type = 'button';
+          const title = el('strong', '', `${item.artistName} - ${item.title}`);
+          const meta = el(
+            'span',
+            'subtle',
+            `${item.releaseYear || 'n/a'}${item.tags ? ` · ${item.tags.split(',')[0]}` : ''}`,
+          );
+          btn.appendChild(title);
+          btn.appendChild(meta);
+          btn.addEventListener('click', () => {
+            results.hidden = true;
+            onPick(item);
+          });
+          results.appendChild(btn);
+        }
+      } catch (err) {
+        results.hidden = false;
+        results.innerHTML = '';
+        results.appendChild(el('div', 'search-empty', err.message || 'Search failed.'));
       }
-    } else if (e.key === 'Escape') {
-      close();
-    }
+    }, 180);
   });
 
   document.addEventListener('click', (e) => {
-    if (!listEl.contains(e.target) && e.target !== inputEl) {
-      close();
+    if (!results.contains(e.target) && e.target !== input) {
+      results.hidden = true;
     }
   });
 }
 
-// EXPLORE: SONG RADIO & MIXES
-function setSeedTrack(track) {
-  state.seedTrack = track;
-  const pill = $('#radio-seed-pill');
-  if (!track) {
-    pill.textContent = 'No seed selected';
-    pill.classList.add('is-empty');
-    return;
+function selectRadioSeed(track) {
+  state.selectedSeed = track;
+  const pill = $('radio-seed-pill');
+  if (pill) {
+    pill.hidden = !track;
+    pill.textContent = track ? `Seed: ${track.artistName} - ${track.title}` : '';
   }
-  const label = track.freeQuery
-    ? `Seed: ${track.freeQuery}`
-    : `${track.artistName} - ${track.title}`;
-  pill.textContent = label;
-  pill.classList.remove('is-empty');
-  if (!track.freeQuery) {
-    $('#radio-search').value = `${track.artistName} - ${track.title}`;
+  const input = $('radio-search');
+  if (input && track) {
+    input.value = `${track.artistName} - ${track.title}`;
   }
+  const runBtn = $('radio-run-btn');
+  if (runBtn) runBtn.disabled = !track;
 }
 
-async function runSimilarRadio() {
-  const queryText = $('#radio-search').value.trim();
-  const seed = state.seedTrack;
-  if (!seed && !queryText) {
-    showToast('Search for a track or artist first', { isError: true });
-    return;
+function createTrackActionRow(item, opts = {}) {
+  const row = el('div', 'track-row');
+  const main = el('div', 'track-main');
+
+  const titleLine = el('div', 'track-title-line');
+  titleLine.appendChild(el('strong', 'track-title', `${item.artistName || item.artist || 'Unknown'} - ${item.title || 'Untitled'}`));
+
+  const inLib = Boolean(item.inLibrary);
+  titleLine.appendChild(
+    el('span', `pill ${inLib ? 'pill-ok' : 'pill-muted'}`, inLib ? 'In library' : 'Discovery'),
+  );
+  titleLine.appendChild(el('span', 'pill pill-score', scoreLabel(item)));
+  main.appendChild(titleLine);
+
+  const metaParts = [];
+  if (item.reason) metaParts.push(item.reason);
+  if (item.releaseYear) metaParts.push(String(item.releaseYear));
+  if (item.tags) metaParts.push(item.tags.split(',').slice(0, 2).join(', '));
+  main.appendChild(el('div', 'track-sub subtle', metaParts.join(' · ') || 'Similar profile'));
+  row.appendChild(main);
+
+  const actions = el('div', 'track-actions');
+  if (!inLib && isMelodyBridgeConfigured()) {
+    const dlBtn = el('button', 'btn btn-secondary btn-sm', 'Download');
+    dlBtn.type = 'button';
+    dlBtn.addEventListener('click', async () => {
+      dlBtn.disabled = true;
+      dlBtn.textContent = 'Queuing...';
+      try {
+        await api.enqueueDownload({
+          trackId: item.trackId,
+          artist: item.artistName || item.artist,
+          title: item.title,
+          mbid: item.recordingMbid,
+          isrc: item.isrc,
+          format: state.settings?.downloadFormat || 'default',
+          target: state.settings?.downloadTarget || 'discovery',
+          targetPlaylist: state.settings?.downloadTargetPlaylist || 'downloads',
+        });
+        dlBtn.textContent = 'Queued';
+        showToast(`Queued "${item.title}" for download.`, 'ok');
+        if (state.view === 'overview') refreshOverview();
+      } catch (err) {
+        dlBtn.disabled = false;
+        dlBtn.textContent = 'Download';
+        showToast(err.message || 'Download request failed.', 'err');
+      }
+    });
+    actions.appendChild(dlBtn);
   }
 
-  const includeMissing = $('#radio-include-missing').checked;
-  const familiarityMix = Number($('#radio-familiarity').value || 35);
-  const genreFilter = $('#radio-genre').value.trim() || null;
-
-  const payload = {
-    seedTrackId: seed?.trackId || undefined,
-    seed: (!seed?.trackId && (seed?.freeQuery || queryText))
-      ? { query: seed?.freeQuery || queryText }
-      : undefined,
-    includeMissing,
-    libraryOnly: !includeMissing,
-    familiarityMix,
-    genreFilter,
-    limit: 25,
-    usePersonalization: state.settings?.personalizationEnabled ?? true,
-  };
-
-  try {
-    state.lastMixKind = null;
-    const res = await api.recommendSimilar(payload);
-    state.lastRadioResults = res;
-    const title = seed?.title
-      ? `Similar to ${seed.artistName} - ${seed.title}`
-      : 'Similar tracks';
-    renderRadioResults(title, res);
-  } catch (err) {
-    showToast(err.message || 'Could not generate similar tracks', { isError: true });
+  if (item.trackId != null) {
+    const muteTrackBtn = el('button', 'btn btn-ghost btn-sm', 'Mute');
+    muteTrackBtn.type = 'button';
+    muteTrackBtn.title = 'Mute this track in future recommendations';
+    muteTrackBtn.addEventListener('click', async () => {
+      try {
+        await api.feedback({
+          trackId: item.trackId,
+          recordingMbid: item.recordingMbid || null,
+          action: 'track_mute',
+        });
+        row.classList.add('is-muted');
+        muteTrackBtn.disabled = true;
+        muteTrackBtn.textContent = 'Muted';
+        showToast(`Muted "${item.title}".`, 'info');
+      } catch (err) {
+        showToast(err.message || 'Could not mute track.', 'err');
+      }
+    });
+    actions.appendChild(muteTrackBtn);
   }
+
+  if (opts.onMuteArtist !== false && item.artistId != null) {
+    const muteArtistBtn = el('button', 'btn btn-ghost btn-sm', 'Mute artist');
+    muteArtistBtn.type = 'button';
+    muteArtistBtn.addEventListener('click', async () => {
+      try {
+        await api.feedback({
+          artistId: item.artistId,
+          action: 'artist_mute',
+        });
+        showToast(`Muted artist ${item.artistName || item.artist}.`, 'info');
+        if (opts.afterFeedback) opts.afterFeedback();
+      } catch (err) {
+        showToast(err.message || 'Could not mute artist.', 'err');
+      }
+    });
+    actions.appendChild(muteArtistBtn);
+  }
+
+  row.appendChild(actions);
+  return row;
 }
 
-async function runMix(type) {
-  const familiarityMix = Number($('#radio-familiarity').value || 35);
-  const genreFilter = $('#radio-genre').value.trim() || null;
+async function runRadio() {
+  if (!state.selectedSeed) {
+    showToast('Pick a seed track first.', 'warn');
+    return;
+  }
+  const runBtn = $('radio-run-btn');
+  if (runBtn) {
+    runBtn.disabled = true;
+    runBtn.textContent = 'Building...';
+  }
+  const serverId = state.status?.servers?.[0]?.serverId || null;
+  const familiarityMix = Number($('radio-familiarity')?.value ?? 50);
+  const includeMissing = $('radio-include-missing')?.checked ?? true;
+  const genreFilter = $('radio-genre')?.value?.trim() || null;
 
   try {
-    state.lastMixKind = type;
-    state.activeMixIndex = 0;
-    const res = await api.recommendMix({
-      type,
+    const res = await api.recommendSimilar({
+      serverId,
+      seedTrackId: state.selectedSeed.trackId,
       familiarityMix,
+      includeMissing,
+      libraryOnly: !includeMissing,
       genreFilter,
       limit: 25,
-      mixCount: 3,
-      tracksPerMix: 15,
+      usePersonalization: state.settings?.personalizationEnabled ?? true,
     });
-    state.lastRadioResults = res;
-    const heading = type === 'discover_weekly' ? 'Discover Weekly' : 'Daily Mixes';
-    renderRadioResults(heading, res);
+    state.radioResponse = res;
+    renderRadioResults(res);
   } catch (err) {
-    showToast(err.message || 'Could not generate mix', { isError: true });
+    setBanner($('radio-warnings'), err.message || 'Could not build Song Radio.', 'err');
+  } finally {
+    if (runBtn) {
+      runBtn.disabled = false;
+      runBtn.textContent = 'Build Radio';
+    }
   }
 }
 
-function renderRadioResults(heading, res) {
-  $('#radio-results-heading').textContent = heading;
-  const mixes = Array.isArray(res?.mixes) ? res.mixes : [];
-  const tabsEl = $('#radio-mix-tabs');
-  tabsEl.replaceChildren();
-
-  let items = res?.items || [];
-  if (mixes.length > 0) {
-    tabsEl.hidden = false;
-    const safeIdx = Math.min(state.activeMixIndex, mixes.length - 1);
-    items = mixes[safeIdx]?.items || items;
-    mixes.forEach((mix, idx) => {
-      tabsEl.appendChild(el('button', {
-        type: 'button',
-        className: `pill-tab${idx === safeIdx ? ' is-active' : ''}`,
-        text: mix.name || `Mix ${idx + 1}`,
-        onClick: () => {
-          state.activeMixIndex = idx;
-          renderRadioResults(heading, res);
-        },
-      }));
-    });
-  } else {
-    tabsEl.hidden = true;
+function renderRadioResults(res) {
+  const items = res?.items || [];
+  if ($('radio-results-heading')) {
+    $('radio-results-heading').textContent = state.selectedSeed
+      ? `Radio based on "${state.selectedSeed.title}"`
+      : 'Radio results';
   }
-
-  const metaParts = [`${items.length} tracks`];
-  if (Number.isFinite(res?.elapsedMs)) metaParts.push(`${res.elapsedMs} ms`);
-  if (res?.prefetchQueued > 0) metaParts.push(`${res.prefetchQueued} queued for download`);
-  $('#radio-results-meta').textContent = metaParts.join(' · ');
-
-  const warnEl = $('#radio-warnings');
-  const warnings = (res?.warnings || []).filter(Boolean);
-  if (warnings.length) {
-    warnEl.hidden = false;
-    warnEl.textContent = warnings.join(' ');
-  } else {
-    warnEl.hidden = true;
+  if ($('radio-results-meta')) {
+    $('radio-results-meta').textContent = `${items.length} tracks · ${res.inLibraryCount ?? 0} in library · ${res.discoveryCount ?? 0} new discoveries · ${res.elapsedMs ?? 0}ms`;
   }
+  setBanner($('radio-mix-note'), res.mixNote || '', res.mixNote ? 'info' : '');
+  setBanner(
+    $('radio-warnings'),
+    (res.warnings || []).join(' '),
+    (res.warnings || []).length > 0 ? 'warn' : '',
+  );
 
-  const listEl = $('#radio-track-list');
-  listEl.replaceChildren();
-
-  if (!items.length) {
-    listEl.appendChild(el('p', {
-      className: 'muted',
-      text: 'No matching tracks returned. Try enabling "Include missing tracks" or clearing filters.',
-    }));
+  const host = $('radio-track-list');
+  if (!host) return;
+  host.innerHTML = '';
+  if (items.length === 0) {
+    host.appendChild(el('p', 'empty-state', 'No matching tracks found for the current filters.'));
     return;
   }
-
-  items.forEach((item) => {
-    const dlBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-secondary btn-sm',
-      text: item.inLibrary ? 'In library' : 'Download',
-      disabled: Boolean(item.inLibrary),
-      onClick: async () => {
-        dlBtn.disabled = true;
-        dlBtn.textContent = 'Queuing...';
-        try {
-          await api.enqueueDownload({
-            trackId: item.trackId,
-            mbid: item.recordingMbid,
-            isrc: item.isrc,
-            artist: item.artistName,
-            title: item.title,
-          });
-          dlBtn.textContent = 'Queued';
-          showToast(`Queued ${item.artistName} - ${item.title}`);
-        } catch (err) {
-          dlBtn.disabled = false;
-          dlBtn.textContent = 'Download';
-          showToast(err.message || 'Download request failed', { isError: true });
-        }
-      },
-    });
-
-    const row = el('div', { className: 'track-row' }, [
-      el('div', { className: 'match-badge', text: scoreLabel(item) }),
-      el('div', { className: 'track-meta' }, [
-        el('div', { className: 'track-title-line' }, [
-          el('span', { className: 'track-title', text: item.title }),
-          el('span', {
-            className: `status-pill ${item.inLibrary ? 'is-ok' : 'is-neutral'}`,
-            text: item.inLibrary ? 'In library' : 'Discovery',
-          }),
-        ]),
-        el('div', {
-          className: 'track-sub',
-          text: `${item.artistName}${item.releaseYear ? ` (${item.releaseYear})` : ''}`,
-        }),
-        item.reason ? el('div', { className: 'track-reason', text: item.reason }) : null,
-      ]),
-      el('div', { className: 'track-actions' }, [
-        el('button', {
-          type: 'button',
-          className: 'btn btn-ghost btn-sm',
-          text: 'Radio',
-          onClick: () => {
-            setSeedTrack(item);
-            runSimilarRadio();
-          },
-        }),
-        dlBtn,
-        el('button', {
-          type: 'button',
-          className: 'btn btn-ghost btn-sm',
-          text: 'Less like this',
-          onClick: async () => {
-            try {
-              const fb = await api.feedback({
-                trackId: item.trackId,
-                artistId: item.artistId,
-                recordingMbid: item.recordingMbid,
-                action: 'less_like_this',
-              });
-              row.remove();
-              refreshTaste();
-              showToast(`Hid ${item.title}`, {
-                actionLabel: 'Undo',
-                onAction: async () => {
-                  await api.deleteFeedback(fb.id);
-                  if (state.lastMixKind) await runMix(state.lastMixKind);
-                  else await runSimilarRadio();
-                  refreshTaste();
-                  showToast('Feedback undone');
-                },
-              });
-            } catch (err) {
-              showToast(err.message || 'Failed to save feedback', { isError: true });
-            }
-          },
-        }),
-      ]),
-    ]);
-
-    listEl.appendChild(row);
-  });
+  for (const item of items) {
+    host.appendChild(createTrackActionRow(item, { afterFeedback: () => runRadio() }));
+  }
 }
 
-// EXPLORE: TASTE & HISTORY
+function renderPersonalMixCards() {
+  const host = $('personal-mix-cards');
+  if (!host) return;
+  host.innerHTML = '';
+  const auto = state.automation;
+
+  for (const card of PERSONAL_MIX_CARDS) {
+    const box = el('article', `mix-card${state.activeMixType === card.id ? ' is-active' : ''}`);
+    const head = el('div', 'card-head');
+    head.appendChild(el('h3', '', card.title));
+
+    const runInfo = auto?.[card.scheduleKey];
+    const badgeText = runInfo?.status && runInfo.status !== 'never'
+      ? `${runInfo.status}`
+      : card.defaultSchedule;
+    head.appendChild(el('span', 'pill pill-muted', badgeText));
+    box.appendChild(head);
+
+    box.appendChild(el('p', 'subtle', card.description));
+    const btn = el('button', 'btn btn-primary btn-sm', card.buttonLabel);
+    btn.type = 'button';
+    btn.addEventListener('click', () => loadPersonalMix(card.id));
+    box.appendChild(btn);
+    host.appendChild(box);
+  }
+}
+
+async function loadPersonalMix(type) {
+  state.activeMixType = type;
+  renderPersonalMixCards();
+  const card = $('mix-tracklist-card');
+  if (card) card.hidden = false;
+  if ($('mix-results-heading')) {
+    $('mix-results-heading').textContent = type === 'daily_mix' ? 'Daily Mixes' : 'Discover Weekly';
+  }
+  if ($('mix-results-meta')) $('mix-results-meta').textContent = 'Generating mix...';
+
+  const serverId = state.status?.servers?.[0]?.serverId || null;
+  const fam = state.settings?.familiarityMix ?? 50;
+  try {
+    const res = await api.recommendMix({
+      serverId,
+      type,
+      limit: 25,
+      mixCount: 4,
+      tracksPerMix: 12,
+      familiarityMix: fam,
+    });
+    state.activeMixResponse = res;
+    state.activeDailyCluster = 0;
+    renderMixTracklist();
+  } catch (err) {
+    setBanner($('mix-warnings'), err.message || 'Could not generate mix.', 'err');
+    if ($('mix-results-meta')) $('mix-results-meta').textContent = 'Generation failed.';
+  }
+}
+
+function renderMixTracklist() {
+  const res = state.activeMixResponse;
+  if (!res) return;
+  const isDaily = res.type === 'daily_mix' && (res.mixes || []).length > 0;
+  const tabsHost = $('radio-mix-tabs');
+  if (tabsHost) {
+    tabsHost.innerHTML = '';
+    tabsHost.hidden = !isDaily;
+    if (isDaily) {
+      res.mixes.forEach((mix, idx) => {
+        const b = el('button', `tab-btn${idx === state.activeDailyCluster ? ' is-active' : ''}`, mix.name);
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          state.activeDailyCluster = idx;
+          renderMixTracklist();
+        });
+        tabsHost.appendChild(b);
+      });
+    }
+  }
+
+  const activeItems = isDaily
+    ? (res.mixes[state.activeDailyCluster]?.items || [])
+    : (res.items || []);
+
+  if ($('mix-results-meta')) {
+    const note = res.mixNote ? ` · ${res.mixNote}` : '';
+    $('mix-results-meta').textContent = `${activeItems.length} tracks · Familiarity Mix ${res.familiarityMix ?? 50}% (${res.inLibraryCount ?? 0} in library, ${res.discoveryCount ?? 0} discoveries)${note}`;
+  }
+
+  setBanner(
+    $('mix-warnings'),
+    (res.warnings || []).join(' '),
+    (res.warnings || []).length > 0 ? 'warn' : '',
+  );
+
+  const list = $('mix-track-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (activeItems.length === 0) {
+    list.appendChild(el('p', 'empty-state', 'Not enough taste history or catalog matches yet. Play or import history to populate mixes.'));
+    return;
+  }
+  for (const item of activeItems) {
+    list.appendChild(createTrackActionRow(item, {
+      afterFeedback: () => loadPersonalMix(state.activeMixType),
+    }));
+  }
+}
+
+async function sendCurrentMixToServer() {
+  const servers = state.status?.servers || [];
+  if (servers.length === 0) {
+    showToast('Connect Jellyfin or Navidrome first before sending mixes to a server.', 'warn');
+    return;
+  }
+  const btn = $('mix-save-playlist-btn');
+  if (btn) btn.disabled = true;
+  const task = state.activeMixType === 'daily_mix' ? 'daily-mixes' : 'discover-weekly';
+  try {
+    const res = await api.runAutomation(task);
+    showToast(`Queued ${state.activeMixType === 'daily_mix' ? 'Daily Mixes' : 'Discover Weekly'} (${res.trackCount || 0} tracks) for server sync.`, 'ok');
+  } catch (err) {
+    showToast(err.message || 'Could not queue mix sync.', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function refreshTaste() {
   try {
-    const taste = await api.taste();
-    state.taste = taste;
-
-    $('#taste-total-events').textContent = formatNumber(taste.totalEvents);
-    $('#taste-completed').textContent = formatNumber(taste.completed);
-    $('#taste-replayed-skipped').textContent = `${formatNumber(taste.replayed)} / ${formatNumber(taste.earlySkips)}`;
-    $('#taste-library-tracks').textContent = formatNumber(taste.libraryTracks);
-    $('#taste-daypart').textContent = taste.activeDayPart || 'All day';
-
-    const artistsEl = $('#taste-top-artists');
-    artistsEl.replaceChildren();
-    if (!(taste.topArtists || []).length) {
-      artistsEl.appendChild(el('p', { className: 'muted small-text', text: 'Import history or play tracks through a plugin to populate top artists.' }));
-    } else {
-      taste.topArtists.forEach((a) => {
-        artistsEl.appendChild(el('span', { className: 'artist-chip' }, [
-          el('strong', { text: a.name }),
-          el('span', { className: 'muted', text: `${a.plays}` }),
-        ]));
-      });
-    }
-
-    const recentEl = $('#taste-recent-list');
-    recentEl.replaceChildren();
-    if (!(taste.recent || []).length) {
-      recentEl.appendChild(el('p', { className: 'muted small-text', text: 'No recent events.' }));
-    } else {
-      taste.recent.slice(0, 8).forEach((ev) => {
-        recentEl.appendChild(el('div', { className: 'compact-row' }, [
-          el('span', { text: `${ev.artist} - ${ev.title}` }),
-          el('span', { className: 'status-pill is-neutral', text: ev.eventType }),
-        ]));
-      });
-    }
-
-    const fbEl = $('#taste-feedback-list');
-    fbEl.replaceChildren();
-    if (!(taste.lessLike || []).length) {
-      fbEl.appendChild(el('p', { className: 'muted small-text', text: 'No muted artists or disliked tracks yet.' }));
-    } else {
-      taste.lessLike.forEach((fb) => {
-        const label = fb.title ? `${fb.artistName} - ${fb.title}` : (fb.artistName || 'Track rule');
-        fbEl.appendChild(el('div', { className: 'feedback-row' }, [
-          el('div', {}, [
-            el('strong', { text: label }),
-            el('div', { className: 'muted small-text', text: fb.action }),
-          ]),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-secondary btn-sm',
-            text: 'Remove',
-            onClick: async () => {
-              await api.deleteFeedback(fb.id);
-              showToast('Removed feedback rule');
-              refreshTaste();
-            },
-          }),
-        ]));
-      });
-    }
-  } catch (err) {
-    showToast(err.message || 'Failed to load taste summary', { isError: true });
-  }
-}
-
-async function handleHistoryUpload(file) {
-  if (!file) return;
-  const box = $('#history-upload-status');
-  box.hidden = false;
-  box.replaceChildren(el('strong', { text: `Uploading ${file.name}...` }));
-
-  try {
-    const res = await api.importHistoryFile(file);
-    const headline = (res.imported === 0 && res.matched > 0)
-      ? `All ${formatNumber(res.matched)} matched plays were already imported.`
-      : (res.message || 'Import complete');
-    box.replaceChildren(
-      el('strong', { text: headline }),
-      el('div', {
-        className: 'small-text',
-        text: `Imported ${formatNumber(res.imported)} plays (${formatNumber(res.matched)} matched, ${formatNumber(res.skipped)} skipped).`,
-      }),
-    );
-    showToast(`Imported ${formatNumber(res.imported)} plays`);
-    refreshTaste();
-    refreshOverview();
-  } catch (err) {
-    box.replaceChildren(el('strong', { text: err.message || 'History import failed' }));
-    showToast(err.message || 'History import failed', { isError: true });
-  }
-}
-
-function renderImportStatus(st) {
-  const box = $('#lb-progress-box');
-  const cancelBtn = $('#lb-cancel-btn');
-  const startBtn = $('#lb-start-btn');
-
-  if (!st || st.state === 'idle') {
-    box.hidden = true;
-    cancelBtn.hidden = true;
-    startBtn.disabled = false;
-    return;
-  }
-
-  box.hidden = false;
-  const running = st.state === 'running';
-  cancelBtn.hidden = !running;
-  startBtn.disabled = running;
-
-  box.replaceChildren(
-    el('div', { className: 'status-card-top' }, [
-      el('strong', { text: st.username ? `ListenBrainz sync: ${st.username}` : 'ListenBrainz sync' }),
-      el('span', {
-        className: `status-pill ${running ? 'is-warn' : st.state === 'completed' ? 'is-ok' : 'is-neutral'}`,
-        text: st.state,
-      }),
-    ]),
-    el('div', {
-      className: 'small-text',
-      text: `Imported ${formatNumber(st.imported)} plays (${formatNumber(st.matched)} matched, ${formatNumber(st.pagesFetched)} pages).`,
-    }),
-    st.message ? el('div', { className: 'muted small-text', text: st.message }) : null,
-  );
-}
-
-async function checkImportStatusLoop() {
-  clearTimeout(state.importPollTimer);
-  try {
-    const st = await api.importStatus();
-    renderImportStatus(st);
-    if (st?.state === 'running') {
-      state.importPollTimer = setTimeout(checkImportStatusLoop, 1200);
-    } else if (st?.state === 'completed' && state.view === 'explore' && state.exploreTab === 'taste') {
-      refreshTaste();
-    }
+    state.taste = await api.taste();
   } catch {
-    // Stop polling quietly on transient error
+    return;
+  }
+  const t = state.taste;
+  if ($('taste-total-events')) $('taste-total-events').textContent = formatNumber(t.totalEvents);
+  if ($('taste-completed')) $('taste-completed').textContent = formatNumber(t.completed);
+  if ($('taste-replayed-skipped')) {
+    $('taste-replayed-skipped').textContent = `${formatNumber(t.replayed)} / ${formatNumber(t.earlySkips + t.midSkips)}`;
+  }
+  if ($('taste-library-tracks')) $('taste-library-tracks').textContent = formatNumber(t.libraryTracks);
+  if ($('taste-daypart')) $('taste-daypart').textContent = `Active listening window: ${t.activeDayPart || 'unknown'}`;
+
+  const topHost = $('taste-top-artists');
+  if (topHost) {
+    topHost.innerHTML = '';
+    const artists = t.topArtists || [];
+    if (artists.length === 0) {
+      topHost.appendChild(el('p', 'empty-state', 'No top artists yet.'));
+    } else {
+      for (const a of artists.slice(0, 10)) {
+        const chip = el('div', 'compact-row');
+        chip.appendChild(el('strong', '', a.name));
+        chip.appendChild(el('span', 'pill pill-muted', `${a.plays} plays`));
+        topHost.appendChild(chip);
+      }
+    }
+  }
+
+  const recHost = $('taste-recent-list');
+  if (recHost) {
+    recHost.innerHTML = '';
+    const events = t.recent || [];
+    if (events.length === 0) {
+      recHost.appendChild(el('p', 'empty-state', 'No events yet.'));
+    } else {
+      for (const ev of events.slice(0, 15)) {
+        const row = el('div', 'compact-row');
+        const info = el('div', 'compact-main');
+        info.appendChild(el('strong', '', `${ev.artist || 'Unknown'} - ${ev.title || 'Untitled'}`));
+        info.appendChild(el('span', 'subtle', `${ev.eventType} · ${ev.source} · ${formatRelativeTime(ev.startedAt)}`));
+        row.appendChild(info);
+        recHost.appendChild(row);
+      }
+    }
+  }
+
+  const fbHost = $('taste-feedback-list');
+  if (fbHost) {
+    fbHost.innerHTML = '';
+    const rules = t.lessLike || [];
+    if (rules.length === 0) {
+      fbHost.appendChild(el('p', 'empty-state', 'No muted tracks or artists.'));
+    } else {
+      for (const rule of rules) {
+        const row = el('div', 'compact-row');
+        const info = el('div', 'compact-main');
+        info.appendChild(el('strong', '', rule.title ? `${rule.artistName} - ${rule.title}` : rule.artistName));
+        info.appendChild(el('span', 'subtle', `${rule.action} · ${formatRelativeTime(rule.createdAt)}`));
+        row.appendChild(info);
+        const del = el('button', 'btn btn-ghost btn-sm', 'Remove');
+        del.type = 'button';
+        del.addEventListener('click', async () => {
+          try {
+            await api.deleteFeedback(rule.id);
+            showToast('Rule removed.', 'ok');
+            refreshTaste();
+          } catch (err) {
+            showToast(err.message || 'Could not remove rule.', 'err');
+          }
+        });
+        row.appendChild(del);
+        fbHost.appendChild(row);
+      }
+    }
   }
 }
 
-// PLAYLISTS VIEW
 async function refreshPlaylistsView() {
+  const select = $('playlist-select');
+  const prevBtn = $('pl-preview-btn');
+  const applyBtn = $('pl-apply-btn');
+  if (prevBtn) prevBtn.disabled = true;
+  if (applyBtn) applyBtn.disabled = true;
+
   try {
-    const [playlists, actions] = await Promise.all([
-      api.playlists(),
-      api.playlistActions(20),
-    ]);
-    state.playlists = Array.isArray(playlists) ? playlists : [];
-    renderPlaylistSelect();
-    renderPlaylistActions(actions || []);
+    state.playlists = await api.playlists();
   } catch (err) {
-    showToast(err.message || 'Failed to load playlists', { isError: true });
-  }
-}
-
-function renderPlaylistSelect() {
-  const sel = $('#playlist-select');
-  const prevValue = sel.value;
-  sel.replaceChildren();
-
-  if (!state.playlists.length) {
-    sel.appendChild(el('option', { value: '', text: 'No synced playlists available' }));
-    $('#playlist-source-meta').textContent = 'Connect a Jellyfin or Navidrome plugin and sync playlists first.';
-    $('#playlist-source-tracks').replaceChildren(
-      el('p', { className: 'muted small-text', text: 'Once a plugin pushes playlists, they appear here for extending and Smart Shuffle.' }),
-    );
-    state.activePlaylist = null;
+    showToast(err.message || 'Could not load playlists.', 'err');
     return;
   }
 
-  state.playlists.forEach((p) => {
-    sel.appendChild(el('option', {
-      value: `${p.serverId || ''}::${p.id}`,
-      text: `${p.name} (${p.trackCount} tracks)`,
-    }));
-  });
-
-  if (prevValue && state.playlists.some((p) => `${p.serverId || ''}::${p.id}` === prevValue)) {
-    sel.value = prevValue;
+  if (select) {
+    const prev = select.value;
+    select.innerHTML = '';
+    if (state.playlists.length === 0) {
+      const opt = el('option', '', 'No server playlists synced yet');
+      opt.value = '';
+      select.appendChild(opt);
+    } else {
+      for (const pl of state.playlists) {
+        const plId = pl.id || pl.playlistId;
+        const provider = pl.provider || pl.serverType || 'plugin';
+        const opt = el('option', '', `${pl.name} (${pl.trackCount} tracks · ${provider})`);
+        opt.value = `${pl.serverId || ''}::${plId}`;
+        select.appendChild(opt);
+      }
+      if (prev && [...select.options].some((o) => o.value === prev)) {
+        select.value = prev;
+      }
+      if (prevBtn) prevBtn.disabled = false;
+      if (applyBtn) applyBtn.disabled = false;
+    }
   }
-  loadSelectedPlaylist();
+
+  const prefetchWrap = $('pl-prefetch-wrap');
+  const prefetchChk = $('pl-prefetch-missing');
+  const mbReady = isMelodyBridgeConfigured();
+  if (prefetchWrap) prefetchWrap.classList.toggle('is-muted', !mbReady);
+  if (prefetchChk) {
+    prefetchChk.disabled = !mbReady;
+    if (!mbReady) prefetchChk.checked = false;
+  }
+
+  await loadSelectedPlaylist();
+  await refreshPlaylistHistory();
+}
+
+function parseSelectedPlaylist() {
+  const val = $('playlist-select')?.value || '';
+  if (!val.includes('::')) return null;
+  const idx = val.indexOf('::');
+  return { serverId: val.slice(0, idx), playlistId: val.slice(idx + 2) };
+}
+
+function updatePlaylistActionModeUi() {
+  const isShuffle = state.plAction === 'smart_shuffle';
+  $('pl-action-shuffle')?.classList.toggle('is-active', isShuffle);
+  $('pl-action-extend')?.classList.toggle('is-active', !isShuffle);
+  const insertWrap = $('pl-insert-every-wrap');
+  if (insertWrap) insertWrap.hidden = !isShuffle;
+
+  const targetInput = $('pl-target-name');
+  if (targetInput && state.activePlaylistDetail) {
+    targetInput.placeholder = isShuffle
+      ? `${state.activePlaylistDetail.name} (Smart Shuffle)`
+      : `${state.activePlaylistDetail.name} (Extended)`;
+  }
 }
 
 async function loadSelectedPlaylist() {
-  const val = $('#playlist-select').value;
-  if (!val) return;
-  const [serverId, id] = val.split('::');
+  const picked = parseSelectedPlaylist();
+  const meta = $('playlist-source-meta');
+  const list = $('playlist-source-tracks');
+  if (!picked) {
+    state.activePlaylistDetail = null;
+    if (meta) meta.textContent = 'Connect Jellyfin or Navidrome and wait for playlist sync.';
+    if (list) list.innerHTML = '';
+    return;
+  }
   try {
-    const detail = await api.playlist(id, serverId);
-    state.activePlaylist = detail;
-    $('#playlist-source-meta').textContent = `${detail.tracks.length} tracks · source ${detail.provider || 'plugin'}`;
-    const list = $('#playlist-source-tracks');
-    list.replaceChildren();
-    detail.tracks.forEach((t, idx) => {
-      list.appendChild(el('div', { className: 'source-track-item' }, [
-        el('div', {}, [
-          el('strong', { text: `${idx + 1}. ${t.title}` }),
-          el('div', { className: 'muted small-text', text: t.artist }),
-        ]),
-        el('span', {
-          className: `status-pill ${t.inLibrary ? 'is-ok' : 'is-neutral'}`,
-          text: t.inLibrary ? 'Matched' : 'Metadata',
-        }),
-      ]));
-    });
+    const detail = await api.playlist(picked.playlistId, picked.serverId);
+    state.activePlaylistDetail = detail;
+    if (meta) {
+      meta.textContent = `${detail.name} · ${(detail.tracks || []).length} tracks · ${detail.provider || detail.serverType || 'plugin'}`;
+    }
+    if (list) {
+      list.innerHTML = '';
+      for (const tr of detail.tracks || []) {
+        const row = el('div', 'compact-row');
+        const main = el('div', 'compact-main');
+        main.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
+        main.appendChild(el('span', 'subtle', tr.trackId != null ? 'Matched in catalog' : 'Unmatched track'));
+        row.appendChild(main);
+        list.appendChild(row);
+      }
+    }
+    updatePlaylistActionModeUi();
   } catch (err) {
-    showToast(err.message || 'Could not load playlist tracks', { isError: true });
+    if (meta) meta.textContent = err.message || 'Could not load playlist.';
   }
 }
 
 async function runPlaylistAction(previewOnly) {
-  if (!state.activePlaylist) {
-    showToast('Select a playlist first', { isError: true });
+  const picked = parseSelectedPlaylist();
+  if (!picked) {
+    showToast('Select a synced server playlist first.', 'warn');
     return;
   }
-
-  const mode = document.querySelector('input[name="pl-write-mode"]:checked')?.value || 'create_copy';
-  const body = {
-    serverId: state.activePlaylist.serverId || undefined,
-    playlistId: state.activePlaylist.id,
+  const mode = document.querySelector('input[name="pl-mode"]:checked')?.value || 'create_copy';
+  const payload = {
+    serverId: picked.serverId,
+    playlistId: picked.playlistId,
     mode,
     previewOnly,
-    targetName: $('#pl-target-name').value.trim() || undefined,
-    limit: Number($('#pl-limit').value || 15),
-    insertEvery: Number($('#pl-insert-every').value || 3),
-    familiarityMix: Number($('#pl-familiarity').value || 35),
-    genreFilter: $('#pl-genre').value.trim() || undefined,
-    prefetchMissing: $('#pl-prefetch-missing').checked,
+    targetName: $('pl-target-name')?.value?.trim() || null,
+    limit: Number($('pl-limit')?.value || 12),
+    insertEvery: Number($('pl-insert-every')?.value || 3),
+    familiarityMix: Number($('pl-familiarity')?.value ?? 60),
+    genreFilter: $('pl-genre')?.value?.trim() || null,
+    prefetchMissing: isMelodyBridgeConfigured() && Boolean($('pl-prefetch-missing')?.checked),
   };
+
+  const btn = previewOnly ? $('pl-preview-btn') : $('pl-apply-btn');
+  if (btn) btn.disabled = true;
 
   try {
     const res = state.plAction === 'smart_shuffle'
-      ? await api.smartShufflePlaylist(body)
-      : await api.extendPlaylist(body);
-    renderPlaylistPreview(res);
-    if (!previewOnly) {
-      showToast(`${state.plAction === 'smart_shuffle' ? 'Smart Shuffle' : 'Extended'} applied to ${res.targetPlaylistName}`);
-      refreshPlaylistsView();
+      ? await api.smartShufflePlaylist(payload)
+      : await api.extendPlaylist(payload);
+
+    if (previewOnly) {
+      state.playlistPreview = res;
+      state.plPreviewFilter = 'all_new';
+      renderPlaylistPreview();
+    } else {
+      state.playlistPreview = res;
+      renderPlaylistPreview();
+      showToast(
+        `${state.plAction === 'smart_shuffle' ? 'Smart Shuffle' : 'Extended playlist'} queued (${res.newCount} new tracks).`,
+        'ok',
+      );
+      await refreshPlaylistHistory();
     }
   } catch (err) {
-    showToast(err.message || 'Playlist action failed', { isError: true });
+    showToast(err.message || 'Playlist action failed.', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
-function renderPlaylistPreview(res) {
-  const box = $('#playlist-preview-result');
-  box.hidden = false;
-  box.replaceChildren();
+function renderPlaylistPreview() {
+  const host = $('playlist-preview-result');
+  const res = state.playlistPreview;
+  if (!host) return;
+  if (!res) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = '';
 
-  box.appendChild(el('div', { className: 'status-card-top' }, [
-    el('strong', { text: `${res.previewOnly ? 'Preview' : 'Applied'}: ${res.targetPlaylistName}` }),
-    el('span', { className: 'status-pill is-ok', text: res.mode === 'update_existing' ? 'Updated in place' : 'New copy' }),
-  ]));
+  const proposedNew = res.proposedNewTracks && res.proposedNewTracks.length > 0
+    ? res.proposedNewTracks
+    : [...(res.addedTracks || []), ...(res.missingTracks || [])];
+  const fullList = res.resultTracks || [];
+  const inLibNew = proposedNew.filter((t) => t.inLibrary);
+  const missingNew = proposedNew.filter((t) => !t.inLibrary);
 
-  box.appendChild(el('div', {
-    className: 'small-text muted',
-    text: `${res.existingTracks.length} existing · ${res.addedTracks.length} added in library · ${res.missingTracks.length} missing`,
-  }));
+  const summary = el('div', 'preview-summary');
+  summary.appendChild(el('span', 'pill pill-muted', `Original: ${res.originalCount ?? (res.existingTracks || []).length}`));
+  summary.appendChild(el('span', 'pill pill-accent', `Proposed new: ${res.newCount ?? proposedNew.length}`));
+  summary.appendChild(el('span', 'pill pill-ok', `In library: ${res.inLibraryNewCount ?? inLibNew.length}`));
+  summary.appendChild(el('span', 'pill pill-warn', `Missing / download: ${res.missingNewCount ?? missingNew.length}`));
+  host.appendChild(summary);
 
-  const appendGroup = (label, tracks) => {
-    if (!tracks?.length) return;
-    box.appendChild(el('div', { className: 'preview-group-title', text: `${label} (${tracks.length})` }));
-    tracks.slice(0, 8).forEach((t) => {
-      box.appendChild(el('div', { className: 'compact-row' }, [
-        el('span', { text: `${t.artist} - ${t.title}` }),
-        el('span', { className: 'mono-val', text: t.matchPercent ? `${t.matchPercent}%` : t.source }),
-      ]));
+  const filterBar = el('div', 'tabs preview-tabs');
+  const filters = [
+    { id: 'all_new', label: `All new (${proposedNew.length})` },
+    { id: 'in_lib', label: `In library (${inLibNew.length})` },
+    { id: 'missing', label: `Missing / download (${missingNew.length})` },
+    { id: 'full', label: `Full resulting playlist (${fullList.length})` },
+  ];
+  for (const f of filters) {
+    const b = el('button', `tab-btn${state.plPreviewFilter === f.id ? ' is-active' : ''}`, f.label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      state.plPreviewFilter = f.id;
+      renderPlaylistPreview();
     });
-  };
+    filterBar.appendChild(b);
+  }
+  host.appendChild(filterBar);
 
-  appendGroup('Added from library', res.addedTracks);
-  appendGroup('Missing tracks', res.missingTracks);
-  appendGroup('Existing tracks', res.existingTracks);
+  let visible = proposedNew;
+  if (state.plPreviewFilter === 'in_lib') visible = inLibNew;
+  else if (state.plPreviewFilter === 'missing') visible = missingNew;
+  else if (state.plPreviewFilter === 'full') visible = fullList;
+
+  const list = el('div', 'preview-list');
+  if (visible.length === 0) {
+    list.appendChild(el('p', 'empty-state', 'No tracks in this preview slice.'));
+  } else {
+    visible.forEach((tr, idx) => {
+      const row = el('div', `preview-row${tr.isNew ? ' is-new' : ''}`);
+      const left = el('div', 'preview-main');
+      const line = el('div', 'track-title-line');
+      line.appendChild(el('span', 'subtle', `${idx + 1}.`));
+      line.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
+      if (tr.isNew) {
+        line.appendChild(el('span', 'pill pill-accent', 'NEW'));
+        if (tr.inLibrary) {
+          line.appendChild(el('span', 'pill pill-ok', 'In library'));
+        } else {
+          line.appendChild(el('span', 'pill pill-warn', tr.willDownload ? 'Will download' : 'Missing'));
+        }
+        line.appendChild(el('span', 'pill pill-score', scoreLabel(tr)));
+      } else {
+        line.appendChild(el('span', 'pill pill-muted', 'Existing'));
+      }
+      left.appendChild(line);
+      if (tr.reason) {
+        left.appendChild(el('div', 'subtle', tr.reason));
+      }
+      row.appendChild(left);
+      list.appendChild(row);
+    });
+  }
+  host.appendChild(list);
 }
 
-function renderPlaylistActions(actions) {
-  const list = $('#playlist-actions-list');
-  list.replaceChildren();
-  if (!actions.length) {
-    list.appendChild(el('p', { className: 'muted small-text', text: 'No playlist edits recorded yet.' }));
+async function refreshPlaylistHistory() {
+  const host = $('playlist-actions-list');
+  if (!host) return;
+  try {
+    const actions = await api.playlistActions(20);
+    host.innerHTML = '';
+    if (!actions || actions.length === 0) {
+      host.appendChild(el('p', 'empty-state', 'No playlist changes applied yet.'));
+      return;
+    }
+    for (const a of actions) {
+      const row = el('div', 'compact-row');
+      const main = el('div', 'compact-main');
+      main.appendChild(el('strong', '', `${a.targetPlaylistName} (${a.actionType})`));
+      main.appendChild(el('span', 'subtle', `${a.previousCount} -> ${a.newCount} tracks · ${formatRelativeTime(a.createdAt)}${a.undone ? ' · Undone' : ''}`));
+      row.appendChild(main);
+      if (!a.undone) {
+        const undo = el('button', 'btn btn-ghost btn-sm', 'Undo');
+        undo.type = 'button';
+        undo.addEventListener('click', async () => {
+          try {
+            const res = await api.undoPlaylistAction(a.snapshotId);
+            showToast(res.message || 'Undo queued.', 'ok');
+            await refreshPlaylistHistory();
+          } catch (err) {
+            showToast(err.message || 'Undo failed.', 'err');
+          }
+        });
+        row.appendChild(undo);
+      }
+      host.appendChild(row);
+    }
+  } catch {
+    // Non-critical history panel.
+  }
+}
+
+function syncSliderLabels() {
+  const radioFam = $('radio-familiarity');
+  if (radioFam && $('radio-familiarity-val')) {
+    $('radio-familiarity-val').textContent = describeFamiliarityMix(radioFam.value);
+  }
+  const plFam = $('pl-familiarity');
+  if (plFam && $('pl-familiarity-val')) {
+    $('pl-familiarity-val').textContent = describeFamiliarityMix(plFam.value);
+  }
+  const setFam = $('set-familiarity-mix');
+  if (setFam && $('set-familiarity-mix-val')) {
+    $('set-familiarity-mix-val').textContent = describeFamiliarityMix(setFam.value);
+  }
+  const sqFam = $('set-smart-queue-fam');
+  if (sqFam && $('set-smart-queue-fam-val')) {
+    $('set-smart-queue-fam-val').textContent = describeFamiliarityMix(sqFam.value);
+  }
+  const ssFam = $('set-smart-shuffle-fam');
+  if (ssFam && $('set-smart-shuffle-fam-val')) {
+    $('set-smart-shuffle-fam-val').textContent = describeFamiliarityMix(ssFam.value);
+  }
+}
+
+function syncSettingsForms() {
+  const s = state.settings;
+  if (!s) return;
+
+  if ($('set-smart-queue-enabled')) $('set-smart-queue-enabled').checked = Boolean(s.smartQueueEnabled);
+  if ($('set-smart-queue-trigger')) $('set-smart-queue-trigger').value = s.smartQueueTriggerPercent ?? 50;
+  if ($('set-smart-queue-batch')) $('set-smart-queue-batch').value = s.smartQueueBatchSize ?? 4;
+  if ($('set-smart-queue-fam')) $('set-smart-queue-fam').value = s.smartQueueFamiliarityMix ?? 50;
+
+  if ($('set-smart-shuffle-live')) $('set-smart-shuffle-live').checked = Boolean(s.smartShuffleLiveEnabled);
+  if ($('set-smart-shuffle-every')) $('set-smart-shuffle-every').value = s.smartShuffleInsertInterval ?? s.smartShuffleInsertEvery ?? 3;
+  if ($('set-smart-shuffle-fam')) $('set-smart-shuffle-fam').value = s.smartShuffleFamiliarityMix ?? 60;
+
+  if ($('set-personalization-enabled')) $('set-personalization-enabled').checked = Boolean(s.personalizationEnabled);
+  if ($('set-tracking-enabled')) $('set-tracking-enabled').checked = Boolean(s.trackingEnabled);
+  if ($('set-time-of-day')) $('set-time-of-day').checked = Boolean(s.timeOfDayAwareness);
+  if ($('set-early-skip')) $('set-early-skip').value = s.earlySkipSeconds ?? 3;
+  if ($('set-reranker-preset')) $('set-reranker-preset').value = s.rerankerPreset || 'balanced';
+  if ($('set-familiarity-mix')) {
+    $('set-familiarity-mix').value = s.familiarityMix ?? 60;
+    if ($('radio-familiarity')) $('radio-familiarity').value = s.familiarityMix ?? 60;
+    if ($('pl-familiarity')) $('pl-familiarity').value = s.smartShuffleFamiliarityMix ?? s.familiarityMix ?? 60;
+  }
+
+  if ($('set-model-tier')) $('set-model-tier').value = s.modelTier || 'lite';
+  if ($('set-update-channel')) $('set-update-channel').value = s.updateChannel || 'beta';
+
+  if ($('set-dl-url')) {
+    $('set-dl-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
+  }
+  if ($('set-dl-provider')) $('set-dl-provider').value = s.downloaderProvider || 'none';
+  if ($('set-dl-format')) $('set-dl-format').value = s.downloadFormat || 'default';
+  if ($('downloader-public-url')) $('downloader-public-url').value = s.downloaderPublicUrl || '';
+  if ($('set-dl-target')) $('set-dl-target').value = s.downloadTarget || 'discovery';
+  if ($('download-target-playlist')) $('download-target-playlist').value = s.downloadTargetPlaylist || 'downloads';
+  if ($('set-auto-prefetch')) $('set-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
+  if ($('set-auto-prefetch-limit')) $('set-auto-prefetch-limit').value = s.autoPrefetchDailyLimit ?? 20;
+
+  if ($('set-lb-username') && s.listenBrainzUsername) $('set-lb-username').value = s.listenBrainzUsername;
+  if ($('lb-username') && s.listenBrainzUsername && !$('lb-username').value) $('lb-username').value = s.listenBrainzUsername;
+  if ($('ob-lb-username') && s.listenBrainzUsername && !$('ob-lb-username').value) $('ob-lb-username').value = s.listenBrainzUsername;
+  if ($('ob-mb-url')) $('ob-mb-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
+
+  const a = state.automation?.config;
+  if (a) {
+    if ($('auto-dw-enabled')) $('auto-dw-enabled').checked = Boolean(a.discoverWeeklyEnabled);
+    if ($('auto-dw-day')) $('auto-dw-day').value = a.discoverWeeklyDay || 'Monday';
+    if ($('auto-dw-time')) $('auto-dw-time').value = a.discoverWeeklyTime || '06:00';
+    if ($('auto-dm-enabled')) $('auto-dm-enabled').checked = Boolean(a.dailyMixesEnabled);
+    if ($('auto-dm-time')) $('auto-dm-time').value = a.dailyMixesTime || '05:00';
+    if ($('auto-smart-shuffle')) $('auto-smart-shuffle').checked = Boolean(a.smartShuffleEnabled);
+    if ($('auto-dl-missing')) $('auto-dl-missing').checked = Boolean(a.autoDownloadMissing);
+    if ($('auto-dl-max')) $('auto-dl-max').value = a.maxDownloadsPerRun ?? 15;
+  }
+
+  syncSliderLabels();
+}
+
+function renderMelodyBridgePlaylistDropdown(items) {
+  const select = $('download-target-playlist-select');
+  const hiddenInput = $('download-target-playlist');
+  if (!select) return;
+  const current = (hiddenInput?.value || state.settings?.downloadTargetPlaylist || 'downloads').trim() || 'downloads';
+
+  select.innerHTML = '';
+  const seen = new Set();
+  const addOpt = (id, label) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const opt = el('option', '', label);
+    opt.value = id;
+    select.appendChild(opt);
+  };
+
+  if (Array.isArray(items) && items.length > 0) {
+    for (const pl of items) {
+      const id = pl.isSystemDownloads ? 'downloads' : pl.id;
+      const label = pl.isSystemDownloads
+        ? `${pl.name || 'Downloads'} (temporary downloads folder)`
+        : pl.isSystemLiked
+          ? `${pl.name || 'Liked Songs'} (permanent archive)`
+          : `${pl.name}${pl.quality ? ` (${pl.quality})` : ''}`;
+      addOpt(id, label);
+    }
+  } else {
+    addOpt('downloads', 'Downloads (recommended default)');
+  }
+
+  if (!seen.has(current)) {
+    addOpt(current, `${current} (custom)`);
+  }
+  select.value = current;
+  if (hiddenInput) hiddenInput.value = select.value;
+}
+
+async function refreshMelodyBridgeSettingsUi() {
+  renderMelodyBridgePlaylistDropdown(state.mbPlaylists);
+  const cleanupCard = $('downloads-cleanup-card');
+  const hint = $('mb-playlist-hint');
+  if (!isMelodyBridgeConfigured()) {
+    if (cleanupCard) cleanupCard.hidden = true;
+    if (hint) hint.textContent = 'Default uses MelodyBridge Downloads playlist. Test connection to load playlists.';
     return;
   }
 
-  actions.forEach((act) => {
-    const label = `${act.actionType === 'smart_shuffle' ? 'Smart Shuffle' : 'Extend'}: ${act.targetPlaylistName}`;
-    const btn = act.undone
-      ? el('span', { className: 'status-pill is-neutral', text: 'Undone' })
-      : el('button', {
-        type: 'button',
-        className: 'btn btn-secondary btn-sm',
-        text: 'Undo',
-        onClick: async () => {
-          btn.disabled = true;
-          try {
-            const res = await api.undoPlaylistAction(act.snapshotId);
-            showToast(res.message || 'Undo queued for plugin');
-            refreshPlaylistsView();
-          } catch (err) {
-            btn.disabled = false;
-            showToast(err.message || 'Undo failed', { isError: true });
-          }
-        },
-      });
-
-    list.appendChild(el('div', { className: 'action-history-row' }, [
-      el('div', {}, [
-        el('strong', { text: label }),
-        el('div', {
-          className: 'muted small-text',
-          text: `${act.previousCount} -> ${act.newCount} tracks · ${act.mode} · ${formatDate(act.createdAt)}`,
-        }),
-      ]),
-      btn,
-    ]));
-  });
-}
-
-// SETTINGS VIEW
-async function refreshSettingsView() {
   try {
-    const [settings, automation, status] = await Promise.all([
-      api.settings(),
-      api.automation(),
-      api.status(),
-    ]);
-    state.settings = settings;
-    state.automation = automation;
-    state.status = status;
-
-    populateSettingsForms();
-    renderStatusCards();
-    loadOptionalMelodyBridgeData();
-  } catch (err) {
-    showToast(err.message || 'Failed to load settings', { isError: true });
-  }
-}
-
-function populateSettingsForms() {
-  const s = state.settings;
-  const a = state.automation?.config || state.automation;
-  const st = state.status;
-
-  if (st?.modelReady && st?.model) {
-    $('#set-model-summary').replaceChildren(
-      el('div', {}, [el('span', { className: 'eyebrow', text: 'Active tier' }), el('div', { text: st.model.tier === 'deep' ? 'Deep 5M' : 'Lite 1M' })]),
-      el('div', {}, [el('span', { className: 'eyebrow', text: 'Tracks' }), el('div', { text: formatNumber(st.model.tracks) })]),
-      el('div', {}, [el('span', { className: 'eyebrow', text: 'Bundle size' }), el('div', { text: formatBytes(st.model.bundleBytes) })]),
-      el('div', {}, [el('span', { className: 'eyebrow', text: 'Version' }), el('div', { text: st.model.version || 'dev' })]),
-    );
-  } else {
-    $('#set-model-summary').replaceChildren(el('span', { className: 'muted', text: 'No model bundle is currently installed.' }));
-  }
-
-  if (s) {
-    $('#set-model-tier').value = s.modelTier || 'lite';
-    $('#set-update-channel').value = s.updateChannel || 'stable';
-
-    $('#set-personalization-enabled').checked = Boolean(s.personalizationEnabled);
-    $('#set-tracking-enabled').checked = Boolean(s.trackingEnabled);
-    $('#set-time-of-day').checked = Boolean(s.timeOfDayAwareness);
-    $('#set-reranker-preset').value = s.rerankerPreset || 'balanced';
-    $('#set-early-skip').value = s.earlySkipSeconds ?? 10;
-    $('#set-familiarity-mix').value = s.familiarityMix ?? 35;
-    $('#set-familiarity-mix-val').textContent = `${s.familiarityMix ?? 35}%`;
-    $('#set-smart-shuffle-every').value = s.smartShuffleInsertEvery ?? 4;
-    $('#set-smart-shuffle-fam').value = s.smartShuffleFamiliarityMix ?? 35;
-    $('#set-smart-shuffle-fam-val').textContent = `${s.smartShuffleFamiliarityMix ?? 35}%`;
-
-    $('#set-dl-provider').value = s.downloaderProvider || 'none';
-    $('#set-dl-url').value = s.downloaderUrl || '';
-    $('#downloader-public-url').value = s.downloaderPublicUrl || '';
-    $('#set-dl-format').value = s.downloadFormat || 'default';
-    $('#set-dl-target').value = s.downloadTarget || 'discovery';
-    $('#download-target-playlist').value = s.downloadTargetPlaylist || 'downloads';
-    $('#set-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
-    $('#set-auto-prefetch-limit').value = s.autoPrefetchDailyLimit ?? 25;
-  }
-
-  if (a) {
-    $('#auto-dw-enabled').checked = Boolean(a.discoverWeeklyEnabled);
-    $('#auto-dw-day').value = a.discoverWeeklyDay || 'Monday';
-    $('#auto-dw-time').value = a.discoverWeeklyTime || '06:00';
-    $('#auto-dm-enabled').checked = Boolean(a.dailyMixesEnabled);
-    $('#auto-dm-time').value = a.dailyMixesTime || '05:30';
-    $('#auto-dl-missing').checked = Boolean(a.autoDownloadMissing);
-    $('#auto-dl-max').value = a.maxDownloadsPerRun ?? 10;
-    $('#auto-smart-shuffle').checked = Boolean(a.smartShuffleEnabled);
-  }
-
-  $('#set-hub-url').value = window.location.origin;
-  const pluginsList = $('#set-plugins-list');
-  pluginsList.replaceChildren();
-  const servers = st?.servers || [];
-  if (!servers.length) {
-    pluginsList.appendChild(el('p', { className: 'muted small-text', text: 'No plugins have registered yet. Copy the Hub URL above and configure Jellyfin or Navidrome.' }));
-  } else {
-    servers.forEach((srv) => {
-      pluginsList.appendChild(el('div', { className: 'plugin-row' }, [
-        el('div', {}, [
-          el('strong', { text: `${srv.serverName} (${srv.serverType})` }),
-          el('div', {
-            className: 'muted small-text',
-            text: `${formatNumber(srv.syncedTrackCount)} tracks synced (${formatNumber(srv.matchedTrackCount)} matched) · ${srv.playlistCount} playlists`,
-          }),
-        ]),
-        el('span', { className: 'status-pill is-ok', text: srv.pluginVersion ? `v${srv.pluginVersion}` : 'Online' }),
-      ]));
-    });
-  }
-}
-
-async function loadOptionalMelodyBridgeData() {
-  if (!state.settings || state.settings.downloaderProvider !== 'melodybridge') return;
-  try {
-    const [playlists, cleanup] = await Promise.allSettled([
-      api.melodyBridgePlaylists(),
-      api.melodyBridgeDownloads(),
-    ]);
-    if (playlists.status === 'fulfilled' && Array.isArray(playlists.value)) {
-      const dl = $('#mb-playlists-datalist');
-      dl.replaceChildren();
-      playlists.value.forEach((p) => dl.appendChild(el('option', { value: p.name })));
-    }
-    if (cleanup.status === 'fulfilled' && cleanup.value) {
-      if (cleanup.value.retentionDays) $('#set-mb-retention').value = cleanup.value.retentionDays;
-      if (cleanup.value.maxGb) $('#set-mb-max-gb').value = cleanup.value.maxGb;
+    const playlists = await api.melodyBridgePlaylists();
+    state.mbPlaylists = playlists || [];
+    renderMelodyBridgePlaylistDropdown(state.mbPlaylists);
+    if (hint) {
+      hint.textContent = `Loaded ${state.mbPlaylists.length} playlists directly from MelodyBridge.`;
     }
   } catch {
-    // MelodyBridge unreachable is already surfaced via status card / Test button
+    if (hint) hint.textContent = 'Enter and save your MelodyBridge URL to load its live playlist list.';
+  }
+
+  try {
+    const dlSettings = await api.melodyBridgeDownloads();
+    if (cleanupCard) cleanupCard.hidden = false;
+    if ($('set-mb-retention')) $('set-mb-retention').value = dlSettings.retentionDays ?? 14;
+    if ($('set-mb-max-gb')) $('set-mb-max-gb').value = dlSettings.maxGb ?? 10;
+  } catch {
+    if (cleanupCard) cleanupCard.hidden = true;
   }
 }
 
-async function mergeAndSaveSettings(partial, successMsg) {
-  const next = { ...(state.settings || {}), ...partial };
-  const saved = await api.saveSettings(next);
-  state.settings = saved;
-  showToast(successMsg);
-  refreshOverview();
+function renderModelSummary() {
+  const box = $('set-model-summary');
+  if (!box) return;
+  const s = state.status;
+  if (!s?.modelReady) {
+    box.textContent = 'No model bundle installed yet. Choose Lite or Deep and run Check for updates / Apply update.';
+    return;
+  }
+  const info = s.model || {};
+  box.textContent = `Active tier: ${(s.activeTier || 'lite').toUpperCase()} · ${formatNumber(info.trackCount ?? info.tracks ?? 0)} tracks · ${formatNumber(info.artistCount ?? info.artists ?? 0)} artists`;
 }
 
-// MODEL UPDATER POLLING
-function pollUpdater(progressBoxEl) {
-  clearTimeout(state.updaterPollTimer);
-  const tick = async () => {
-    try {
-      const prog = await api.updaterProgress();
-      progressBoxEl.hidden = false;
-      const bar = el('progress', {
-        className: 'progress-bar',
-        max: '100',
-        value: String(Math.max(0, Math.min(100, prog.percent || 0))),
-      });
-      progressBoxEl.replaceChildren(
-        el('div', { className: 'status-card-top' }, [
-          el('strong', { text: `Model update: ${prog.stage}` }),
-          el('span', { className: 'mono-val', text: `${prog.percent || 0}%` }),
-        ]),
-        bar,
-      );
-      if (prog.running) {
-        state.updaterPollTimer = setTimeout(tick, 700);
-      }
-    } catch {
-      // Stop polling if transient failure
-    }
-  };
-  tick();
+function refreshModelSummary() {
+  renderModelSummary();
 }
 
-// ONBOARDING MODAL
+function renderPluginsSection() {
+  const origin = window.location.origin;
+  if ($('set-hub-url')) $('set-hub-url').value = origin;
+  if ($('set-jf-manifest-url')) $('set-jf-manifest-url').value = DEFAULT_JF_MANIFEST_URL;
+  if ($('ob-hub-url')) $('ob-hub-url').value = origin;
+  if ($('ob-hub-url-nd')) $('ob-hub-url-nd').value = origin;
+  if ($('ob-jf-manifest-url')) $('ob-jf-manifest-url').value = DEFAULT_JF_MANIFEST_URL;
+
+  const list = $('set-plugins-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const servers = state.status?.servers || [];
+  if (servers.length === 0) {
+    list.appendChild(el('p', 'empty-state', 'Waiting for first plugin heartbeat... Auto-refreshing every 5 seconds.'));
+    return;
+  }
+  for (const srv of servers) {
+    const row = el('div', 'compact-row');
+    const main = el('div', 'compact-main');
+    const line = el('div', 'track-title-line');
+    line.appendChild(el('strong', '', srv.serverName));
+    line.appendChild(el('span', `pill ${srv.isConnected ? 'pill-ok' : 'pill-warn'}`, srv.isConnected ? 'Connected' : 'Offline'));
+    line.appendChild(el('span', 'pill pill-muted', `${srv.serverType}${srv.pluginVersion ? ` v${srv.pluginVersion}` : ''}`));
+    main.appendChild(line);
+    main.appendChild(
+      el(
+        'span',
+        'subtle',
+        `${formatNumber(srv.syncedTracks ?? srv.syncedTrackCount ?? 0)} library tracks (${formatNumber(srv.matchedTrackCount || 0)} matched) · ${formatNumber(srv.playlistCount || 0)} playlists · last seen ${formatRelativeTime(srv.lastSeenAt)}`,
+      ),
+    );
+    row.appendChild(main);
+    list.appendChild(row);
+  }
+}
+
+function renderOnboardingServers() {
+  const box = $('ob-connected-servers');
+  if (!box) return;
+  const servers = state.status?.servers || [];
+  box.innerHTML = '';
+  if (servers.length === 0) {
+    box.appendChild(el('span', 'status-banner is-info', 'Waiting for first plugin heartbeat (auto-checking every 5s)...'));
+    return;
+  }
+  for (const srv of servers) {
+    const typeLabel = srv.serverType === 'navidrome' ? 'Navidrome' : 'Jellyfin';
+    const tracks = srv.syncedTracks ?? srv.syncedTrackCount ?? 0;
+    box.appendChild(
+      el(
+        'div',
+        'status-banner is-ok',
+        `Connected: ${srv.serverName} (${typeLabel} · ${formatNumber(tracks)} tracks synced)`,
+      ),
+    );
+  }
+}
+
 function openOnboarding(step = 1) {
-  state.obStep = step;
-  const modal = $('#onboarding-modal');
-  modal.hidden = false;
-  $('#ob-hub-url').value = window.location.origin;
-  if (state.settings?.downloaderUrl) {
-    $('#ob-mb-url').value = state.settings.downloaderUrl;
+  state.onboardingOpen = true;
+  state.onboardingStep = step;
+  const modal = $('onboarding-modal');
+  if (modal) {
+    modal.hidden = false;
+    modal.setAttribute('aria-hidden', 'false');
   }
-  renderOnboardingStep();
+  renderPluginsSection();
+  updateOnboardingUi();
 }
 
 function closeOnboarding(dismiss = true) {
-  $('#onboarding-modal').hidden = true;
+  state.onboardingOpen = false;
+  const modal = $('onboarding-modal');
+  if (modal) {
+    modal.hidden = true;
+    modal.setAttribute('aria-hidden', 'true');
+  }
   if (dismiss) {
-    try {
-      localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true');
-    } catch {
-      // Ignore storage block
+    localStorage.setItem(STORAGE_ONBOARDING_DONE, '1');
+  }
+}
+
+function updateOnboardingUi() {
+  const step = Math.max(1, Math.min(3, state.onboardingStep));
+  state.onboardingStep = step;
+
+  for (const pill of document.querySelectorAll('[data-ob-step]')) {
+    pill.classList.toggle('is-active', Number(pill.dataset.obStep) === step);
+  }
+  for (let i = 1; i <= 3; i += 1) {
+    const panel = $(`ob-panel-${i}`);
+    if (panel) panel.hidden = i !== step;
+  }
+  if ($('ob-prev-btn')) $('ob-prev-btn').hidden = step === 1;
+  if ($('ob-next-btn')) $('ob-next-btn').hidden = step === 3;
+  if ($('ob-finish-btn')) $('ob-finish-btn').hidden = step !== 3;
+
+  for (const btn of document.querySelectorAll('[data-ob-tier]')) {
+    btn.classList.toggle('is-active', btn.dataset.obTier === state.onboardingTier);
+  }
+  for (const tab of document.querySelectorAll('[data-ob-server-tab]')) {
+    const active = tab.dataset.obServerTab === state.onboardingServerTab;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', String(active));
+  }
+  if ($('ob-server-jellyfin')) $('ob-server-jellyfin').hidden = state.onboardingServerTab !== 'jellyfin';
+  if ($('ob-server-navidrome')) $('ob-server-navidrome').hidden = state.onboardingServerTab !== 'navidrome';
+
+  const ready = Boolean(state.status?.modelReady);
+  const readyBanner = $('ob-model-ready-banner');
+  if (readyBanner) {
+    readyBanner.hidden = !ready;
+    if (ready) {
+      const tracks = state.status?.model?.trackCount ?? state.status?.model?.tracks ?? 0;
+      readyBanner.textContent = `${(state.status?.activeTier || 'lite').toUpperCase()} bundle is ready (${formatNumber(tracks)} tracks). You can continue to Step 2.`;
     }
   }
+  renderOnboardingServers();
 }
 
-function renderOnboardingStep() {
-  const step = state.obStep;
-  $$('[data-ob-step]').forEach((pill) => {
-    pill.classList.toggle('is-active', Number(pill.dataset.obStep) === step);
-  });
-  [1, 2, 3].forEach((n) => {
-    $(`#ob-panel-${n}`).hidden = n !== step;
-  });
-
-  $('#ob-prev-btn').hidden = step === 1;
-  $('#ob-next-btn').hidden = step === 3;
-  $('#ob-finish-btn').hidden = step !== 3;
-
-  const readyBanner = $('#ob-model-ready-banner');
-  if (state.status?.modelReady && state.status?.model) {
-    readyBanner.hidden = false;
-    readyBanner.textContent = `Installed: ${state.status.activeTier === 'deep' ? 'Deep 5M' : 'Lite 1M'} (${formatNumber(state.status.model.tracks)} tracks). You can continue or update below.`;
-  } else {
-    readyBanner.hidden = true;
+async function installOnboardingModel() {
+  const btn = $('ob-install-model-btn');
+  const box = $('ob-model-progress');
+  if (btn) btn.disabled = true;
+  setBanner(box, `Starting ${state.onboardingTier.toUpperCase()} bundle download...`, 'info');
+  try {
+    await api.updaterApply({
+      tier: state.onboardingTier,
+      channel: state.settings?.updateChannel || 'beta',
+    });
+    await refreshStatus();
+    updateOnboardingUi();
+    setBanner(box, 'Model installed and ready.', 'ok');
+  } catch (err) {
+    setBanner(box, err.message || 'Model download failed.', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
-
-  const obServers = $('#ob-connected-servers');
-  const srvs = state.status?.servers || [];
-  obServers.textContent = srvs.length
-    ? `Connected servers: ${srvs.map((s) => `${s.serverName} (${s.serverType})`).join(', ')}`
-    : 'Waiting for first plugin heartbeat. You can connect a server now or later from Settings.';
 }
 
-// INITIALIZATION & EVENT BINDING
-function bindEvents() {
-  $$('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => setView(btn.dataset.nav));
-  });
+async function startListenBrainzImport({ username, token, incremental = true, statusNode = null }) {
+  const cleanUser = (username || '').trim();
+  if (!cleanUser) {
+    setBanner(statusNode, 'Enter a ListenBrainz username first.', 'warn');
+    return;
+  }
+  if (state.settings && state.settings.listenBrainzUsername !== cleanUser) {
+    try {
+      state.settings = await api.saveSettings({
+        ...state.settings,
+        listenBrainzUsername: cleanUser,
+      });
+      syncSettingsForms();
+    } catch {
+      // Non-fatal preference save.
+    }
+  }
+  try {
+    const res = await api.importListenBrainz({
+      username: cleanUser,
+      token: (token || '').trim() || null,
+      incremental,
+    });
+    setBanner(statusNode, `Import started (${res.status || 'running'})...`, 'info');
+    pollListenBrainzStatus(statusNode);
+  } catch (err) {
+    setBanner(statusNode, err.message || 'Could not start ListenBrainz import.', 'err');
+  }
+}
 
-  $('[data-brand-link]').addEventListener('click', (e) => {
+function pollListenBrainzStatus(statusNode) {
+  window.clearInterval(state.lbTimer);
+  const cancelBtn = $('lb-cancel-btn');
+  if (cancelBtn) cancelBtn.hidden = false;
+  state.lbTimer = window.setInterval(async () => {
+    try {
+      const st = await api.importStatus();
+      const box = statusNode || $('lb-progress-box');
+      if (st.running) {
+        setBanner(box, `Syncing ListenBrainz... ${st.imported || 0} listens imported (${st.matched || 0} matched).`, 'info');
+      } else {
+        window.clearInterval(state.lbTimer);
+        if (cancelBtn) cancelBtn.hidden = true;
+        setBanner(
+          box,
+          st.error
+            ? st.error
+            : `ListenBrainz sync complete: ${st.imported || 0} imported, ${st.matched || 0} matched.`,
+          st.error ? 'err' : 'ok',
+        );
+        await refreshTaste();
+      }
+    } catch {
+      window.clearInterval(state.lbTimer);
+    }
+  }, 1500);
+}
+
+async function uploadHistoryArchive(file, statusNode) {
+  if (!file) return;
+  setBanner(statusNode, `Uploading ${file.name}...`, 'info');
+  try {
+    const res = await api.importHistoryFile(file);
+    setBanner(
+      statusNode,
+      `Imported ${formatNumber(res.imported)} plays (${formatNumber(res.matched)} matched).`,
+      'ok',
+    );
+    await refreshTaste();
+    await refreshOverview();
+  } catch (err) {
+    setBanner(statusNode, err.message || 'History import failed.', 'err');
+  }
+}
+
+function wireDropzone(zoneId, inputId, statusId) {
+  const zone = $(zoneId);
+  const input = $(inputId);
+  const status = $(statusId);
+  if (!zone || !input) return;
+
+  zone.addEventListener('click', () => input.click());
+  zone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      input.click();
+    }
+  });
+  zone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    zone.classList.add('is-drag');
+  });
+  zone.addEventListener('dragleave', () => zone.classList.remove('is-drag'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    zone.classList.remove('is-drag');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) uploadHistoryArchive(file, status);
+  });
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    if (file) uploadHistoryArchive(file, status);
+    input.value = '';
+  });
+}
+
+async function refreshStatus() {
+  try {
+    state.status = await api.status();
+  } catch {
+    return;
+  }
+  renderTopStatusPill();
+  renderOverviewStatusCards();
+  renderOverviewFeatures();
+  renderPluginsSection();
+  if (state.onboardingOpen) {
+    updateOnboardingUi();
+  }
+}
+
+async function refreshAll() {
+  const [statusRes, settingsRes, autoRes, tasteRes] = await Promise.allSettled([
+    api.status(),
+    api.settings(),
+    api.automation(),
+    api.taste(),
+  ]);
+
+  if (statusRes.status === 'fulfilled') state.status = statusRes.value;
+  if (settingsRes.status === 'fulfilled') state.settings = settingsRes.value;
+  if (autoRes.status === 'fulfilled') state.automation = autoRes.value;
+  if (tasteRes.status === 'fulfilled') state.taste = tasteRes.value;
+
+  syncSettingsForms();
+  renderTopStatusPill();
+  renderOverviewStatusCards();
+  renderOverviewFeatures();
+  renderOverviewStats();
+  renderPluginsSection();
+  renderPersonalMixCards();
+
+  if (isMelodyBridgeConfigured()) {
+    try {
+      state.activity = await api.activityDownloads();
+    } catch {
+      state.activity = null;
+    }
+  } else {
+    state.activity = { configured: false, warnings: [] };
+  }
+  renderActivityStrip();
+}
+
+function startBackgroundPolling() {
+  window.clearInterval(state.pollTimer);
+  state.pollTimer = window.setInterval(async () => {
+    if (document.hidden) return;
+    const noServers = !(state.status?.servers?.length);
+    const shouldPollStatus = state.onboardingOpen
+      || noServers
+      || state.view === 'overview'
+      || (state.view === 'settings' && state.settingsCategory === 'plugins');
+
+    if (shouldPollStatus) {
+      await refreshStatus();
+    }
+
+    if (state.view === 'overview' && isMelodyBridgeConfigured()) {
+      try {
+        state.activity = await api.activityDownloads();
+        renderActivityStrip();
+      } catch {
+        // Ignore transient offline error during poll.
+      }
+    }
+  }, 5000);
+}
+
+function wireEvents() {
+  for (const btn of document.querySelectorAll('.nav-btn[data-nav]')) {
+    btn.addEventListener('click', () => setView(btn.dataset.nav));
+  }
+  document.querySelector('[data-brand-link]')?.addEventListener('click', (e) => {
     e.preventDefault();
     setView('overview');
   });
 
-  $$('[data-goto-settings]').forEach((btn) => {
-    btn.addEventListener('click', () => setView('settings', btn.dataset.gotoSettings));
+  $('theme-toggle')?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+  });
+  $('set-toggle-theme-btn')?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
   });
 
-  $$('[data-goto-explore]').forEach((btn) => {
-    btn.addEventListener('click', () => setView('explore', btn.dataset.gotoExplore));
+  $('open-setup-guide')?.addEventListener('click', () => openOnboarding(1));
+  $('set-open-guide-btn')?.addEventListener('click', () => openOnboarding(1));
+  $('ob-close-btn')?.addEventListener('click', () => closeOnboarding(true));
+  $('ob-prev-btn')?.addEventListener('click', () => {
+    state.onboardingStep -= 1;
+    updateOnboardingUi();
   });
+  $('ob-next-btn')?.addEventListener('click', () => {
+    state.onboardingStep += 1;
+    updateOnboardingUi();
+  });
+  $('ob-finish-btn')?.addEventListener('click', () => closeOnboarding(true));
 
-  $$('[data-explore-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => setExploreTab(btn.dataset.exploreTab));
-  });
-
-  $$('.rail-btn').forEach((btn) => {
-    btn.addEventListener('click', () => setSettingsCategory(btn.dataset.settingsCat));
-  });
-
-  $('#theme-toggle').addEventListener('click', toggleTheme);
-  $('#set-toggle-theme-btn').addEventListener('click', toggleTheme);
-
-  // Overview toggles
-  $('#ov-toggle-personalization').addEventListener('change', async (e) => {
-    const val = e.target.checked;
-    try {
-      await mergeAndSaveSettings({ personalizationEnabled: val }, `Personal reranking ${val ? 'enabled' : 'paused'}`);
-    } catch (err) {
-      e.target.checked = !val;
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  $('#ov-toggle-auto-prefetch').addEventListener('change', async (e) => {
-    const val = e.target.checked;
-    try {
-      await mergeAndSaveSettings({ autoPrefetchMissing: val }, `Auto-download ${val ? 'enabled' : 'disabled'}`);
-    } catch (err) {
-      e.target.checked = !val;
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  $('#ov-toggle-scheduled-mixes').addEventListener('change', async (e) => {
-    const val = e.target.checked;
-    try {
-      const next = {
-        ...(state.automation?.config || {}),
-        discoverWeeklyEnabled: val,
-        dailyMixesEnabled: val,
-      };
-      state.automation = await api.saveAutomation(next);
-      showToast(`Scheduled mixes ${val ? 'enabled' : 'paused'}`);
-    } catch (err) {
-      e.target.checked = !val;
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  wireSearchBox($('#ov-quick-search'), $('#ov-quick-results'), (track) => {
-    setView('explore', 'radio');
-    setSeedTrack(track);
-    runSimilarRadio();
-  });
-
-  $('#ov-run-discover').addEventListener('click', () => {
-    setView('explore', 'radio');
-    runMix('discover_weekly');
-  });
-
-  $('#ov-run-daily').addEventListener('click', () => {
-    setView('explore', 'radio');
-    runMix('daily_mix');
-  });
-
-  // Song radio
-  wireSearchBox($('#radio-search'), $('#radio-suggestions'), (track) => {
-    setSeedTrack(track);
-    runSimilarRadio();
-  });
-  $('#radio-run-btn').addEventListener('click', runSimilarRadio);
-  $('#mix-discover-weekly').addEventListener('click', () => runMix('discover_weekly'));
-  $('#mix-daily-mix').addEventListener('click', () => runMix('daily_mix'));
-
-  $('#radio-familiarity').addEventListener('input', (e) => {
-    $('#radio-familiarity-val').textContent = `${e.target.value}%`;
-  });
-
-  // Keyboard shortcut / focuses radio search
-  document.addEventListener('keydown', (e) => {
-    const tag = document.activeElement?.tagName;
-    if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
-      e.preventDefault();
-      setView('explore', 'radio');
-      $('#radio-search').focus();
-    } else if (e.key === 'Escape' && !$('#onboarding-modal').hidden) {
-      closeOnboarding(true);
-    }
-  });
-
-  // History file dropzone & ListenBrainz sync
-  const dz = $('#history-dropzone');
-  const fileInput = $('#history-file-input');
-  dz.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dz.classList.add('is-dragover');
-  });
-  dz.addEventListener('dragleave', () => dz.classList.remove('is-dragover'));
-  dz.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dz.classList.remove('is-dragover');
-    if (e.dataTransfer?.files?.[0]) handleHistoryUpload(e.dataTransfer.files[0]);
-  });
-  fileInput.addEventListener('change', () => {
-    if (fileInput.files?.[0]) handleHistoryUpload(fileInput.files[0]);
-  });
-
-  $('#lb-sync-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const username = $('#lb-username').value.trim();
-    const token = $('#lb-token').value.trim();
-    const incremental = $('#lb-incremental').checked;
-    if (!username) return;
-    try {
-      const st = await api.importListenBrainz({
-        username,
-        token: token || undefined,
-        incremental,
-        maxListens: 0,
-      });
-      $('#lb-token').value = '';
-      renderImportStatus(st);
-      checkImportStatusLoop();
-    } catch (err) {
-      showToast(err.message || 'Could not start ListenBrainz sync', { isError: true });
-    }
-  });
-
-  $('#lb-cancel-btn').addEventListener('click', async () => {
-    try {
-      const st = await api.importCancel();
-      renderImportStatus(st);
-      showToast('Sync cancellation requested');
-    } catch (err) {
-      showToast(err.message || 'Cancel failed', { isError: true });
-    }
-  });
-
-  // Playlists
-  $('#playlist-refresh-btn').addEventListener('click', refreshPlaylistsView);
-  $('#playlist-select').addEventListener('change', loadSelectedPlaylist);
-  $$('[data-pl-action]').forEach((btn) => {
+  for (const btn of document.querySelectorAll('[data-ob-tier]')) {
     btn.addEventListener('click', () => {
-      state.plAction = btn.dataset.plAction;
-      $$('[data-pl-action]').forEach((b) => b.classList.toggle('is-active', b === btn));
-      $('#pl-insert-every-wrap').hidden = state.plAction !== 'smart_shuffle';
+      state.onboardingTier = btn.dataset.obTier;
+      updateOnboardingUi();
     });
-  });
-  $('#pl-familiarity').addEventListener('input', (e) => {
-    $('#pl-familiarity-val').textContent = `${e.target.value}%`;
-  });
-  $('#pl-preview-btn').addEventListener('click', () => runPlaylistAction(true));
-  $('#pl-apply-btn').addEventListener('click', () => runPlaylistAction(false));
+  }
+  $('ob-install-model-btn')?.addEventListener('click', installOnboardingModel);
 
-  // Settings sliders
-  $('#set-familiarity-mix').addEventListener('input', (e) => {
-    $('#set-familiarity-mix-val').textContent = `${e.target.value}%`;
+  for (const tab of document.querySelectorAll('[data-ob-server-tab]')) {
+    tab.addEventListener('click', () => {
+      state.onboardingServerTab = tab.dataset.obServerTab;
+      updateOnboardingUi();
+    });
+  }
+  $('ob-copy-jf-manifest-btn')?.addEventListener('click', () => {
+    copyText($('ob-jf-manifest-url')?.value || DEFAULT_JF_MANIFEST_URL, 'Jellyfin manifest URL copied');
   });
-  $('#set-smart-shuffle-fam').addEventListener('input', (e) => {
-    $('#set-smart-shuffle-fam-val').textContent = `${e.target.value}%`;
+  $('ob-copy-hub-btn')?.addEventListener('click', () => {
+    copyText($('ob-hub-url')?.value || window.location.origin, 'MelodyBrain server URL copied');
   });
+  $('ob-copy-hub-nd-btn')?.addEventListener('click', () => {
+    copyText($('ob-hub-url-nd')?.value || window.location.origin, 'MelodyBrain server URL copied');
+  });
+  for (const btn of document.querySelectorAll('[data-goto-settings]')) {
+    btn.addEventListener('click', () => setView('settings', btn.dataset.gotoSettings));
+  }
+  for (const btn of document.querySelectorAll('[data-goto-explore]')) {
+    btn.addEventListener('click', () => {
+      setView('explore');
+      setExploreTab(btn.dataset.gotoExplore || 'radio');
+    });
+  }
 
-  // Settings forms
-  $('#settings-model-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await mergeAndSaveSettings({
-        modelTier: $('#set-model-tier').value,
-        updateChannel: $('#set-update-channel').value,
-      }, 'Model preferences saved');
-    } catch (err) {
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  $('#set-check-update-btn').addEventListener('click', async () => {
-    const box = $('#set-update-status');
-    box.hidden = false;
-    box.textContent = 'Checking remote manifest...';
-    try {
-      const tier = $('#set-model-tier').value;
-      const channel = $('#set-update-channel').value;
-      const res = await api.updaterCheck({ tier, channel });
-      const applyBtn = $('#set-apply-update-btn');
-      if (res.updateAvailable) {
-        applyBtn.hidden = false;
-        box.textContent = `Update available: ${res.remote?.version} (${formatBytes(res.remote?.sizeBytes)}).`;
-      } else {
-        applyBtn.hidden = false;
-        box.textContent = `Up to date (${res.current?.version || 'dev'}, tier ${res.tier}).`;
-      }
-    } catch (err) {
-      box.textContent = err.message || 'Update check failed';
-    }
-  });
-
-  $('#set-apply-update-btn').addEventListener('click', async () => {
-    const box = $('#set-update-status');
-    pollUpdater(box);
-    try {
-      const res = await api.updaterApply({
-        tier: $('#set-model-tier').value,
-        channel: $('#set-update-channel').value,
-        force: true,
-      });
-      clearTimeout(state.updaterPollTimer);
-      box.hidden = false;
-      box.textContent = res.message || 'Model updated cleanly';
-      showToast('Model bundle updated');
-      refreshOverview();
-      refreshSettingsView();
-    } catch (err) {
-      clearTimeout(state.updaterPollTimer);
-      box.hidden = false;
-      box.textContent = err.message || 'Model install failed';
-      showToast(err.message || 'Model install failed', { isError: true });
-    }
-  });
-
-  $('#settings-automation-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      state.automation = await api.saveAutomation({
-        discoverWeeklyEnabled: $('#auto-dw-enabled').checked,
-        discoverWeeklyDay: $('#auto-dw-day').value,
-        discoverWeeklyTime: $('#auto-dw-time').value,
-        dailyMixesEnabled: $('#auto-dm-enabled').checked,
-        dailyMixesTime: $('#auto-dm-time').value,
-        autoDownloadMissing: $('#auto-dl-missing').checked,
-        maxDownloadsPerRun: Number($('#auto-dl-max').value || 10),
-        smartShuffleEnabled: $('#auto-smart-shuffle').checked,
-      });
-      showToast('Automation schedule saved');
-      renderOverviewSwitches();
-    } catch (err) {
-      showToast(err.message || 'Failed to save schedule', { isError: true });
-    }
-  });
-
-  $('#auto-dw-run-btn').addEventListener('click', async () => {
-    try {
-      const res = await api.runAutomation('discover-weekly');
-      if (res?.status === 'failed') {
-        showToast(res.error || 'Discover Weekly run could not complete', { isError: true });
-      } else {
-        showToast(`Discover Weekly generated ${res?.trackCount ?? 0} tracks`);
-      }
-    } catch (err) {
-      showToast(err.message || 'Run failed', { isError: true });
-    }
-  });
-
-  $('#auto-dm-run-btn').addEventListener('click', async () => {
-    try {
-      const res = await api.runAutomation('daily-mixes');
-      if (res?.status === 'failed') {
-        showToast(res.error || 'Daily Mixes run could not complete', { isError: true });
-      } else {
-        showToast(`Daily Mixes generated ${res?.trackCount ?? 0} tracks`);
-      }
-    } catch (err) {
-      showToast(err.message || 'Run failed', { isError: true });
-    }
-  });
-
-  $('#settings-personalization-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await mergeAndSaveSettings({
-        personalizationEnabled: $('#set-personalization-enabled').checked,
-        trackingEnabled: $('#set-tracking-enabled').checked,
-        timeOfDayAwareness: $('#set-time-of-day').checked,
-        rerankerPreset: $('#set-reranker-preset').value,
-        earlySkipSeconds: Number($('#set-early-skip').value || 10),
-        familiarityMix: Number($('#set-familiarity-mix').value || 35),
-        smartShuffleInsertEvery: Number($('#set-smart-shuffle-every').value || 4),
-        smartShuffleFamiliarityMix: Number($('#set-smart-shuffle-fam').value || 35),
-      }, 'Personalization settings saved');
-    } catch (err) {
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  $('#settings-downloader-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await mergeAndSaveSettings({
-        downloaderProvider: $('#set-dl-provider').value,
-        downloaderUrl: $('#set-dl-url').value.trim(),
-        downloaderPublicUrl: $('#downloader-public-url').value.trim(),
-        downloadFormat: $('#set-dl-format').value,
-        downloadTarget: $('#set-dl-target').value,
-        downloadTargetPlaylist: $('#download-target-playlist').value.trim() || 'downloads',
-        autoPrefetchMissing: $('#set-auto-prefetch').checked,
-        autoPrefetchDailyLimit: Number($('#set-auto-prefetch-limit').value || 25),
-      }, 'Downloader settings saved');
-    } catch (err) {
-      showToast(err.message || 'Save failed', { isError: true });
-    }
-  });
-
-  $('#set-dl-test-btn').addEventListener('click', async () => {
-    const out = $('#set-dl-test-result');
-    out.hidden = false;
-    out.textContent = 'Testing connection...';
-    try {
-      const res = await api.testDownloader({
-        provider: $('#set-dl-provider').value,
-        url: $('#set-dl-url').value.trim(),
-      });
-      out.textContent = res.ok
-        ? `Connected${res.version ? ` (v${res.version})` : ''}: ${res.message || 'Reachable'}`
-        : `Failed: ${res.message || 'Unreachable'}`;
-    } catch (err) {
-      out.textContent = err.message || 'Connection test failed';
-    }
-  });
-
-  $('#settings-cleanup-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await api.saveMelodyBridgeDownloads({
-        retentionDays: Number($('#set-mb-retention').value || 30),
-        maxGb: Number($('#set-mb-max-gb').value || 20),
-      });
-      showToast('Downloads cleanup limits updated');
-    } catch (err) {
-      showToast(err.message || 'Could not update MelodyBridge cleanup limits', { isError: true });
-    }
-  });
-
-  $('#set-copy-hub-url').addEventListener('click', async () => {
-    const ok = await copyText($('#set-hub-url').value);
-    showToast(ok ? 'Hub URL copied' : 'Copy the URL manually from the box');
-  });
-
-  // Onboarding modal bindings
-  $('#open-setup-guide').addEventListener('click', () => openOnboarding(1));
-  $('#set-open-guide-btn').addEventListener('click', () => openOnboarding(1));
-  $('#ob-close-btn').addEventListener('click', () => closeOnboarding(true));
-  $('#ob-finish-btn').addEventListener('click', () => closeOnboarding(true));
-  $('#onboarding-modal').addEventListener('click', (e) => {
-    if (e.target.id === 'onboarding-modal') closeOnboarding(true);
-  });
-
-  $$('[data-ob-step]').forEach((pill) => {
-    pill.addEventListener('click', () => {
-      state.obStep = Number(pill.dataset.obStep);
-      renderOnboardingStep();
+  $('ob-lb-sync-btn')?.addEventListener('click', () => {
+    startListenBrainzImport({
+      username: $('ob-lb-username')?.value,
+      token: $('ob-lb-token')?.value,
+      incremental: true,
+      statusNode: $('ob-history-msg'),
     });
   });
 
-  $('#ob-prev-btn').addEventListener('click', () => {
-    state.obStep = Math.max(1, state.obStep - 1);
-    renderOnboardingStep();
+  $('ob-goto-zip-import')?.addEventListener('click', () => {
+    closeOnboarding(true);
+    setView('settings', 'history');
   });
 
-  $('#ob-next-btn').addEventListener('click', () => {
-    state.obStep = Math.min(3, state.obStep + 1);
-    renderOnboardingStep();
-  });
-
-  $$('[data-ob-tier]').forEach((card) => {
-    card.addEventListener('click', () => {
-      state.obTier = card.dataset.obTier;
-      $$('[data-ob-tier]').forEach((c) => c.classList.toggle('is-selected', c === card));
-    });
-  });
-
-  $('#ob-install-model-btn').addEventListener('click', async () => {
-    const box = $('#ob-model-progress');
-    pollUpdater(box);
-    try {
-      await api.updaterApply({ tier: state.obTier, force: true });
-      clearTimeout(state.updaterPollTimer);
-      box.hidden = false;
-      box.textContent = 'Model installed cleanly.';
-      showToast('Model ready');
-      await refreshOverview();
-      renderOnboardingStep();
-    } catch (err) {
-      clearTimeout(state.updaterPollTimer);
-      box.hidden = false;
-      box.textContent = err.message || 'Model download failed';
-    }
-  });
-
-  $('#ob-copy-hub-btn').addEventListener('click', async () => {
-    const ok = await copyText($('#ob-hub-url').value);
-    showToast(ok ? 'Hub URL copied' : 'Copy the URL manually');
-  });
-
-  $('#ob-mb-test-btn').addEventListener('click', async () => {
-    const url = $('#ob-mb-url').value.trim();
-    const msg = $('#ob-mb-test-msg');
-    msg.textContent = 'Testing...';
-    try {
-      const res = await api.testDownloader({ provider: 'melodybridge', url });
-      if (res.ok) {
-        await mergeAndSaveSettings({ downloaderProvider: 'melodybridge', downloaderUrl: url }, 'MelodyBridge saved');
-        msg.textContent = `Connected${res.version ? ` (v${res.version})` : ''}.`;
-      } else {
-        msg.textContent = res.message || 'Could not reach MelodyBridge.';
-      }
-    } catch (err) {
-      msg.textContent = err.message || 'Connection test failed';
-    }
-  });
-
-  $('#ob-lb-sync-btn').addEventListener('click', async () => {
-    const username = $('#ob-lb-username').value.trim();
-    const msg = $('#ob-history-msg');
-    if (!username) {
-      msg.textContent = 'Enter a ListenBrainz username first.';
+  $('ob-mb-test-btn')?.addEventListener('click', async () => {
+    const url = ($('ob-mb-url')?.value || '').trim();
+    if (!url) {
+      setBanner($('ob-mb-test-msg'), 'Leave blank to run MelodyBrain standalone without MelodyBridge.', 'info');
       return;
     }
     try {
-      const st = await api.importListenBrainz({ username, incremental: true, maxListens: 0 });
-      msg.textContent = `Sync started (${st.state}). You can inspect live progress in Explore -> Taste & history.`;
-      checkImportStatusLoop();
+      const test = await api.testDownloader({ provider: 'melodybridge', url });
+      if (test.ok) {
+        if (state.settings) {
+          state.settings = await api.saveSettings({
+            ...state.settings,
+            downloaderProvider: 'melodybridge',
+            downloaderUrl: url,
+          });
+          syncSettingsForms();
+          refreshOverview();
+        }
+        setBanner($('ob-mb-test-msg'), test.message || 'Connected to MelodyBridge and saved.', 'ok');
+      } else {
+        setBanner($('ob-mb-test-msg'), test.message || 'Could not reach MelodyBridge.', 'err');
+      }
     } catch (err) {
-      msg.textContent = err.message || 'Could not start ListenBrainz sync';
+      setBanner($('ob-mb-test-msg'), err.message || 'MelodyBridge test failed.', 'err');
     }
   });
 
-  $('#ob-history-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const msg = $('#ob-history-msg');
-    msg.textContent = `Uploading ${file.name}...`;
+  // Overview toggles & shortcuts
+  $('ov-toggle-smart-queue')?.addEventListener('change', (e) => {
+    saveQuickFeatureToggle({ smartQueueEnabled: e.target.checked });
+  });
+  $('ov-toggle-smart-shuffle')?.addEventListener('change', (e) => {
+    saveQuickFeatureToggle({ smartShuffleLiveEnabled: e.target.checked });
+  });
+  $('ov-toggle-personalization')?.addEventListener('change', (e) => {
+    saveQuickFeatureToggle({ personalizationEnabled: e.target.checked });
+  });
+  $('ov-toggle-auto-prefetch')?.addEventListener('change', (e) => {
+    saveQuickFeatureToggle({ autoPrefetchMissing: e.target.checked });
+  });
+  $('ov-open-playlists-btn')?.addEventListener('click', () => setView('playlists'));
+  $('ov-run-discover')?.addEventListener('click', () => {
+    setView('explore');
+    setExploreTab('mixes');
+    loadPersonalMix('discover_weekly');
+  });
+  $('ov-run-daily')?.addEventListener('click', () => {
+    setView('explore');
+    setExploreTab('mixes');
+    loadPersonalMix('daily_mix');
+  });
+
+  wireSearchBox('ov-quick-search', 'ov-quick-results', (track) => {
+    setView('explore');
+    setExploreTab('radio');
+    selectRadioSeed(track);
+    runRadio();
+  });
+
+  // Explore
+  for (const btn of document.querySelectorAll('#explore-module-tabs [data-explore-tab]')) {
+    btn.addEventListener('click', () => setExploreTab(btn.dataset.exploreTab));
+  }
+  wireSearchBox('radio-search', 'radio-suggestions', (track) => selectRadioSeed(track));
+  $('radio-run-btn')?.addEventListener('click', runRadio);
+  $('radio-familiarity')?.addEventListener('input', syncSliderLabels);
+  $('mix-refresh-btn')?.addEventListener('click', () => loadPersonalMix(state.activeMixType));
+  $('mix-save-playlist-btn')?.addEventListener('click', sendCurrentMixToServer);
+
+  $('lb-sync-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    startListenBrainzImport({
+      username: $('lb-username')?.value,
+      token: $('lb-token')?.value,
+      incremental: $('lb-incremental')?.checked ?? true,
+      statusNode: $('lb-progress-box'),
+    });
+  });
+  $('lb-cancel-btn')?.addEventListener('click', async () => {
     try {
-      const res = await api.importHistoryFile(file);
-      msg.textContent = `Imported ${formatNumber(res.imported)} plays (${formatNumber(res.matched)} matched).`;
-      refreshOverview();
-    } catch (err) {
-      msg.textContent = err.message || 'Upload failed';
+      await api.importCancel();
+      window.clearInterval(state.lbTimer);
+      if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = true;
+      setBanner($('lb-progress-box'), 'ListenBrainz import cancelled.', 'warn');
+    } catch {
+      // Ignore.
     }
+  });
+  wireDropzone('history-dropzone', 'history-file-input', 'history-upload-status');
+  wireDropzone('set-history-dropzone', 'set-history-file', 'set-history-status');
+
+  // Playlists
+  $('playlist-refresh-btn')?.addEventListener('click', refreshPlaylistsView);
+  $('playlist-select')?.addEventListener('change', () => {
+    state.playlistPreview = null;
+    renderPlaylistPreview();
+    loadSelectedPlaylist();
+  });
+  $('pl-action-shuffle')?.addEventListener('click', () => {
+    state.plAction = 'smart_shuffle';
+    state.playlistPreview = null;
+    renderPlaylistPreview();
+    updatePlaylistActionModeUi();
+  });
+  $('pl-action-extend')?.addEventListener('click', () => {
+    state.plAction = 'extend';
+    state.playlistPreview = null;
+    renderPlaylistPreview();
+    updatePlaylistActionModeUi();
+  });
+  $('pl-familiarity')?.addEventListener('input', syncSliderLabels);
+  $('pl-preview-btn')?.addEventListener('click', () => runPlaylistAction(true));
+  $('pl-apply-btn')?.addEventListener('click', () => runPlaylistAction(false));
+
+  // Settings tabs
+  for (const btn of document.querySelectorAll('[data-settings-cat]')) {
+    btn.addEventListener('click', () => setSettingsCategory(btn.dataset.settingsCat));
+  }
+  $('set-smart-queue-fam')?.addEventListener('input', syncSliderLabels);
+  $('set-smart-shuffle-fam')?.addEventListener('input', syncSliderLabels);
+  $('set-familiarity-mix')?.addEventListener('input', syncSliderLabels);
+
+  $('settings-features-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.settings) return;
+    const every = Number($('set-smart-shuffle-every')?.value || 3);
+    try {
+      state.settings = await api.saveSettings({
+        ...state.settings,
+        smartQueueEnabled: Boolean($('set-smart-queue-enabled')?.checked),
+        smartQueueTriggerPercent: Number($('set-smart-queue-trigger')?.value || 50),
+        smartQueueBatchSize: Number($('set-smart-queue-batch')?.value || 4),
+        smartQueueFamiliarityMix: Number($('set-smart-queue-fam')?.value ?? 50),
+        smartShuffleLiveEnabled: Boolean($('set-smart-shuffle-live')?.checked),
+        smartShuffleInsertEvery: every,
+        smartShuffleInsertInterval: every,
+        smartShuffleFamiliarityMix: Number($('set-smart-shuffle-fam')?.value ?? 60),
+      });
+      syncSettingsForms();
+      renderOverviewFeatures();
+      showToast('Smart Queue and Smart Shuffle settings saved.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save feature settings.', 'err');
+    }
+  });
+
+  $('settings-personalization-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.settings) return;
+    try {
+      state.settings = await api.saveSettings({
+        ...state.settings,
+        personalizationEnabled: Boolean($('set-personalization-enabled')?.checked),
+        trackingEnabled: Boolean($('set-tracking-enabled')?.checked),
+        timeOfDayAwareness: Boolean($('set-time-of-day')?.checked),
+        earlySkipSeconds: Number($('set-early-skip')?.value || 3),
+        rerankerPreset: $('set-reranker-preset')?.value || 'balanced',
+        familiarityMix: Number($('set-familiarity-mix')?.value ?? 60),
+      });
+      syncSettingsForms();
+      renderOverviewFeatures();
+      showToast('Reranker settings saved.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save reranker settings.', 'err');
+    }
+  });
+
+  $('settings-model-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.settings) return;
+    try {
+      state.settings = await api.saveSettings({
+        ...state.settings,
+        modelTier: $('set-model-tier')?.value || 'lite',
+        updateChannel: $('set-update-channel')?.value || 'beta',
+      });
+      showToast('Model settings saved.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save model settings.', 'err');
+    }
+  });
+
+  $('set-check-update-btn')?.addEventListener('click', async () => {
+    const statusNode = $('set-update-status');
+    setBanner(statusNode, 'Checking manifest...', 'info');
+    try {
+      const check = await api.updaterCheck({
+        tier: $('set-model-tier')?.value || 'lite',
+        channel: $('set-update-channel')?.value || 'beta',
+      });
+      const applyBtn = $('set-apply-update-btn');
+      if (check.updateAvailable) {
+        if (applyBtn) applyBtn.disabled = false;
+        setBanner(statusNode, `Update available: ${check.latestVersion || check.tier}`, 'info');
+      } else {
+        if (applyBtn) applyBtn.disabled = false;
+        setBanner(statusNode, `Bundle is up to date (${check.currentVersion || 'active'}).`, 'ok');
+      }
+    } catch (err) {
+      setBanner(statusNode, err.message || 'Manifest check failed.', 'err');
+    }
+  });
+
+  $('set-apply-update-btn')?.addEventListener('click', async () => {
+    const statusNode = $('set-update-status');
+    setBanner(statusNode, 'Downloading and applying bundle...', 'info');
+    try {
+      await api.updaterApply({
+        tier: $('set-model-tier')?.value || 'lite',
+        channel: $('set-update-channel')?.value || 'beta',
+      });
+      await refreshAll();
+      setBanner(statusNode, 'Bundle updated and loaded.', 'ok');
+    } catch (err) {
+      setBanner(statusNode, err.message || 'Bundle update failed.', 'err');
+    }
+  });
+
+  $('settings-automation-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      state.automation = await api.saveAutomation({
+        discoverWeeklyEnabled: Boolean($('auto-dw-enabled')?.checked),
+        discoverWeeklyDay: $('auto-dw-day')?.value || 'Monday',
+        discoverWeeklyTime: $('auto-dw-time')?.value || '06:00',
+        dailyMixesEnabled: Boolean($('auto-dm-enabled')?.checked),
+        dailyMixesTime: $('auto-dm-time')?.value || '05:00',
+        smartShuffleEnabled: Boolean($('auto-smart-shuffle')?.checked),
+        autoDownloadMissing: Boolean($('auto-dl-missing')?.checked),
+        maxDownloadsPerRun: Number($('auto-dl-max')?.value || 15),
+      });
+      renderPersonalMixCards();
+      showToast('Schedules saved.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save schedules.', 'err');
+    }
+  });
+
+  $('auto-dw-run-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await api.runAutomation('discover-weekly');
+      showToast(`Discover Weekly run finished (${res.trackCount || 0} tracks).`, 'ok');
+    } catch (err) {
+      showToast(err.message || 'Run failed.', 'err');
+    }
+  });
+  $('auto-dm-run-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await api.runAutomation('daily-mixes');
+      showToast(`Daily Mixes run finished (${res.trackCount || 0} tracks).`, 'ok');
+    } catch (err) {
+      showToast(err.message || 'Run failed.', 'err');
+    }
+  });
+
+  $('download-target-playlist-select')?.addEventListener('change', (e) => {
+    if ($('download-target-playlist')) {
+      $('download-target-playlist').value = e.target.value || 'downloads';
+    }
+  });
+  $('download-target-playlist')?.addEventListener('input', () => {
+    renderMelodyBridgePlaylistDropdown(state.mbPlaylists);
+  });
+
+  $('set-dl-test-btn')?.addEventListener('click', async () => {
+    const url = ($('set-dl-url')?.value || '').trim();
+    const msg = $('set-dl-test-result');
+    if (!url) {
+      setBanner(msg, 'Leave the URL empty to keep MelodyBrain standalone without downloads.', 'info');
+      return;
+    }
+    const provider = $('set-dl-provider')?.value === 'webhook' ? 'webhook' : 'melodybridge';
+    setBanner(msg, 'Testing connection...', 'info');
+    try {
+      const res = await api.testDownloader({ provider, url });
+      setBanner(msg, res.message || (res.ok ? 'Connected.' : 'Failed.'), res.ok ? 'ok' : 'err');
+      if (res.ok && provider === 'melodybridge' && state.settings) {
+        state.settings = await api.saveSettings({
+          ...state.settings,
+          downloaderProvider: 'melodybridge',
+          downloaderUrl: url,
+        });
+        await refreshStatus();
+        await refreshMelodyBridgeSettingsUi();
+      }
+    } catch (err) {
+      setBanner(msg, err.message || 'Connection test failed.', 'err');
+    }
+  });
+
+  $('settings-downloader-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.settings) return;
+    const url = ($('set-dl-url')?.value || '').trim();
+    const advProvider = $('set-dl-provider')?.value || 'none';
+    const provider = !url
+      ? 'none'
+      : (advProvider === 'webhook' ? 'webhook' : 'melodybridge');
+
+    const selectedPlaylist = ($('download-target-playlist')?.value || $('download-target-playlist-select')?.value || 'downloads').trim() || 'downloads';
+    try {
+      state.settings = await api.saveSettings({
+        ...state.settings,
+        downloaderProvider: provider,
+        downloaderUrl: url || null,
+        downloaderPublicUrl: ($('downloader-public-url')?.value || '').trim() || null,
+        downloadFormat: $('set-dl-format')?.value || 'default',
+        downloadTarget: $('set-dl-target')?.value || 'discovery',
+        downloadTargetPlaylist: selectedPlaylist,
+        autoPrefetchMissing: Boolean(url) && Boolean($('set-auto-prefetch')?.checked),
+        autoPrefetchDailyLimit: Number($('set-auto-prefetch-limit')?.value || 20),
+      });
+      await refreshAll();
+      await refreshMelodyBridgeSettingsUi();
+      showToast(url ? 'MelodyBridge settings saved.' : 'MelodyBridge disabled (standalone mode).', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save MelodyBridge settings.', 'err');
+    }
+  });
+
+  $('settings-cleanup-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api.saveMelodyBridgeDownloads({
+        retentionDays: Number($('set-mb-retention')?.value || 14),
+        maxGb: Number($('set-mb-max-gb')?.value || 10),
+      });
+      showToast('MelodyBridge retention settings updated.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not update retention settings.', 'err');
+    }
+  });
+
+  $('set-copy-hub-url')?.addEventListener('click', () => {
+    copyText(window.location.origin, 'MelodyBrain server URL copied');
+  });
+  $('set-copy-jf-manifest')?.addEventListener('click', () => {
+    copyText(DEFAULT_JF_MANIFEST_URL, 'Jellyfin manifest URL copied');
+  });
+
+  $('set-lb-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    startListenBrainzImport({
+      username: $('set-lb-username')?.value,
+      token: $('set-lb-token')?.value,
+      incremental: true,
+      statusNode: $('set-lb-status'),
+    });
+  });
+
+  window.addEventListener('focus', refreshStatus);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus();
   });
 }
 
-bindEvents();
-setView('overview');
+async function init() {
+  initTheme();
+  renderExploreModuleCards();
+  wireEvents();
+  await refreshAll();
+  startBackgroundPolling();
+
+  const shouldOpenOnboarding = !state.status?.modelReady
+    && localStorage.getItem(STORAGE_ONBOARDING_DONE) !== '1';
+  if (shouldOpenOnboarding) {
+    openOnboarding(1);
+  }
+}
+
+init();

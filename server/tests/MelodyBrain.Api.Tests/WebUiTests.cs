@@ -221,4 +221,24 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.False(json.RootElement.GetProperty("running").GetBoolean());
     }
+
+    [Fact]
+    public async Task WebUiServesExploreModulesAndActivityEndpoint()
+    {
+        var html = await _client.GetStringAsync("/");
+        Assert.Contains("Smart Queue (Autoplay)", html, StringComparison.Ordinal);
+        Assert.Contains("Personal mixes", html, StringComparison.Ordinal);
+        Assert.Contains("download-target-playlist-select", html, StringComparison.Ordinal);
+        Assert.Contains("ob-jf-manifest-url", html, StringComparison.Ordinal);
+
+        var modJs = await _client.GetStringAsync("/js/explore-modules.js");
+        Assert.Contains("EXPLORE_MODULES", modJs, StringComparison.Ordinal);
+        Assert.Contains("describeFamiliarityMix", modJs, StringComparison.Ordinal);
+
+        var activityResponse = await _client.GetAsync("/api/v1/activity/downloads");
+        activityResponse.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await activityResponse.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.GetProperty("configured").GetBoolean());
+        Assert.Equal(0, json.RootElement.GetProperty("warnings").GetArrayLength());
+    }
 }

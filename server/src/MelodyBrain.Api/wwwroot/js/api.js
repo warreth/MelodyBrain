@@ -49,6 +49,12 @@ export const api = {
   health: () => request('/api/v1/health'),
   status: () => request('/api/v1/status'),
   model: () => request('/api/v1/model'),
+  activityDownloads: () => request('/api/v1/activity/downloads'),
+  pluginConfig: (serverId) => request(`/api/v1/plugins/${encodeURIComponent(serverId)}/config`),
+  heartbeat: (body) => request('/api/v1/servers/heartbeat', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
 
   updaterStatus: () => request('/api/v1/updater/status'),
   updaterCheck: (params = {}) => request(`/api/v1/updater/check${buildQuery(params)}`),

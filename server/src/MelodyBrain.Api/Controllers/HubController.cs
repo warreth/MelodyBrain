@@ -66,6 +66,45 @@ public sealed class HubController : ControllerBase
         return Ok(new { ok = true, server = saved });
     }
 
+    [HttpPost("servers/heartbeat")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public ActionResult<object> HeartbeatServer([FromBody] ServerHeartbeatRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ServerId))
+        {
+            return BadRequest(new { message = "serverId is required." });
+        }
+        var serverId = request.ServerId.Trim();
+        var existing = _config.GetRegisteredServer(serverId);
+        if (existing is null)
+        {
+            var serverType = (request.ServerType ?? "jellyfin").Trim().ToLowerInvariant();
+            if (serverType is not ("jellyfin" or "navidrome"))
+            {
+                serverType = "jellyfin";
+            }
+            var created = _config.UpsertServer(new ServerRegisterRequest
+            {
+                ServerId = serverId,
+                ServerType = serverType,
+                ServerName = string.IsNullOrWhiteSpace(request.ServerName)
+                    ? (serverType == "jellyfin" ? "Jellyfin" : "Navidrome")
+                    : request.ServerName.Trim(),
+                PluginVersion = request.PluginVersion,
+            });
+            return Ok(new { ok = true, server = created });
+        }
+
+        _config.TouchServerLastSeen(serverId);
+        return Ok(new { ok = true, server = _config.GetRegisteredServer(serverId) });
+    }
+
+    [HttpGet("activity/downloads")]
+    [ProducesResponseType(typeof(HubDownloadActivityResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<HubDownloadActivityResponse>> GetDownloadActivity(CancellationToken cancellationToken) =>
+        Ok(await _hub.GetDownloadActivityAsync(cancellationToken));
+
     [HttpPost("library/sync")]
     [ProducesResponseType(typeof(HubLibrarySyncResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -251,6 +290,11 @@ public sealed class HubController : ControllerBase
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public ActionResult<HubUndoResponse> UndoPlaylistAction(string snapshotId) =>
         Ok(_hub.UndoPlaylistAction(snapshotId));
+
+    [HttpGet("plugins/{serverId}/config")]
+    [ProducesResponseType(typeof(HubPluginConfigResponse), StatusCodes.Status200OK)]
+    public ActionResult<HubPluginConfigResponse> GetPluginConfig(string serverId) =>
+        Ok(_hub.GetPluginConfig(serverId));
 
     [HttpGet("plugins/{serverId}/pending-actions")]
     [ProducesResponseType(typeof(IReadOnlyList<PluginPendingActionDto>), StatusCodes.Status200OK)]

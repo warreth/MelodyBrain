@@ -109,3 +109,81 @@ public sealed class MelodyBridgeDownloadsUpdate
     [JsonPropertyName("managed_connection_id")]
     public string? ManagedConnectionId { get; set; }
 }
+
+public sealed class MelodyBridgeDownloadsStatusSummary
+{
+    [JsonPropertyName("queued")]
+    public int Queued { get; set; }
+
+    [JsonPropertyName("downloading")]
+    public int Downloading { get; set; }
+
+    [JsonPropertyName("completed")]
+    public int Completed { get; set; }
+
+    [JsonPropertyName("failed")]
+    public int Failed { get; set; }
+
+    [JsonPropertyName("total")]
+    public int Total { get; set; }
+}
+
+public sealed class MelodyBridgeDownloadsStatusItem
+{
+    [JsonPropertyName("job_id")]
+    public string JobId { get; set; } = string.Empty;
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = "queued";
+
+    [JsonPropertyName("stage")]
+    public string? Stage { get; set; }
+
+    [JsonPropertyName("progress_percent")]
+    public int ProgressPercent { get; set; }
+
+    [JsonPropertyName("artist")]
+    public string? Artist { get; set; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
+
+    [JsonPropertyName("recording_mbid")]
+    public string? RecordingMbid { get; set; }
+
+    [JsonPropertyName("target_playlist_id")]
+    public string? TargetPlaylistId { get; set; }
+
+    [JsonPropertyName("already_exists")]
+    public bool AlreadyExists { get; set; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("melody_id")]
+    public string? MelodyId { get; set; }
+
+    [JsonPropertyName("plugin")]
+    public string? Plugin { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("created_at")]
+    public DateTimeOffset? CreatedAt { get; set; }
+
+    [JsonPropertyName("updated_at")]
+    public DateTimeOffset? UpdatedAt { get; set; }
+
+    [JsonPropertyName("completed_at")]
+    public DateTimeOffset? CompletedAt { get; set; }
+}
+
+public sealed class MelodyBridgeDownloadsStatusResponse
+{
+    [JsonPropertyName("summary")]
+    public MelodyBridgeDownloadsStatusSummary Summary { get; set; } = new();
+
+    [JsonPropertyName("items")]
+    public List<MelodyBridgeDownloadsStatusItem> Items { get; set; } = new();
+}

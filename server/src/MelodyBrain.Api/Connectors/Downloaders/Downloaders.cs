@@ -332,6 +332,17 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             update,
             cancellationToken);
 
+    public Task<MelodyBridgeDownloadsStatusResponse?> GetDownloadsStatusAsync(
+        IReadOnlyList<string>? jobIds = null,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var query = jobIds is { Count: > 0 }
+            ? $"/api/v1/downloads/status?ids={Uri.EscapeDataString(string.Join(",", jobIds))}&limit={Math.Clamp(limit, 1, 200)}"
+            : $"/api/v1/downloads/status?limit={Math.Clamp(limit, 1, 200)}";
+        return GetJsonAsync<MelodyBridgeDownloadsStatusResponse>(query, cancellationToken);
+    }
+
     private static string NormalizeFormat(string? format)
     {
         var value = (format ?? "default").Trim().ToLowerInvariant();

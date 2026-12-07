@@ -19,6 +19,18 @@ public sealed record RerankResult(
     bool InLibrary,
     bool IsKnown);
 
+public sealed record FamiliarityMixInfo(
+    int FamiliarityMix,
+    int RequestedLimit,
+    int InLibraryCount,
+    int DiscoveryCount,
+    bool LibrarySynced,
+    string? MixNote);
+
+public sealed record RerankOutcome(
+    IReadOnlyList<RerankResult> Items,
+    FamiliarityMixInfo MixInfo);
+
 public sealed class RerankRequest
 {
     /// <summary>
@@ -30,6 +42,7 @@ public sealed class RerankRequest
     public bool UsePersonalization { get; init; } = true;
     public bool AllowRecent { get; init; }
     public bool TimeOfDayAwareness { get; init; } = true;
+    public bool? LibrarySynced { get; init; }
     public DateTimeOffset Now { get; init; } = DateTimeOffset.UtcNow;
 }
 
@@ -52,11 +65,30 @@ public sealed class PersonalReranker
     public IReadOnlyList<RerankResult> Rerank(
         BrainSnapshot snapshot,
         IReadOnlyList<RerankCandidate> candidates,
+        RerankRequest request) =>
+        RerankWithMetadata(snapshot, candidates, request).Items;
+
+    public RerankOutcome RerankWithMetadata(
+        BrainSnapshot snapshot,
+        IReadOnlyList<RerankCandidate> candidates,
         RerankRequest request)
     {
+        var mixClamped = Math.Clamp(request.FamiliarityMix, 0, 100);
+        var hasLibraryInCandidates = candidates.Any(c => c.InLibrary);
+        var librarySynced = request.LibrarySynced ?? hasLibraryInCandidates;
         if (candidates.Count == 0)
         {
-            return Array.Empty<RerankResult>();
+            return new RerankOutcome(
+                Array.Empty<RerankResult>(),
+                new FamiliarityMixInfo(
+                    mixClamped,
+                    request.Limit,
+                    0,
+                    0,
+                    librarySynced,
+                    !librarySynced && mixClamped > 0
+                        ? "No library synced yet. Showing new discoveries until a music server connects."
+                        : null));
         }
         var profile = request.UsePersonalization
             ? _history.GetTasteProfile(snapshot, request.Now)
@@ -180,48 +212,165 @@ public sealed class PersonalReranker
             .ToList();
         if (request.Limit <= 0 || ordered.Count == 0)
         {
-            return ordered;
+            return new RerankOutcome(
+                ordered,
+                new FamiliarityMixInfo(mixClamped, request.Limit, 0, 0, librarySynced, null));
         }
-        var knownQuota = Math.Clamp(
-            (int)Math.Round(request.Limit * Math.Clamp(request.FamiliarityMix, 0, 100) / 100.0),
+
+        var useStrictLibrarySplit = request.LibrarySynced == true
+            || (request.LibrarySynced is null && hasLibraryInCandidates);
+        bool IsFamiliar(RerankResult item) => request.LibrarySynced == false
+            ? false
+            : (useStrictLibrarySplit ? item.InLibrary : item.IsKnown);
+
+        // Apply a sensible relevance floor when mixing two pools via quota so
+        // unrelated tracks are never forced to satisfy a pool quota.
+        var hasBothPools = ordered.Any(IsFamiliar) && ordered.Any(item => !IsFamiliar(item));
+        var topScore = ordered[0].RawScore;
+        var relevanceFloor = topScore >= 0.15
+            ? Math.Max(0.05, topScore - 0.55)
+            : topScore - 0.35;
+        var eligible = (hasBothPools && mixClamped > 0 && mixClamped < 100)
+            ? ordered.Where(item => item.RawScore >= relevanceFloor).ToList()
+            : ordered;
+        if (eligible.Count == 0)
+        {
+            eligible.Add(ordered[0]);
+        }
+
+        var familiar = eligible.Where(IsFamiliar).ToList();
+        var fresh = eligible.Where(item => !IsFamiliar(item)).ToList();
+
+        var familiarQuota = Math.Clamp(
+            (int)Math.Round(request.Limit * mixClamped / 100.0, MidpointRounding.AwayFromZero),
             0,
             request.Limit);
-        var known = ordered.Where(item => item.IsKnown).ToList();
-        var fresh = ordered.Where(item => !item.IsKnown).ToList();
-        var mixed = new List<RerankResult>(ordered.Count);
-        var knownTaken = 0;
+        var freshQuota = request.Limit - familiarQuota;
+
+        var mixed = new List<RerankResult>(eligible.Count);
+        var famTaken = 0;
         var freshTaken = 0;
-        while (mixed.Count < request.Limit && (knownTaken < known.Count || freshTaken < fresh.Count))
+        var primarySlots = Math.Min(request.Limit, eligible.Count);
+        var accumulator = 0;
+
+        for (var slot = 0; slot < primarySlots; slot++)
         {
-            var wantKnown = knownTaken < knownQuota && knownTaken < known.Count;
-            if (wantKnown || freshTaken >= fresh.Count)
+            accumulator += familiarQuota;
+            var preferFamiliar = accumulator >= request.Limit;
+            if (preferFamiliar)
             {
-                if (knownTaken < known.Count)
+                accumulator -= request.Limit;
+            }
+
+            if (preferFamiliar)
+            {
+                if (famTaken < familiarQuota && famTaken < familiar.Count)
                 {
-                    mixed.Add(known[knownTaken++]);
+                    mixed.Add(familiar[famTaken++]);
+                }
+                else if (freshTaken < fresh.Count)
+                {
+                    mixed.Add(fresh[freshTaken++]);
+                }
+                else if (famTaken < familiar.Count)
+                {
+                    mixed.Add(familiar[famTaken++]);
+                }
+            }
+            else
+            {
+                if (freshTaken < freshQuota && freshTaken < fresh.Count)
+                {
+                    mixed.Add(fresh[freshTaken++]);
+                }
+                else if (famTaken < familiar.Count)
+                {
+                    mixed.Add(familiar[famTaken++]);
                 }
                 else if (freshTaken < fresh.Count)
                 {
                     mixed.Add(fresh[freshTaken++]);
                 }
             }
-            else if (freshTaken < fresh.Count)
+        }
+
+        var primaryFam = famTaken;
+        var primaryFresh = freshTaken;
+
+        // Interleave leftover eligible candidates so artist diversity backfill
+        // maintains balanced proportions.
+        var remFam = familiar.Skip(famTaken).ToList();
+        var remFresh = fresh.Skip(freshTaken).ToList();
+        var rf = 0;
+        var rn = 0;
+        var backAcc = 0;
+        while (rf < remFam.Count || rn < remFresh.Count)
+        {
+            backAcc += familiarQuota;
+            var preferFamiliar = backAcc >= request.Limit;
+            if (preferFamiliar)
             {
-                mixed.Add(fresh[freshTaken++]);
+                backAcc -= request.Limit;
             }
-            else
+            if (preferFamiliar && rf < remFam.Count)
             {
-                break;
+                mixed.Add(remFam[rf++]);
+            }
+            else if (rn < remFresh.Count)
+            {
+                mixed.Add(remFresh[rn++]);
+            }
+            else if (rf < remFam.Count)
+            {
+                mixed.Add(remFam[rf++]);
             }
         }
-        // Keep the remaining pool for artist diversity backfill. The caller
-        // still enforces the final response limit.
-        mixed.AddRange(known.Skip(knownTaken));
-        mixed.AddRange(fresh.Skip(freshTaken));
+
+        var mixNote = BuildMixNote(
+            mixClamped,
+            request.Limit,
+            familiarQuota,
+            freshQuota,
+            primaryFam,
+            primaryFresh,
+            librarySynced);
+
         _logger.LogDebug(
-            "Reranked {Count} candidates with {Known} known and {Fresh} new",
-            mixed.Count, knownTaken, freshTaken);
-        return mixed;
+            "Reranked {Count} candidates with {Familiar} familiar and {Fresh} new (mix={Mix}%)",
+            mixed.Count, primaryFam, primaryFresh, mixClamped);
+        return new RerankOutcome(
+            mixed,
+            new FamiliarityMixInfo(
+                mixClamped,
+                request.Limit,
+                primaryFam,
+                primaryFresh,
+                librarySynced,
+                mixNote));
+    }
+
+    public static string? BuildMixNote(
+        int familiarityMix,
+        int requestedLimit,
+        int familiarQuota,
+        int freshQuota,
+        int actualFamiliar,
+        int actualFresh,
+        bool librarySynced)
+    {
+        if (!librarySynced && familiarityMix > 0)
+        {
+            return "No library synced yet. Showing new discoveries until a music server connects.";
+        }
+        if (familiarQuota > 0 && actualFamiliar < familiarQuota && actualFresh > freshQuota)
+        {
+            return $"Library has {actualFamiliar} matching {(actualFamiliar == 1 ? "track" : "tracks")}; remaining {actualFresh} {(actualFresh == 1 ? "is a new discovery" : "are new discoveries")}.";
+        }
+        if (freshQuota > 0 && actualFresh < freshQuota && actualFamiliar > familiarQuota)
+        {
+            return $"Found {actualFresh} matching new {(actualFresh == 1 ? "discovery" : "discoveries")}; remaining {actualFamiliar} {(actualFamiliar == 1 ? "is" : "are")} from your library.";
+        }
+        return null;
     }
 
     private static string ReasonFor(

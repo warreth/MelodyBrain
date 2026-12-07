@@ -167,6 +167,7 @@ public sealed class HubService
             _config.UpsertServerLibraryItems(serverId, rows);
         }
         _config.TouchServerLastSeen(serverId);
+        _config.MarkAppearedDownloadRequests(DateTimeOffset.UtcNow);
 
         _logger.LogInformation(
             "Plugin library sync for {ServerId}: {Matched}/{Total} tracks matched (replaceAll={ReplaceAll})",
@@ -468,15 +469,36 @@ public sealed class HubService
             prefetchQueued = EnqueueMissingPrefetch(pool, request.PrefetchMissingCount, "autoplay");
         }
 
+        var itemsDto = picked.Select(item => ToHubItem(item, serverItemMap)).ToList();
+        var inLibCount = itemsDto.Count(i => i.InLibrary);
+        var freshCount = itemsDto.Count - inLibCount;
+        var appliedMix = libraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix);
+        var famQuota = Math.Clamp(
+            (int)Math.Round(limit * Math.Clamp(appliedMix, 0, 100) / 100.0, MidpointRounding.AwayFromZero),
+            0,
+            limit);
+        var mixNote = PersonalReranker.BuildMixNote(
+            Math.Clamp(appliedMix, 0, 100),
+            limit,
+            famQuota,
+            limit - famQuota,
+            inLibCount,
+            freshCount,
+            libraryIds.Count > 0);
+
         return new HubSimilarResponse
         {
             Mode = "similar",
             Model = result.Model,
             SeedMethod = result.SeedMethod,
             SeedTrackId = result.SeedTrackId,
-            Count = picked.Count,
+            Count = itemsDto.Count,
+            FamiliarityMix = Math.Clamp(appliedMix, 0, 100),
+            InLibraryCount = inLibCount,
+            DiscoveryCount = freshCount,
+            MixNote = mixNote ?? result.MixNote,
             PrefetchQueued = prefetchQueued,
-            Items = picked.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+            Items = itemsDto,
             Warnings = result.Warnings,
             ElapsedMs = stopwatch.ElapsedMilliseconds,
         };
@@ -514,12 +536,18 @@ public sealed class HubService
                 UsePersonalization = settings.PersonalizationEnabled,
                 LibraryTrackIds = libraryIds,
             });
+            var dailyItems = daily.Items.Select(item => ToHubItem(item, serverItemMap)).ToList();
+            var dailyInLib = dailyItems.Count(i => i.InLibrary);
             return new HubMixResponse
             {
                 Type = "daily_mix",
                 Model = daily.Model,
                 Count = daily.Count,
-                Items = daily.Items.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+                FamiliarityMix = daily.FamiliarityMix,
+                InLibraryCount = dailyInLib,
+                DiscoveryCount = dailyItems.Count - dailyInLib,
+                MixNote = daily.MixNote,
+                Items = dailyItems,
                 Mixes = daily.Mixes.Select(mix => new HubDailyMixDto
                 {
                     Name = mix.Name,
@@ -543,12 +571,18 @@ public sealed class HubService
             UsePersonalization = settings.PersonalizationEnabled,
             LibraryTrackIds = libraryIds,
         });
+        var weeklyItems = weekly.Items.Select(item => ToHubItem(item, serverItemMap)).ToList();
+        var weeklyInLib = weeklyItems.Count(i => i.InLibrary);
         return new HubMixResponse
         {
             Type = "discover_weekly",
             Model = weekly.Model,
             Count = weekly.Count,
-            Items = weekly.Items.Select(item => ToHubItem(item, serverItemMap)).ToList(),
+            FamiliarityMix = weekly.FamiliarityMix,
+            InLibraryCount = weeklyInLib,
+            DiscoveryCount = weeklyItems.Count - weeklyInLib,
+            MixNote = weekly.MixNote,
+            Items = weeklyItems,
             Warnings = weekly.Warnings,
             ElapsedMs = stopwatch.ElapsedMilliseconds,
         };
@@ -584,7 +618,9 @@ public sealed class HubService
             Artist = track.Artist,
             Title = track.Title,
             Source = "existing",
+            IsNew = false,
             InLibrary = true,
+            WillDownload = false,
         }).ToList();
 
         var seedIds = playlist.Tracks
@@ -658,11 +694,16 @@ public sealed class HubService
                 400);
         }
 
+        var bridgeConfigured = string.Equals(settings.DownloaderProvider, "melodybridge", StringComparison.OrdinalIgnoreCase)
+                               && !string.IsNullOrWhiteSpace(settings.DownloaderUrl);
         var addedLibrary = new List<HubPlaylistActionTrackDto>();
         var missing = new List<HubPlaylistActionTrackDto>();
+        var proposedNew = new List<HubPlaylistActionTrackDto>();
         foreach (var item in recItems)
         {
             var mappedItemId = serverItemMap.GetValueOrDefault(item.TrackId);
+            var inLibrary = mappedItemId is not null || librarySet.Contains(item.TrackId);
+            var willDownload = !inLibrary && (request.PrefetchMissing || (bridgeConfigured && settings.AutoPrefetchMissing));
             var dto = new HubPlaylistActionTrackDto
             {
                 ServerItemId = mappedItemId,
@@ -672,10 +713,14 @@ public sealed class HubService
                 Artist = item.ArtistName,
                 Title = item.Title,
                 Source = "recommendation",
-                InLibrary = mappedItemId is not null || librarySet.Contains(item.TrackId),
+                IsNew = true,
+                InLibrary = inLibrary,
+                WillDownload = willDownload,
+                MatchScore = item.Score,
                 MatchPercent = item.MatchPercent > 0 ? item.MatchPercent : ScoreCalibration.ToMatchPercent(item.Score),
                 Reason = HumanizeReason(item.Reason, item.InLibrary),
             };
+            proposedNew.Add(dto);
             if (mappedItemId is not null)
             {
                 addedLibrary.Add(dto);
@@ -752,9 +797,14 @@ public sealed class HubService
                 OriginalPlaylistName = playlist.Name,
                 TargetPlaylistId = mode == "update_existing" ? playlist.PlaylistId : string.Empty,
                 TargetPlaylistName = targetName,
+                OriginalCount = existing.Count,
+                NewCount = proposedNew.Count,
+                InLibraryNewCount = addedLibrary.Count,
+                MissingNewCount = missing.Count,
                 ExistingTracks = existing,
                 AddedTracks = addedLibrary,
                 MissingTracks = missing,
+                ProposedNewTracks = proposedNew,
                 ResultTracks = resultTracks,
             };
         }
@@ -852,11 +902,16 @@ public sealed class HubService
             OriginalPlaylistName = playlist.Name,
             TargetPlaylistId = targetPlaylistId,
             TargetPlaylistName = targetName,
+            OriginalCount = existing.Count,
+            NewCount = proposedNew.Count,
+            InLibraryNewCount = addedLibrary.Count,
+            MissingNewCount = missing.Count,
             DownloadsQueued = jobIds.Count,
             DownloadJobIds = jobIds,
             ExistingTracks = existing,
             AddedTracks = addedLibrary,
             MissingTracks = missing,
+            ProposedNewTracks = proposedNew,
             ResultTracks = resultTracks,
         };
     }
@@ -1077,5 +1132,220 @@ public sealed class HubService
     {
         var now = DateTimeOffset.UtcNow;
         return new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    public HubPluginConfigResponse GetPluginConfig(string serverId)
+    {
+        _config.TouchServerLastSeen(serverId);
+        var settings = _config.GetSettings();
+        var bridgeConfigured = string.Equals(settings.DownloaderProvider, "melodybridge", StringComparison.OrdinalIgnoreCase)
+                               && !string.IsNullOrWhiteSpace(settings.DownloaderUrl);
+        return new HubPluginConfigResponse
+        {
+            ServerId = serverId,
+            SmartQueueEnabled = settings.SmartQueueEnabled,
+            SmartQueueTriggerPercent = Math.Clamp(settings.SmartQueueTriggerPercent, 10, 95),
+            SmartQueueBatchSize = Math.Clamp(settings.SmartQueueBatchSize, 1, 15),
+            SmartQueueFamiliarityMix = Math.Clamp(settings.SmartQueueFamiliarityMix, 0, 100),
+            SmartShuffleLiveEnabled = settings.SmartShuffleLiveEnabled,
+            SmartShuffleInsertInterval = Math.Clamp(settings.SmartShuffleInsertEvery, 1, 20),
+            SmartShuffleFamiliarityMix = Math.Clamp(settings.SmartShuffleFamiliarityMix, 0, 100),
+            PersonalizationEnabled = settings.PersonalizationEnabled,
+            AutoDownloadMissingEnabled = bridgeConfigured && settings.AutoPrefetchMissing,
+            AutoDownloadDailyLimit = Math.Max(0, settings.AutoPrefetchDailyLimit),
+            PollIntervalSeconds = 60,
+        };
+    }
+
+    public async Task<HubDownloadActivityResponse> GetDownloadActivityAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = _config.GetSettings();
+        var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider != "melodybridge" || string.IsNullOrWhiteSpace(settings.DownloaderUrl))
+        {
+            return new HubDownloadActivityResponse
+            {
+                Configured = false,
+                Reachable = false,
+            };
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var warnings = new List<HubDiagnosticWarningDto>();
+        var reachable = true;
+
+        var recent = _config.ListRecentDownloadRequests(50);
+        var remoteIds = recent
+            .Where(r => !string.IsNullOrWhiteSpace(r.RemoteJobId))
+            .Select(r => r.RemoteJobId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        try
+        {
+            var client = _downloaders.CreateMelodyBridge(settings);
+            if (client is null)
+            {
+                return new HubDownloadActivityResponse { Configured = false, Reachable = false };
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var bridgeStatus = await client.GetDownloadsStatusAsync(
+                remoteIds.Count > 0 ? remoteIds : null,
+                limit: 50,
+                timeout.Token);
+
+            if (bridgeStatus is null)
+            {
+                reachable = false;
+                warnings.Add(new HubDiagnosticWarningDto
+                {
+                    Code = "melodybridge_unreachable",
+                    Severity = "warning",
+                    Message = "MelodyBridge did not return download status. Check that MelodyBridge is running.",
+                    Count = 1,
+                });
+            }
+            else if (bridgeStatus.Items.Count > 0)
+            {
+                var byRemoteId = recent
+                    .Where(r => !string.IsNullOrWhiteSpace(r.RemoteJobId))
+                    .GroupBy(r => r.RemoteJobId!, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+                foreach (var remote in bridgeStatus.Items)
+                {
+                    if (!byRemoteId.TryGetValue(remote.JobId, out var local))
+                    {
+                        continue;
+                    }
+                    var normStatus = (remote.Status ?? "queued").Trim().ToLowerInvariant() switch
+                    {
+                        "completed" or "done" or "success" => "completed",
+                        "failed" or "error" => "failed",
+                        "downloading" or "running" => "downloading",
+                        _ => "queued",
+                    };
+                    var completedAt = normStatus == "completed"
+                        ? (remote.CompletedAt ?? local.CompletedAt ?? now)
+                        : local.CompletedAt;
+                    _config.UpdateDownloadRequestProgress(
+                        local.Id,
+                        remote.JobId,
+                        normStatus,
+                        remote.Error,
+                        remote.ProgressPercent,
+                        completedAt);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException or InvalidOperationException)
+        {
+            reachable = false;
+            warnings.Add(new HubDiagnosticWarningDto
+            {
+                Code = "melodybridge_unreachable",
+                Severity = "warning",
+                Message = $"Cannot reach MelodyBridge ({ex.Message}). Check your MelodyBridge URL in Settings.",
+                Count = 1,
+            });
+        }
+
+        _config.MarkAppearedDownloadRequests(now);
+        var refreshed = _config.ListRecentDownloadRequests(50);
+        var servers = _config.ListRegisteredServers();
+        var hasConnectedServer = servers.Any(s => s.IsConnected);
+
+        var items = new List<HubDownloadActivityItemDto>(refreshed.Count);
+        var missingInLibraryCount = 0;
+        var waitingForLibraryCount = 0;
+        var failedRecentCount = 0;
+        string? latestError = null;
+
+        foreach (var req in refreshed)
+        {
+            var isCompleted = string.Equals(req.BridgeStatus, "completed", StringComparison.OrdinalIgnoreCase);
+            var notAppeared = isCompleted && req.AppearedInLibraryAt is null;
+            var overdue = notAppeared && hasConnectedServer && req.CompletedAt is { } completedAt
+                          && (now - completedAt) > TimeSpan.FromMinutes(3);
+            if (overdue)
+            {
+                missingInLibraryCount++;
+            }
+            else if (notAppeared && hasConnectedServer)
+            {
+                waitingForLibraryCount++;
+            }
+
+            if (string.Equals(req.BridgeStatus, "failed", StringComparison.OrdinalIgnoreCase)
+                && req.RequestedAt >= now.AddHours(-24))
+            {
+                failedRecentCount++;
+                latestError ??= req.BridgeError;
+            }
+
+            items.Add(new HubDownloadActivityItemDto
+            {
+                Id = req.Id,
+                ServerId = req.ServerId,
+                TrackId = req.TrackId,
+                TrackMbid = req.TrackMbid,
+                Artist = req.Artist,
+                Title = req.Title,
+                TargetPlaylist = req.TargetPlaylist,
+                Status = req.BridgeStatus,
+                ProgressPercent = req.ProgressPercent,
+                Error = req.BridgeError,
+                RequestedAt = req.RequestedAt,
+                CompletedAt = req.CompletedAt,
+                AppearedInLibraryAt = req.AppearedInLibraryAt,
+                MissingInLibrary = overdue,
+            });
+        }
+
+        if (missingInLibraryCount > 0)
+        {
+            warnings.Add(new HubDiagnosticWarningDto
+            {
+                Code = "missing_in_library",
+                Severity = "warning",
+                Count = missingInLibraryCount,
+                Message = $"{missingInLibraryCount} downloaded {(missingInLibraryCount == 1 ? "track has" : "tracks have")} not appeared in Jellyfin/Navidrome yet. Make sure your MelodyBridge Downloads folder is added as a music library folder and scanned.",
+            });
+        }
+
+        if (failedRecentCount > 0)
+        {
+            var errDetail = string.IsNullOrWhiteSpace(latestError) ? string.Empty : $" Latest error: {latestError}";
+            warnings.Add(new HubDiagnosticWarningDto
+            {
+                Code = "downloads_failed",
+                Severity = "error",
+                Count = failedRecentCount,
+                Message = $"{failedRecentCount} recent download {(failedRecentCount == 1 ? "request" : "requests")} failed in MelodyBridge.{errDetail}",
+            });
+        }
+
+        var queuedCount = items.Count(i => i.Status == "queued");
+        var downloadingCount = items.Count(i => i.Status == "downloading");
+        var completedCount = items.Count(i => i.Status == "completed");
+        var failedCount = items.Count(i => i.Status == "failed");
+
+        return new HubDownloadActivityResponse
+        {
+            Configured = true,
+            Reachable = reachable,
+            ActiveCount = queuedCount + downloadingCount,
+            QueuedCount = queuedCount,
+            DownloadingCount = downloadingCount,
+            CompletedCount = completedCount,
+            FailedCount = failedCount,
+            WaitingForLibraryCount = waitingForLibraryCount,
+            MissingInLibraryCount = missingInLibraryCount,
+            Warnings = warnings,
+            Items = items,
+        };
     }
 }

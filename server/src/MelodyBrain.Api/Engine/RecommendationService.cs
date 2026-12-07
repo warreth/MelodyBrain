@@ -69,9 +69,9 @@ public sealed class RecommendationService
                     useMaximumScore: false,
                     minPerVector: 350),
                 options),
-            options.Limit,
+            options,
             warnings);
-        return BuildResponse("radio", snapshot, seeds, items, stopwatch, warnings, null);
+        return BuildResponse("radio", snapshot, seeds, items, options, stopwatch, warnings, null);
     }
 
     public RecommendationResponse PlaylistExtend(PlaylistExtendRequest request)
@@ -122,10 +122,10 @@ public sealed class RecommendationService
         var items = SelectWithFallback(
             merged,
             () => ApplyPersonalization(snapshot, GatherClusters(350), options),
-            options.Limit,
+            options,
             warnings);
         return BuildResponse(
-            "playlist-extend", snapshot, seeds, items, stopwatch, warnings, kmeans.Clusters);
+            "playlist-extend", snapshot, seeds, items, options, stopwatch, warnings, kmeans.Clusters);
     }
 
     public RecommendationResponse DiscoverWeekly(DiscoverWeeklyRequest request)
@@ -172,10 +172,10 @@ public sealed class RecommendationService
                     extraExcluded: historyIds,
                     minPerVector: 350),
                 options),
-            options.Limit,
+            options,
             warnings);
         return BuildResponse(
-            "discover-weekly", snapshot, Array.Empty<ResolvedSeed>(), items, stopwatch, warnings, null);
+            "discover-weekly", snapshot, Array.Empty<ResolvedSeed>(), items, options, stopwatch, warnings, null);
     }
 
     public RecommendationResponse DailyMixes(DailyMixesRequest request)
@@ -207,10 +207,11 @@ public sealed class RecommendationService
 
         var mixes = new List<DailyMixResult>();
         var allItems = new List<RecommendationItem>();
+        var familiarity = Math.Clamp(request.FamiliarityMix ?? 60, 0, 100);
         for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
         {
             var centroid = kmeans.Centroids[cluster];
-            var knownTarget = (int)Math.Round(tracksPerMix * 0.6, MidpointRounding.AwayFromZero);
+            var knownTarget = (int)Math.Round(tracksPerMix * (familiarity / 100.0), MidpointRounding.AwayFromZero);
 
             var knownCandidates = knownTracks
                 .Select(track =>
@@ -238,7 +239,7 @@ public sealed class RecommendationService
                 library,
                 recent,
                 new HashSet<long>(),
-                request.FamiliarityMix ?? 60,
+                100,
                 request.UsePersonalization,
                 request.AllowRecentPlayed);
             knownCandidates = ApplyPersonalization(snapshot, knownCandidates, knownOptions);
@@ -257,7 +258,7 @@ public sealed class RecommendationService
                 library,
                 recent,
                 new HashSet<long>(),
-                request.FamiliarityMix ?? 60,
+                0,
                 request.UsePersonalization,
                 request.AllowRecentPlayed);
             var newCandidates = GatherCandidates(
@@ -283,7 +284,7 @@ public sealed class RecommendationService
                         extraExcluded: historyIds,
                         minPerVector: 350),
                     options),
-                newTarget,
+                tracksPerMix,
                 warnings);
 
             var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
@@ -297,12 +298,21 @@ public sealed class RecommendationService
             allItems.AddRange(merged);
         }
 
+        var mixesInLib = allItems.Count(item => item.InLibrary);
+        var mixesFresh = allItems.Count - mixesInLib;
+        var mixNote = library.Count == 0 && familiarity > 0
+            ? "No library synced yet. Showing new discoveries until a music server connects."
+            : null;
         return new RecommendationResponse
         {
             Mode = "daily-mixes",
             Model = ModelInfo.FromSnapshot(snapshot),
             Count = allItems.Count,
             Clusters = kmeans.Clusters,
+            FamiliarityMix = familiarity,
+            InLibraryCount = mixesInLib,
+            DiscoveryCount = mixesFresh,
+            MixNote = mixNote,
             Items = allItems,
             Mixes = mixes,
             Warnings = warnings,
@@ -449,6 +459,64 @@ public sealed class RecommendationService
             }
         }
 
+        // When FamiliarityMix > 0 and a library is synced, also score synced
+        // library tracks directly against the seed vector(s) so relevant
+        // in-library matches are available even if outside top global ANN hits.
+        if (options.FamiliarityMix > 0 && !options.ExcludeLibrary && options.Library.Count > 0)
+        {
+            var extraLibIds = options.Library
+                .Where(id => !accumulator.ContainsKey(id)
+                             && !options.SeedTracks.Contains(id)
+                             && !options.Recent.Contains(id)
+                             && !(extraExcluded?.Contains(id) ?? false))
+                .Take(20000)
+                .ToList();
+            if (extraLibIds.Count > 0)
+            {
+                var scoredLib = new List<(long TrackId, double Score)>();
+                foreach (var libId in extraLibIds)
+                {
+                    var vec = snapshot.GetTrackVector(libId);
+                    if (vec is null || vec.Length == 0)
+                    {
+                        continue;
+                    }
+                    double sim;
+                    if (useMaximumScore)
+                    {
+                        sim = double.NegativeInfinity;
+                        foreach (var q in vectors)
+                        {
+                            var s = KMeans.Cosine(q, vec);
+                            if (s > sim)
+                            {
+                                sim = s;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        double sum = 0;
+                        foreach (var q in vectors)
+                        {
+                            sum += KMeans.Cosine(q, vec);
+                        }
+                        sim = sum / Math.Max(1, vectors.Count);
+                    }
+                    if (sim >= 0.05)
+                    {
+                        scoredLib.Add((libId, Math.Clamp(sim, -1.0, 1.0)));
+                    }
+                }
+                foreach (var (libId, sim) in scoredLib
+                             .OrderByDescending(x => x.Score)
+                             .Take(Math.Max(options.Limit * 4, 80)))
+                {
+                    accumulator[libId] = new Accumulator { Score = sim, Count = 1 };
+                }
+            }
+        }
+
         var metadata = snapshot.GetTracksByIds(accumulator.Keys);
         var candidates = new List<Candidate>(metadata.Count);
         foreach (var (trackId, value) in accumulator)
@@ -521,6 +589,7 @@ public sealed class RecommendationService
                 FamiliarityMix = options.FamiliarityMix,
                 UsePersonalization = options.UsePersonalization,
                 AllowRecent = options.AllowRecent,
+                LibrarySynced = options.Library.Count > 0,
             });
         return reranked
             .Where(item => byId.ContainsKey(item.Track.TrackId))
@@ -601,10 +670,36 @@ public sealed class RecommendationService
     private static List<RecommendationItem> SelectWithFallback(
         IReadOnlyList<Candidate> initial,
         Func<IReadOnlyList<Candidate>> expand,
+        RequestOptions options,
+        List<string> warnings) =>
+        SelectWithFallback(initial, expand, options.Limit, warnings, options.FamiliarityMix, options.Library.Count > 0);
+
+    private static List<RecommendationItem> SelectWithFallback(
+        IReadOnlyList<Candidate> initial,
+        Func<IReadOnlyList<Candidate>> expand,
         int limit,
-        List<string> warnings)
+        List<string> warnings,
+        int? familiarityMix = null,
+        bool librarySynced = false)
     {
-        var selected = SelectDiverse(initial, limit, preserveOrder: true);
+        List<RecommendationItem> PickDiverse(IReadOnlyList<Candidate> pool, int maxPerArtist, bool allowAdjacent)
+        {
+            if (familiarityMix is null || !librarySynced)
+            {
+                return SelectDiverse(pool, limit, preserveOrder: true, maxPerArtist, allowAdjacent);
+            }
+            // Apply artist-diversity rules while respecting the FamiliarityMix quota & interleaving.
+            var famQuota = Math.Clamp(
+                (int)Math.Round(limit * Math.Clamp(familiarityMix.Value, 0, 100) / 100.0, MidpointRounding.AwayFromZero),
+                0,
+                limit);
+            var freshQuota = limit - famQuota;
+            var famPool = pool.Where(c => c.InLibrary).ToList();
+            var freshPool = pool.Where(c => !c.InLibrary).ToList();
+            return SelectDiverseWithMix(famPool, freshPool, limit, famQuota, freshQuota, maxPerArtist, allowAdjacent);
+        }
+
+        var selected = PickDiverse(initial, 2, false);
         if (selected.Count >= limit)
         {
             return selected;
@@ -613,12 +708,7 @@ public sealed class RecommendationService
         var expanded = expand();
         foreach (var maxPerArtist in new[] { 2, 3, 4, 0 })
         {
-            var attempt = SelectDiverse(
-                expanded,
-                limit,
-                preserveOrder: true,
-                maxPerArtist,
-                allowAdjacent: maxPerArtist == 0);
+            var attempt = PickDiverse(expanded, maxPerArtist, maxPerArtist == 0);
             if (attempt.Count > selected.Count)
             {
                 selected = attempt;
@@ -632,6 +722,114 @@ public sealed class RecommendationService
         {
             warnings.Add(
                 $"Only {selected.Count} tracks passed the diversity and filtering rules.");
+        }
+        return selected;
+    }
+
+    private static List<RecommendationItem> SelectDiverseWithMix(
+        IReadOnlyList<Candidate> famPool,
+        IReadOnlyList<Candidate> freshPool,
+        int limit,
+        int famQuota,
+        int freshQuota,
+        int maxPerArtist,
+        bool allowAdjacent)
+    {
+        var selected = new List<RecommendationItem>();
+        if (limit <= 0)
+        {
+            return selected;
+        }
+
+        var perArtistKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var perArtistId = new Dictionary<long, int>();
+        var selectedIds = new HashSet<long>();
+        var previousArtistKey = string.Empty;
+        long previousArtistId = -1;
+        var famRemaining = famPool.ToList();
+        var freshRemaining = freshPool.ToList();
+        var famTaken = 0;
+        var freshTaken = 0;
+        var acc = 0;
+
+        bool TryPickNext(List<Candidate> pool)
+        {
+            for (var i = 0; i < pool.Count; i++)
+            {
+                var candidate = pool[i];
+                var artistKey = DiversityKey(candidate.Track);
+                var artistId = candidate.Track.ArtistId;
+                if (selectedIds.Contains(candidate.Track.TrackId)
+                    || (maxPerArtist > 0
+                        && (perArtistKey.GetValueOrDefault(artistKey) >= maxPerArtist
+                            || perArtistId.GetValueOrDefault(artistId) >= maxPerArtist))
+                    || (!allowAdjacent
+                        && (artistKey == previousArtistKey || artistId == previousArtistId)))
+                {
+                    continue;
+                }
+                selected.Add(ToItem(candidate));
+                selectedIds.Add(candidate.Track.TrackId);
+                perArtistKey[artistKey] = perArtistKey.GetValueOrDefault(artistKey) + 1;
+                perArtistId[artistId] = perArtistId.GetValueOrDefault(artistId) + 1;
+                previousArtistKey = artistKey;
+                previousArtistId = artistId;
+                pool.RemoveAt(i);
+                return true;
+            }
+            return false;
+        }
+
+        while (selected.Count < limit && (famRemaining.Count > 0 || freshRemaining.Count > 0))
+        {
+            acc += famQuota;
+            var preferFamiliar = acc >= limit;
+            if (preferFamiliar)
+            {
+                acc -= limit;
+            }
+
+            var picked = false;
+            if (preferFamiliar)
+            {
+                if (famTaken < famQuota && TryPickNext(famRemaining))
+                {
+                    famTaken++;
+                    picked = true;
+                }
+                else if (TryPickNext(freshRemaining))
+                {
+                    freshTaken++;
+                    picked = true;
+                }
+                else if (TryPickNext(famRemaining))
+                {
+                    famTaken++;
+                    picked = true;
+                }
+            }
+            else
+            {
+                if (freshTaken < freshQuota && TryPickNext(freshRemaining))
+                {
+                    freshTaken++;
+                    picked = true;
+                }
+                else if (TryPickNext(famRemaining))
+                {
+                    famTaken++;
+                    picked = true;
+                }
+                else if (TryPickNext(freshRemaining))
+                {
+                    freshTaken++;
+                    picked = true;
+                }
+            }
+            if (!picked)
+            {
+                break;
+            }
         }
         return selected;
     }
@@ -721,11 +919,27 @@ public sealed class RecommendationService
         BrainSnapshot snapshot,
         IReadOnlyList<ResolvedSeed> seeds,
         IReadOnlyList<RecommendationItem> items,
+        RequestOptions options,
         Stopwatch stopwatch,
         List<string> warnings,
         int? clusters)
     {
         var first = seeds.FirstOrDefault();
+        var inLibraryCount = items.Count(item => item.InLibrary);
+        var discoveryCount = items.Count - inLibraryCount;
+        var famQuota = Math.Clamp(
+            (int)Math.Round(options.Limit * options.FamiliarityMix / 100.0, MidpointRounding.AwayFromZero),
+            0,
+            options.Limit);
+        var freshQuota = options.Limit - famQuota;
+        var mixNote = PersonalReranker.BuildMixNote(
+            options.FamiliarityMix,
+            options.Limit,
+            famQuota,
+            freshQuota,
+            inLibraryCount,
+            discoveryCount,
+            options.Library.Count > 0);
         return new RecommendationResponse
         {
             Mode = mode,
@@ -734,6 +948,10 @@ public sealed class RecommendationService
             SeedTrackId = first?.Track?.TrackId,
             Count = items.Count,
             Clusters = clusters,
+            FamiliarityMix = options.FamiliarityMix,
+            InLibraryCount = inLibraryCount,
+            DiscoveryCount = discoveryCount,
+            MixNote = mixNote,
             Items = items.ToList(),
             Warnings = warnings,
             ElapsedMs = stopwatch.ElapsedMilliseconds,

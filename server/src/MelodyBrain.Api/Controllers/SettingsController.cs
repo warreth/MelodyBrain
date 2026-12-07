@@ -69,8 +69,16 @@ public sealed class SettingsController : ControllerBase
         };
         settings.FamiliarityMix = Math.Clamp(settings.FamiliarityMix, 0, 100);
         settings.AutoPrefetchDailyLimit = Math.Clamp(settings.AutoPrefetchDailyLimit, 0, 200);
-        settings.SmartShuffleInsertEvery = Math.Clamp(settings.SmartShuffleInsertEvery, 1, 20);
+        settings.SmartQueueTriggerPercent = Math.Clamp(settings.SmartQueueTriggerPercent, 10, 95);
+        settings.SmartQueueBatchSize = Math.Clamp(settings.SmartQueueBatchSize, 1, 15);
+        settings.SmartQueueFamiliarityMix = Math.Clamp(settings.SmartQueueFamiliarityMix, 0, 100);
+        var insertInterval = settings.SmartShuffleInsertInterval ?? settings.SmartShuffleInsertEvery;
+        settings.SmartShuffleInsertEvery = Math.Clamp(insertInterval, 1, 20);
+        settings.SmartShuffleInsertInterval = null;
         settings.SmartShuffleFamiliarityMix = Math.Clamp(settings.SmartShuffleFamiliarityMix, 0, 100);
+        settings.ListenBrainzUsername = string.IsNullOrWhiteSpace(settings.ListenBrainzUsername)
+            ? null
+            : settings.ListenBrainzUsername.Trim();
 
         if (settings.DownloaderProvider == "none")
         {

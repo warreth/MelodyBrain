@@ -45,6 +45,21 @@ public sealed class DownloadQueue : BackgroundService
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
+        var defaultServerId = _config.ListRegisteredServers().FirstOrDefault()?.ServerId;
+        _config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = job.Id,
+            ServerId = defaultServerId,
+            TrackId = job.TrackId,
+            TrackMbid = job.RecordingMbid,
+            Isrc = job.Isrc,
+            Artist = job.Artist,
+            Title = job.Title,
+            TargetPlaylist = job.TargetPlaylist,
+            RequestedAt = job.CreatedAt,
+            BridgeStatus = "queued",
+            ProgressPercent = 10,
+        });
         _jobs.Writer.TryWrite(job);
         return job;
     }
@@ -83,6 +98,13 @@ public sealed class DownloadQueue : BackgroundService
                     job.Error = exception.Message;
                     job.UpdatedAt = DateTimeOffset.UtcNow;
                     _config.SaveDownloadJob(job);
+                    _config.UpdateDownloadRequestProgress(
+                        job.Id,
+                        remoteJobId: null,
+                        bridgeStatus: "failed",
+                        bridgeError: exception.Message,
+                        progressPercent: 0,
+                        completedAt: null);
                 }
             }
         }
@@ -102,6 +124,8 @@ public sealed class DownloadQueue : BackgroundService
             job.Error = "No downloader is configured.";
             job.UpdatedAt = DateTimeOffset.UtcNow;
             _config.SaveDownloadJob(job);
+            _config.UpdateDownloadRequestProgress(
+                job.Id, null, "failed", job.Error, 0, null);
             return;
         }
 
@@ -109,6 +133,8 @@ public sealed class DownloadQueue : BackgroundService
         job.Status = "downloading";
         job.UpdatedAt = DateTimeOffset.UtcNow;
         _config.SaveDownloadJob(job);
+        _config.UpdateDownloadRequestProgress(
+            job.Id, null, "downloading", null, 30, null);
 
         var requested = await downloader.RequestAsync(new DownloadRequest
         {
@@ -125,15 +151,22 @@ public sealed class DownloadQueue : BackgroundService
         if (requested.AlreadyExists
             || string.Equals(requested.Status, "completed", StringComparison.OrdinalIgnoreCase))
         {
+            var completedAt = DateTimeOffset.UtcNow;
             job.Status = "completed";
             job.Path = requested.Path;
             job.Error = null;
-            job.UpdatedAt = DateTimeOffset.UtcNow;
+            job.UpdatedAt = completedAt;
             _config.SaveDownloadJob(job);
+            _config.UpdateDownloadRequestProgress(
+                job.Id, requested.JobId ?? requested.Id, "completed", null, 100, completedAt);
             return;
         }
 
         var remoteJobId = requested.GetJobId();
+
+        _config.UpdateDownloadRequestProgress(
+            job.Id, remoteJobId, "downloading", null, 40, null);
+
         var deadline = DateTimeOffset.UtcNow.AddMinutes(20);
         while (DateTimeOffset.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
@@ -149,6 +182,19 @@ public sealed class DownloadQueue : BackgroundService
             job.Error = status.Error;
             job.UpdatedAt = DateTimeOffset.UtcNow;
             _config.SaveDownloadJob(job);
+            _config.UpdateDownloadRequestProgress(
+                job.Id,
+                remoteJobId,
+                job.Status,
+                job.Error,
+                job.Status switch
+                {
+                    "completed" => 100,
+                    "failed" => 0,
+                    "downloading" => 65,
+                    _ => 15,
+                },
+                job.Status == "completed" ? DateTimeOffset.UtcNow : null);
             if (job.Status is "completed" or "failed")
             {
                 return;
@@ -160,6 +206,8 @@ public sealed class DownloadQueue : BackgroundService
         job.Error = "Downloader status polling timed out.";
         job.UpdatedAt = DateTimeOffset.UtcNow;
         _config.SaveDownloadJob(job);
+        _config.UpdateDownloadRequestProgress(
+            job.Id, remoteJobId, "failed", job.Error, 0, null);
     }
 
     private static string NormalizeFormat(string? value)

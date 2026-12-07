@@ -601,4 +601,133 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         });
         Assert.Equal(HttpStatusCode.BadRequest, extZeroSeeds.StatusCode);
     }
+
+    [Fact]
+    public async Task FeatureConfig_Heartbeat_DownloadDiagnostic_AndFullPlaylistPreview_Work()
+    {
+        var serverId = "jf-diag-" + Guid.NewGuid().ToString("N")[..6];
+        var hbRes = await _client.PostAsJsonAsync("/api/v1/servers/heartbeat", new ServerHeartbeatRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Living Room Jellyfin",
+            PluginVersion = "0.2.0",
+        });
+        hbRes.EnsureSuccessStatusCode();
+
+        var status = await _client.GetFromJsonAsync<HubStatusResponse>("/api/v1/status");
+        var srv = Assert.Single(status!.Servers, s => s.ServerId == serverId);
+        Assert.True(srv.IsConnected);
+        Assert.Equal("Living Room Jellyfin", srv.ServerName);
+
+        // Unconfigured MelodyBridge returns configured=false with zero warnings.
+        await _client.PutAsJsonAsync("/api/v1/settings", new AppSettings
+        {
+            DownloaderProvider = "none",
+            SmartQueueEnabled = true,
+            SmartQueueTriggerPercent = 55,
+            SmartQueueBatchSize = 5,
+            SmartQueueFamiliarityMix = 40,
+            SmartShuffleLiveEnabled = true,
+            SmartShuffleInsertInterval = 4,
+            SmartShuffleFamiliarityMix = 30,
+            ListenBrainzUsername = "listener_one",
+        });
+
+        var actUnconfigured = await _client.GetFromJsonAsync<HubDownloadActivityResponse>("/api/v1/activity/downloads");
+        Assert.False(actUnconfigured!.Configured);
+        Assert.Empty(actUnconfigured.Warnings);
+
+        var pluginCfg = await _client.GetFromJsonAsync<HubPluginConfigResponse>($"/api/v1/plugins/{serverId}/config");
+        Assert.True(pluginCfg!.SmartQueueEnabled);
+        Assert.Equal(55, pluginCfg.SmartQueueTriggerPercent);
+        Assert.Equal(5, pluginCfg.SmartQueueBatchSize);
+        Assert.Equal(40, pluginCfg.SmartQueueFamiliarityMix);
+        Assert.True(pluginCfg.SmartShuffleLiveEnabled);
+        Assert.Equal(4, pluginCfg.SmartShuffleInsertInterval);
+        Assert.Equal(30, pluginCfg.SmartShuffleFamiliarityMix);
+
+        // Configure MelodyBridge and seed a >3-minute-old completed download not in library.
+        await _client.PutAsJsonAsync("/api/v1/settings", new AppSettings
+        {
+            DownloaderProvider = "melodybridge",
+            DownloaderUrl = "http://127.0.0.1:1",
+            SmartQueueEnabled = true,
+            AutoPrefetchMissing = true,
+        });
+
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = "dl-missing-1",
+            ServerId = serverId,
+            TrackId = 94,
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            TargetPlaylist = "downloads",
+            RequestedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+            BridgeStatus = "completed",
+            ProgressPercent = 100,
+            CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+        });
+
+        var actMissing = await _client.GetFromJsonAsync<HubDownloadActivityResponse>("/api/v1/activity/downloads");
+        Assert.True(actMissing!.Configured);
+        Assert.Equal(1, actMissing.MissingInLibraryCount);
+        Assert.Contains(actMissing.Warnings, w => w.Code == "missing_in_library");
+
+        // Syncing that track clears the missing-in-library warning.
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "jf-94", Artist = "Daft Punk", Title = "One More Time" },
+            ],
+        });
+
+        var actSynced = await _client.GetFromJsonAsync<HubDownloadActivityResponse>("/api/v1/activity/downloads");
+        Assert.Equal(0, actSynced!.MissingInLibraryCount);
+        Assert.DoesNotContain(actSynced.Warnings, w => w.Code == "missing_in_library");
+
+        // Playlist Extend & Smart Shuffle preview returns COMPLETE proposedNewTracks.
+        await _client.PostAsJsonAsync("/api/v1/playlists/sync", new HubPlaylistsSyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Playlists =
+            [
+                new HubPlaylistSyncItem
+                {
+                    PlaylistId = "pl-full",
+                    Name = "Full Preview List",
+                    Tracks =
+                    [
+                        new HubPlaylistTrackInput { ServerItemId = "jf-94", TrackId = 94, Artist = "Daft Punk", Title = "One More Time" },
+                    ],
+                },
+            ],
+        });
+
+        var previewRes = await _client.PostAsJsonAsync("/api/v1/playlists/extend", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-full",
+            Limit = 15,
+            PreviewOnly = true,
+        });
+        previewRes.EnsureSuccessStatusCode();
+        var preview = await previewRes.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+        Assert.True(preview!.PreviewOnly);
+        Assert.Equal(1, preview.OriginalCount);
+        Assert.Equal(preview.NewCount, preview.ProposedNewTracks.Count);
+        Assert.True(preview.ProposedNewTracks.Count >= 10);
+        Assert.All(preview.ProposedNewTracks, t =>
+        {
+            Assert.True(t.IsNew);
+            Assert.NotNull(t.MatchScore);
+            Assert.False(string.IsNullOrWhiteSpace(t.Reason));
+        });
+    }
 }

@@ -107,6 +107,10 @@ public sealed class RecommendationResponse
     public long? SeedTrackId { get; init; }
     public int Count { get; init; }
     public int? Clusters { get; init; }
+    public int FamiliarityMix { get; init; }
+    public int InLibraryCount { get; init; }
+    public int DiscoveryCount { get; init; }
+    public string? MixNote { get; init; }
     public List<RecommendationItem> Items { get; init; } = new();
     public List<DailyMixResult> Mixes { get; init; } = new();
     public List<string> Warnings { get; init; } = new();

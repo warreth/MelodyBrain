@@ -23,8 +23,15 @@ public sealed class AppSettings
     public int FamiliarityMix { get; set; } = 60;
     public bool AutoPrefetchMissing { get; set; }
     public int AutoPrefetchDailyLimit { get; set; } = 20;
+    public bool SmartQueueEnabled { get; set; }
+    public int SmartQueueTriggerPercent { get; set; } = 50;
+    public int SmartQueueBatchSize { get; set; } = 4;
+    public int SmartQueueFamiliarityMix { get; set; } = 50;
+    public bool SmartShuffleLiveEnabled { get; set; }
     public int SmartShuffleInsertEvery { get; set; } = 3;
+    public int? SmartShuffleInsertInterval { get; set; }
     public int SmartShuffleFamiliarityMix { get; set; } = 60;
+    public string? ListenBrainzUsername { get; set; }
 }
 
 public sealed class SettingsResponse
@@ -45,8 +52,15 @@ public sealed class SettingsResponse
     public int FamiliarityMix { get; init; } = 60;
     public bool AutoPrefetchMissing { get; init; }
     public int AutoPrefetchDailyLimit { get; init; } = 20;
+    public bool SmartQueueEnabled { get; init; }
+    public int SmartQueueTriggerPercent { get; init; } = 50;
+    public int SmartQueueBatchSize { get; init; } = 4;
+    public int SmartQueueFamiliarityMix { get; init; } = 50;
+    public bool SmartShuffleLiveEnabled { get; init; }
     public int SmartShuffleInsertEvery { get; init; } = 3;
+    public int SmartShuffleInsertInterval { get; init; } = 3;
     public int SmartShuffleFamiliarityMix { get; init; } = 60;
+    public string? ListenBrainzUsername { get; init; }
 
     public static SettingsResponse From(AppSettings settings) => new()
     {
@@ -66,8 +80,15 @@ public sealed class SettingsResponse
         FamiliarityMix = settings.FamiliarityMix,
         AutoPrefetchMissing = settings.AutoPrefetchMissing,
         AutoPrefetchDailyLimit = settings.AutoPrefetchDailyLimit,
+        SmartQueueEnabled = settings.SmartQueueEnabled,
+        SmartQueueTriggerPercent = settings.SmartQueueTriggerPercent,
+        SmartQueueBatchSize = settings.SmartQueueBatchSize,
+        SmartQueueFamiliarityMix = settings.SmartQueueFamiliarityMix,
+        SmartShuffleLiveEnabled = settings.SmartShuffleLiveEnabled,
         SmartShuffleInsertEvery = settings.SmartShuffleInsertEvery,
+        SmartShuffleInsertInterval = settings.SmartShuffleInsertEvery,
         SmartShuffleFamiliarityMix = settings.SmartShuffleFamiliarityMix,
+        ListenBrainzUsername = settings.ListenBrainzUsername,
     };
 }
 

@@ -385,6 +385,83 @@ public sealed class PersonalRerankerTests : IDisposable
         }
     }
 
+    [Fact]
+    public void FamiliarityMix_FiftyPercent_InterleavesAndBalancesPools()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var tracks = snapshot.GetPopularTracks(40).Select(track => track.TrackId).ToArray();
+        var candidates = tracks.Select((id, index) => new RerankCandidate(
+            snapshot.GetTrack(id)!,
+            snapshot.GetTrackVector(id),
+            0.85 - index * 0.005,
+            index % 2 == 0,
+            "radio")).ToList();
+
+        var zero = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest { Limit = 20, FamiliarityMix = 0, UsePersonalization = false, LibrarySynced = true });
+        Assert.Equal(20, zero.Items.Take(20).Count());
+        Assert.Equal(0, zero.Items.Take(20).Count(i => i.InLibrary));
+
+        var hundred = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest { Limit = 20, FamiliarityMix = 100, UsePersonalization = false, LibrarySynced = true });
+        Assert.Equal(20, hundred.Items.Take(20).Count());
+        Assert.Equal(20, hundred.Items.Take(20).Count(i => i.InLibrary));
+
+        var fifty = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest { Limit = 20, FamiliarityMix = 50, UsePersonalization = false, LibrarySynced = true });
+        var firstTwenty = fifty.Items.Take(20).ToList();
+        Assert.Equal(10, firstTwenty.Count(i => i.InLibrary));
+        Assert.Equal(10, firstTwenty.Count(i => !i.InLibrary));
+        Assert.Equal(10, fifty.MixInfo.InLibraryCount);
+        Assert.Equal(10, fifty.MixInfo.DiscoveryCount);
+        Assert.Null(fifty.MixInfo.MixNote);
+
+        // Verify interleaved (not all 10 library tracks front-loaded).
+        Assert.Contains(firstTwenty.Take(4), i => !i.InLibrary);
+        Assert.Contains(firstTwenty.Take(4), i => i.InLibrary);
+    }
+
+    [Fact]
+    public void FamiliarityMix_ShortLibrary_FillsRemainingAndSetsMixNote_AndRespectsRelevanceFloor()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var tracks = snapshot.GetPopularTracks(25).Select(track => track.TrackId).ToArray();
+        var candidates = tracks.Select((id, index) => new RerankCandidate(
+            snapshot.GetTrack(id)!,
+            snapshot.GetTrackVector(id),
+            index < 3 ? 0.85 : (index < 20 ? 0.70 : 0.05),
+            index < 3 || index >= 20,
+            "radio")).ToList();
+
+        var outcome = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest { Limit = 10, FamiliarityMix = 50, UsePersonalization = false, LibrarySynced = true });
+
+        var firstTen = outcome.Items.Take(10).ToList();
+        Assert.Equal(3, firstTen.Count(i => i.InLibrary));
+        Assert.Equal(7, firstTen.Count(i => !i.InLibrary));
+        Assert.DoesNotContain(firstTen, i => i.RawScore < 0.2);
+        Assert.NotNull(outcome.MixInfo.MixNote);
+        Assert.Contains("Library has 3 matching tracks", outcome.MixInfo.MixNote!);
+
+        var noLib = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest { Limit = 10, FamiliarityMix = 50, UsePersonalization = false, LibrarySynced = false });
+        Assert.Equal(0, noLib.MixInfo.InLibraryCount);
+        Assert.Equal(10, noLib.MixInfo.DiscoveryCount);
+        Assert.Contains("No library synced yet", noLib.MixInfo.MixNote!);
+    }
+
     private static List<RerankCandidate> Candidates(
         BrainSnapshot snapshot,
         IReadOnlyList<long> ids) =>

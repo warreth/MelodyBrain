@@ -18,8 +18,75 @@ public sealed class RegisteredServerDto
     public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
     public DateTimeOffset LastSeenAt { get; init; }
     public int SyncedTrackCount { get; init; }
+    public int SyncedTracks { get; init; }
     public int MatchedTrackCount { get; init; }
     public int PlaylistCount { get; init; }
+    public bool IsConnected { get; init; }
+}
+
+public sealed class ServerHeartbeatRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public string? ServerType { get; set; }
+    public string? ServerName { get; set; }
+    public string? PluginVersion { get; set; }
+}
+
+public sealed class HubPluginConfigResponse
+{
+    public string ServerId { get; init; } = string.Empty;
+    public bool SmartQueueEnabled { get; init; }
+    public int SmartQueueTriggerPercent { get; init; } = 50;
+    public int SmartQueueBatchSize { get; init; } = 4;
+    public int SmartQueueFamiliarityMix { get; init; } = 50;
+    public bool SmartShuffleLiveEnabled { get; init; }
+    public int SmartShuffleInsertInterval { get; init; } = 3;
+    public int SmartShuffleFamiliarityMix { get; init; } = 60;
+    public bool PersonalizationEnabled { get; init; } = true;
+    public bool AutoDownloadMissingEnabled { get; init; }
+    public int AutoDownloadDailyLimit { get; init; } = 20;
+    public int PollIntervalSeconds { get; init; } = 60;
+}
+
+public sealed class HubDiagnosticWarningDto
+{
+    public string Code { get; init; } = string.Empty;
+    public string Severity { get; init; } = "warning";
+    public string Message { get; init; } = string.Empty;
+    public int Count { get; init; }
+}
+
+public sealed class HubDownloadActivityItemDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string? ServerId { get; init; }
+    public long? TrackId { get; init; }
+    public string? TrackMbid { get; init; }
+    public string Artist { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string? TargetPlaylist { get; init; }
+    public string Status { get; init; } = "queued";
+    public int ProgressPercent { get; init; }
+    public string? Error { get; init; }
+    public DateTimeOffset RequestedAt { get; init; }
+    public DateTimeOffset? CompletedAt { get; init; }
+    public DateTimeOffset? AppearedInLibraryAt { get; init; }
+    public bool MissingInLibrary { get; init; }
+}
+
+public sealed class HubDownloadActivityResponse
+{
+    public bool Configured { get; init; }
+    public bool Reachable { get; init; }
+    public int ActiveCount { get; init; }
+    public int QueuedCount { get; init; }
+    public int DownloadingCount { get; init; }
+    public int CompletedCount { get; init; }
+    public int FailedCount { get; init; }
+    public int WaitingForLibraryCount { get; init; }
+    public int MissingInLibraryCount { get; init; }
+    public List<HubDiagnosticWarningDto> Warnings { get; init; } = new();
+    public List<HubDownloadActivityItemDto> Items { get; init; } = new();
 }
 
 public sealed class HubStatusResponse
@@ -171,6 +238,10 @@ public sealed class HubSimilarResponse
     public string? SeedMethod { get; init; }
     public long? SeedTrackId { get; init; }
     public int Count { get; init; }
+    public int FamiliarityMix { get; init; }
+    public int InLibraryCount { get; init; }
+    public int DiscoveryCount { get; init; }
+    public string? MixNote { get; init; }
     public int PrefetchQueued { get; init; }
     public List<HubRecommendItemDto> Items { get; init; } = new();
     public List<string> Warnings { get; init; } = new();
@@ -204,6 +275,10 @@ public sealed class HubMixResponse
     public string Type { get; init; } = string.Empty;
     public MelodyBrain.Api.Models.ModelInfo Model { get; init; } = default!;
     public int Count { get; init; }
+    public int FamiliarityMix { get; init; }
+    public int InLibraryCount { get; init; }
+    public int DiscoveryCount { get; init; }
+    public string? MixNote { get; init; }
     public List<HubRecommendItemDto> Items { get; init; } = new();
     public List<HubDailyMixDto> Mixes { get; init; } = new();
     public List<string> Warnings { get; init; } = new();
@@ -235,7 +310,10 @@ public sealed class HubPlaylistActionTrackDto
     public string Artist { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
     public string Source { get; init; } = "existing";
+    public bool IsNew { get; init; }
     public bool InLibrary { get; init; }
+    public bool WillDownload { get; init; }
+    public double? MatchScore { get; init; }
     public int? MatchPercent { get; init; }
     public string? Reason { get; init; }
 }
@@ -253,11 +331,16 @@ public sealed class HubPlaylistActionResponse
     public string OriginalPlaylistName { get; init; } = string.Empty;
     public string TargetPlaylistId { get; init; } = string.Empty;
     public string TargetPlaylistName { get; init; } = string.Empty;
+    public int OriginalCount { get; init; }
+    public int NewCount { get; init; }
+    public int InLibraryNewCount { get; init; }
+    public int MissingNewCount { get; init; }
     public int DownloadsQueued { get; init; }
     public List<string> DownloadJobIds { get; init; } = new();
     public List<HubPlaylistActionTrackDto> ExistingTracks { get; init; } = new();
     public List<HubPlaylistActionTrackDto> AddedTracks { get; init; } = new();
     public List<HubPlaylistActionTrackDto> MissingTracks { get; init; } = new();
+    public List<HubPlaylistActionTrackDto> ProposedNewTracks { get; init; } = new();
     public List<HubPlaylistActionTrackDto> ResultTracks { get; init; } = new();
 }
 

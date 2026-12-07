@@ -40,6 +40,25 @@ public sealed record StoredPlaylistDetail(
     DateTimeOffset UpdatedAt,
     IReadOnlyList<StoredPlaylistTrack> Tracks);
 
+public sealed class DownloadRequestRecord
+{
+    public string Id { get; init; } = string.Empty;
+    public string? ServerId { get; init; }
+    public long? TrackId { get; init; }
+    public string? TrackMbid { get; init; }
+    public string? Isrc { get; init; }
+    public string Artist { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string? TargetPlaylist { get; init; }
+    public string? RemoteJobId { get; set; }
+    public DateTimeOffset RequestedAt { get; init; } = DateTimeOffset.UtcNow;
+    public string BridgeStatus { get; set; } = "queued";
+    public string? BridgeError { get; set; }
+    public int ProgressPercent { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public DateTimeOffset? AppearedInLibraryAt { get; set; }
+}
+
 public sealed partial class AppConfigStore
 {
     private static void InitializeHubTables(SqliteConnection connection)
@@ -131,6 +150,27 @@ public sealed partial class AppConfigStore
             );
             CREATE INDEX IF NOT EXISTS idx_plugin_pending_server_status
                 ON plugin_pending_actions(server_id, status, created_at);
+            CREATE TABLE IF NOT EXISTS download_requests (
+                id TEXT PRIMARY KEY,
+                server_id TEXT,
+                track_id INTEGER,
+                track_mbid TEXT,
+                isrc TEXT,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                target_playlist TEXT,
+                remote_job_id TEXT,
+                requested_at TEXT NOT NULL,
+                bridge_status TEXT NOT NULL,
+                bridge_error TEXT,
+                progress_percent INTEGER NOT NULL DEFAULT 0,
+                completed_at TEXT,
+                appeared_in_library_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_download_requests_requested
+                ON download_requests(requested_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_download_requests_status
+                ON download_requests(bridge_status, appeared_in_library_at);
             """;
         command.ExecuteNonQuery();
 
@@ -236,6 +276,8 @@ public sealed partial class AppConfigStore
             {
                 caps = Array.Empty<string>();
             }
+            var lastSeen = ParseTime(reader.GetString(5));
+            var syncedTracks = reader.GetInt32(6);
             list.Add(new RegisteredServerDto
             {
                 ServerId = reader.GetString(0),
@@ -243,10 +285,12 @@ public sealed partial class AppConfigStore
                 ServerName = reader.GetString(2),
                 PluginVersion = reader.IsDBNull(3) ? null : reader.GetString(3),
                 Capabilities = caps,
-                LastSeenAt = ParseTime(reader.GetString(5)),
-                SyncedTrackCount = reader.GetInt32(6),
+                LastSeenAt = lastSeen,
+                SyncedTrackCount = syncedTracks,
+                SyncedTracks = syncedTracks,
                 MatchedTrackCount = reader.GetInt32(7),
                 PlaylistCount = reader.GetInt32(8),
+                IsConnected = lastSeen >= DateTimeOffset.UtcNow.AddMinutes(-10),
             });
         }
         return list;
@@ -1327,5 +1371,181 @@ public sealed partial class AppConfigStore
             command.Parameters.AddWithValue("$value", latestUnixSeconds.ToString(CultureInfo.InvariantCulture));
             command.ExecuteNonQuery();
         }
+    }
+
+    public void UpsertDownloadRequest(DownloadRequestRecord record)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO download_requests(
+                    id, server_id, track_id, track_mbid, isrc, artist, title,
+                    target_playlist, remote_job_id, requested_at, bridge_status,
+                    bridge_error, progress_percent, completed_at, appeared_in_library_at)
+                VALUES ($id, $serverId, $trackId, $trackMbid, $isrc, $artist, $title,
+                    $targetPlaylist, $remoteJobId, $requestedAt, $status,
+                    $error, $progress, $completedAt, $appearedAt)
+                ON CONFLICT(id) DO UPDATE SET
+                    server_id = COALESCE(excluded.server_id, download_requests.server_id),
+                    remote_job_id = COALESCE(excluded.remote_job_id, download_requests.remote_job_id),
+                    bridge_status = excluded.bridge_status,
+                    bridge_error = excluded.bridge_error,
+                    progress_percent = excluded.progress_percent,
+                    completed_at = COALESCE(download_requests.completed_at, excluded.completed_at),
+                    appeared_in_library_at = COALESCE(download_requests.appeared_in_library_at, excluded.appeared_in_library_at)
+                """;
+            command.Parameters.AddWithValue("$id", record.Id);
+            command.Parameters.AddWithValue("$serverId", (object?)record.ServerId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$trackId", (object?)record.TrackId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$trackMbid", (object?)record.TrackMbid ?? DBNull.Value);
+            command.Parameters.AddWithValue("$isrc", (object?)record.Isrc ?? DBNull.Value);
+            command.Parameters.AddWithValue("$artist", record.Artist);
+            command.Parameters.AddWithValue("$title", record.Title);
+            command.Parameters.AddWithValue("$targetPlaylist", (object?)record.TargetPlaylist ?? DBNull.Value);
+            command.Parameters.AddWithValue("$remoteJobId", (object?)record.RemoteJobId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$requestedAt", record.RequestedAt.ToString("O", CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("$status", record.BridgeStatus);
+            command.Parameters.AddWithValue("$error", (object?)record.BridgeError ?? DBNull.Value);
+            command.Parameters.AddWithValue("$progress", record.ProgressPercent);
+            command.Parameters.AddWithValue("$completedAt", record.CompletedAt?.ToString("O", CultureInfo.InvariantCulture) ?? (object)DBNull.Value);
+            command.Parameters.AddWithValue("$appearedAt", record.AppearedInLibraryAt?.ToString("O", CultureInfo.InvariantCulture) ?? (object)DBNull.Value);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void UpdateDownloadRequestProgress(
+        string id,
+        string? remoteJobId,
+        string bridgeStatus,
+        string? bridgeError,
+        int progressPercent,
+        DateTimeOffset? completedAt)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE download_requests
+                SET remote_job_id = COALESCE($remoteJobId, remote_job_id),
+                    bridge_status = $status,
+                    bridge_error = $error,
+                    progress_percent = $progress,
+                    completed_at = COALESCE(completed_at, $completedAt)
+                WHERE id = $id
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$remoteJobId", (object?)remoteJobId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$status", bridgeStatus);
+            command.Parameters.AddWithValue("$error", (object?)bridgeError ?? DBNull.Value);
+            command.Parameters.AddWithValue("$progress", Math.Clamp(progressPercent, 0, 100));
+            command.Parameters.AddWithValue("$completedAt", completedAt?.ToString("O", CultureInfo.InvariantCulture) ?? (object)DBNull.Value);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public IReadOnlyList<DownloadRequestRecord> ListRecentDownloadRequests(int limit = 50)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, server_id, track_id, track_mbid, isrc, artist, title,
+                   target_playlist, remote_job_id, requested_at, bridge_status,
+                   bridge_error, progress_percent, completed_at, appeared_in_library_at
+            FROM download_requests
+            ORDER BY requested_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 200));
+        using var reader = command.ExecuteReader();
+        var list = new List<DownloadRequestRecord>();
+        while (reader.Read())
+        {
+            list.Add(new DownloadRequestRecord
+            {
+                Id = reader.GetString(0),
+                ServerId = reader.IsDBNull(1) ? null : reader.GetString(1),
+                TrackId = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                TrackMbid = reader.IsDBNull(3) ? null : reader.GetString(3),
+                Isrc = reader.IsDBNull(4) ? null : reader.GetString(4),
+                Artist = reader.GetString(5),
+                Title = reader.GetString(6),
+                TargetPlaylist = reader.IsDBNull(7) ? null : reader.GetString(7),
+                RemoteJobId = reader.IsDBNull(8) ? null : reader.GetString(8),
+                RequestedAt = ParseTime(reader.GetString(9)),
+                BridgeStatus = reader.GetString(10),
+                BridgeError = reader.IsDBNull(11) ? null : reader.GetString(11),
+                ProgressPercent = reader.GetInt32(12),
+                CompletedAt = reader.IsDBNull(13) ? null : ParseTime(reader.GetString(13)),
+                AppearedInLibraryAt = reader.IsDBNull(14) ? null : ParseTime(reader.GetString(14)),
+            });
+        }
+        return list;
+    }
+
+    public int MarkAppearedDownloadRequests(DateTimeOffset now)
+    {
+        var pending = ListRecentDownloadRequests(200)
+            .Where(r => string.Equals(r.BridgeStatus, "completed", StringComparison.OrdinalIgnoreCase)
+                        && r.AppearedInLibraryAt is null)
+            .ToList();
+        if (pending.Count == 0)
+        {
+            return 0;
+        }
+
+        var updated = 0;
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var mapCmd = connection.CreateCommand();
+            mapCmd.CommandText = "SELECT server_id, track_id, recording_mbid, isrc, artist, title FROM server_library_map";
+            var libraryRows = new List<(string ServerId, long? TrackId, string? Mbid, string? Isrc, string ArtistKey, string TitleKey)>();
+            using (var reader = mapCmd.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    libraryRows.Add((
+                        reader.GetString(0),
+                        reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                        reader.IsDBNull(2) ? null : reader.GetString(2),
+                        reader.IsDBNull(3) ? null : reader.GetString(3),
+                        TextNormalizer.PrimaryArtistKey(reader.GetString(4)),
+                        TextNormalizer.Normalize(reader.GetString(5))));
+                }
+            }
+            if (libraryRows.Count == 0)
+            {
+                return 0;
+            }
+
+            var nowText = now.ToString("O", CultureInfo.InvariantCulture);
+            using var updateCmd = connection.CreateCommand();
+            updateCmd.CommandText = "UPDATE download_requests SET appeared_in_library_at = $at WHERE id = $id";
+            var pAt = updateCmd.Parameters.Add("$at", SqliteType.Text);
+            var pId = updateCmd.Parameters.Add("$id", SqliteType.Text);
+
+            foreach (var req in pending)
+            {
+                var reqArtist = TextNormalizer.PrimaryArtistKey(req.Artist);
+                var reqTitle = TextNormalizer.Normalize(req.Title);
+                var found = libraryRows.Any(lib =>
+                    (string.IsNullOrWhiteSpace(req.ServerId) || string.Equals(lib.ServerId, req.ServerId, StringComparison.Ordinal))
+                    && ((req.TrackId is not null && lib.TrackId == req.TrackId)
+                        || (!string.IsNullOrWhiteSpace(req.TrackMbid) && string.Equals(lib.Mbid, req.TrackMbid, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrWhiteSpace(req.Isrc) && string.Equals(lib.Isrc, req.Isrc, StringComparison.OrdinalIgnoreCase))
+                        || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist && lib.TitleKey == reqTitle)));
+                if (found)
+                {
+                    pAt.Value = nowText;
+                    pId.Value = req.Id;
+                    updateCmd.ExecuteNonQuery();
+                    updated++;
+                }
+            }
+        }
+        return updated;
     }
 }

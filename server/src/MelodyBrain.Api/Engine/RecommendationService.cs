@@ -71,6 +71,7 @@ public sealed class RecommendationService
                 options),
             options,
             warnings);
+        ScoreCalibration.ApplyDisplaySpread(items);
         return BuildResponse("radio", snapshot, seeds, items, options, stopwatch, warnings, null);
     }
 
@@ -124,6 +125,7 @@ public sealed class RecommendationService
             () => ApplyPersonalization(snapshot, GatherClusters(350), options),
             options,
             warnings);
+        ScoreCalibration.ApplyDisplaySpread(items);
         return BuildResponse(
             "playlist-extend", snapshot, seeds, items, options, stopwatch, warnings, kmeans.Clusters);
     }
@@ -174,6 +176,7 @@ public sealed class RecommendationService
                 options),
             options,
             warnings);
+        ScoreCalibration.ApplyDisplaySpread(items);
         return BuildResponse(
             "discover-weekly", snapshot, Array.Empty<ResolvedSeed>(), items, options, stopwatch, warnings, null);
     }
@@ -288,6 +291,7 @@ public sealed class RecommendationService
                 warnings);
 
             var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
+            ScoreCalibration.ApplyDisplaySpread(merged);
             var mix = new DailyMixResult
             {
                 Name = $"Daily Mix {cluster + 1}",
@@ -894,6 +898,7 @@ public sealed class RecommendationService
             Tags = candidate.Track.Tags,
             Score = calibrated,
             MatchPercent = ScoreCalibration.ToMatchPercent(calibrated),
+            RawScore = candidate.Score,
             InLibrary = candidate.InLibrary,
             Reason = candidate.Reason,
         };
@@ -912,6 +917,201 @@ public sealed class RecommendationService
             }
         }
         return result;
+    }
+
+    public PathResponse FindPath(
+        SeedInput startSeed,
+        SeedInput endSeed,
+        int maxSteps = 15,
+        IReadOnlyCollection<long>? allowedTrackIds = null)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var startResolved = _resolver.Resolve(snapshot, startSeed)
+            ?? throw new RecommendationException($"Could not resolve start track: {DescribeSeed(startSeed)}", 404);
+        var endResolved = _resolver.Resolve(snapshot, endSeed)
+            ?? throw new RecommendationException($"Could not resolve end track: {DescribeSeed(endSeed)}", 404);
+
+        var startTrack = startResolved.Track
+            ?? throw new RecommendationException($"Start seed must match a catalog track: {DescribeSeed(startSeed)}", 404);
+        var endTrack = endResolved.Track
+            ?? throw new RecommendationException($"End seed must match a catalog track: {DescribeSeed(endSeed)}", 404);
+
+        var allowedSet = allowedTrackIds is { Count: > 0 }
+            ? new HashSet<long>(allowedTrackIds)
+            : null;
+        return FindPathOnSnapshot(snapshot, startTrack, startResolved.Vector, endTrack, endResolved.Vector, maxSteps, allowedSet, stopwatch);
+    }
+
+    internal static PathResponse FindPathOnSnapshot(
+        BrainSnapshot snapshot,
+        TrackRecord startTrack,
+        sbyte[] startVector,
+        TrackRecord endTrack,
+        sbyte[] endVector,
+        int maxSteps,
+        HashSet<long>? allowedSet,
+        Stopwatch stopwatch)
+    {
+        var clampedSteps = Math.Clamp(maxSteps, 2, 50);
+        var steps = new List<PathStep>
+        {
+            new()
+            {
+                TrackId = startTrack.TrackId,
+                RecordingMbid = startTrack.RecordingMbid,
+                Isrc = startTrack.Isrc,
+                ArtistName = startTrack.ArtistName,
+                Title = startTrack.Title,
+                Distance = 0.0,
+            },
+        };
+
+        if (startTrack.TrackId == endTrack.TrackId)
+        {
+            return new PathResponse
+            {
+                Path = steps,
+                TotalDistance = 0.0,
+                ElapsedMs = stopwatch.ElapsedMilliseconds,
+            };
+        }
+
+        var used = new HashSet<long> { startTrack.TrackId, endTrack.TrackId };
+        var artistCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            [DiversityKey(startTrack)] = 1,
+        };
+        var prevArtistKey = DiversityKey(startTrack);
+        var prevVector = startVector;
+        var totalDistance = 0.0;
+        var intermediateCount = Math.Max(0, clampedSteps - 2);
+
+        List<long>? libraryPool = allowedSet is not null
+            ? allowedSet.Where(id => id != startTrack.TrackId && id != endTrack.TrackId).Take(5000).ToList()
+            : null;
+
+        for (var k = 1; k <= intermediateCount; k++)
+        {
+            var t = k / (double)(clampedSteps - 1);
+            var targetVec = InterpolateQuantize(startVector, endVector, t);
+
+            IReadOnlyList<long> candidateIds = libraryPool is not null
+                ? libraryPool
+                : snapshot.SearchTracks(targetVec, 120).Select(h => (long)h.Key).ToList();
+
+            var poolIds = candidateIds.Where(id => !used.Contains(id)).Take(120).ToList();
+            if (poolIds.Count == 0)
+            {
+                break;
+            }
+            var tracksById = snapshot.GetTracksByIds(poolIds);
+
+            TrackRecord? bestTrack = null;
+            sbyte[]? bestVec = null;
+            var bestBlend = double.NegativeInfinity;
+
+            foreach (var pass in new[] { false, true })
+            {
+                foreach (var tid in poolIds)
+                {
+                    if (!tracksById.TryGetValue(tid, out var tr))
+                    {
+                        continue;
+                    }
+                    var artistKey = DiversityKey(tr);
+                    if (!pass)
+                    {
+                        if (artistKey == prevArtistKey || artistCounts.GetValueOrDefault(artistKey) >= 2)
+                        {
+                            continue;
+                        }
+                    }
+                    var vec = snapshot.GetTrackVector(tid);
+                    if (vec is null || vec.Length == 0)
+                    {
+                        continue;
+                    }
+                    var toTarget = KMeans.Cosine(targetVec, vec);
+                    var fromPrev = KMeans.Cosine(prevVector, vec);
+                    var blend = 0.65 * toTarget + 0.35 * fromPrev;
+                    if (blend > bestBlend)
+                    {
+                        bestBlend = blend;
+                        bestTrack = tr;
+                        bestVec = vec;
+                    }
+                }
+                if (bestTrack is not null)
+                {
+                    break;
+                }
+            }
+
+            if (bestTrack is null || bestVec is null)
+            {
+                break;
+            }
+
+            var dist = Math.Round(Math.Clamp(1.0 - KMeans.Cosine(prevVector, bestVec), 0.0, 2.0), 4);
+            totalDistance += dist;
+            used.Add(bestTrack.TrackId);
+            var chosenArtistKey = DiversityKey(bestTrack);
+            artistCounts[chosenArtistKey] = artistCounts.GetValueOrDefault(chosenArtistKey) + 1;
+            prevArtistKey = chosenArtistKey;
+            prevVector = bestVec;
+
+            steps.Add(new PathStep
+            {
+                TrackId = bestTrack.TrackId,
+                RecordingMbid = bestTrack.RecordingMbid,
+                Isrc = bestTrack.Isrc,
+                ArtistName = bestTrack.ArtistName,
+                Title = bestTrack.Title,
+                Distance = dist,
+            });
+        }
+
+        var finalDist = Math.Round(Math.Clamp(1.0 - KMeans.Cosine(prevVector, endVector), 0.0, 2.0), 4);
+        totalDistance += finalDist;
+        steps.Add(new PathStep
+        {
+            TrackId = endTrack.TrackId,
+            RecordingMbid = endTrack.RecordingMbid,
+            Isrc = endTrack.Isrc,
+            ArtistName = endTrack.ArtistName,
+            Title = endTrack.Title,
+            Distance = finalDist,
+        });
+
+        return new PathResponse
+        {
+            Path = steps,
+            TotalDistance = Math.Round(totalDistance, 4),
+            ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    private static sbyte[] InterpolateQuantize(sbyte[] start, sbyte[] end, double t)
+    {
+        var len = Math.Min(start.Length, end.Length);
+        var tmp = new double[len];
+        var normSq = 0.0;
+        for (var i = 0; i < len; i++)
+        {
+            var v = (1.0 - t) * start[i] + t * end[i];
+            tmp[i] = v;
+            normSq += v * v;
+        }
+        var norm = Math.Sqrt(normSq);
+        var quantized = new sbyte[len];
+        var scale = norm > 1e-6 ? 127.0 / norm : 1.0;
+        for (var i = 0; i < len; i++)
+        {
+            quantized[i] = (sbyte)Math.Clamp((int)Math.Round(tmp[i] * scale), -127, 127);
+        }
+        return quantized;
     }
 
     private static RecommendationResponse BuildResponse(

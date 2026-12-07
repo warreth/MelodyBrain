@@ -2,6 +2,7 @@ namespace MelodyBrain.Api.Models;
 
 public sealed class SeedInput
 {
+    public string? ServerItemId { get; set; }
     public long? TrackId { get; set; }
     public string? Mbid { get; set; }
     public string? Isrc { get; set; }
@@ -85,10 +86,29 @@ public sealed class RecommendationItem
     public int? ReleaseYear { get; init; }
     public double Popularity { get; init; }
     public string? Tags { get; init; }
-    public double Score { get; init; }
-    public int MatchPercent { get; init; }
+    public double Score { get; set; }
+    public int MatchPercent { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal double RawScore { get; init; }
     public bool InLibrary { get; init; }
     public string Reason { get; init; } = "radio";
+}
+
+public sealed record PathStep
+{
+    public long TrackId { get; init; }
+    public string? RecordingMbid { get; init; }
+    public string? Isrc { get; init; }
+    public string ArtistName { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public double Distance { get; init; }
+}
+
+public sealed class PathResponse
+{
+    public List<PathStep> Path { get; init; } = new();
+    public double TotalDistance { get; init; }
+    public long ElapsedMs { get; init; }
 }
 
 public sealed class DailyMixResult

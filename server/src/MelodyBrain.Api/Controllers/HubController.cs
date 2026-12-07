@@ -229,6 +229,13 @@ public sealed class HubController : ControllerBase
     public ActionResult<HubSimilarResponse> RecommendSimilar([FromBody] HubSimilarRequest request) =>
         Ok(_hub.RecommendSimilar(request));
 
+    [HttpPost("recommend/path")]
+    [ProducesResponseType(typeof(HubPathResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<HubPathResponse> RecommendPath([FromBody] HubPathRequest request) =>
+        Ok(_hub.RecommendPath(request));
+
     [HttpPost("recommend/mix")]
     [ProducesResponseType(typeof(HubMixResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

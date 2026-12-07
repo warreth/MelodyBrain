@@ -730,4 +730,104 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
             Assert.False(string.IsNullOrWhiteSpace(t.Reason));
         });
     }
+
+    [Fact]
+    public async Task RecommendPath_MatchScoreSpread_AndSmartShufflePreviewResultCount_Work()
+    {
+        var serverId = "path-srv-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "navidrome",
+            ServerName = "Path Test Navidrome",
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "nd-94", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "nd-95", Artist = "Daft Punk", Title = "Digital Love" },
+                new HubLibraryItemInput { ServerItemId = "nd-96", Artist = "Kavinsky", Title = "Nightcall" },
+                new HubLibraryItemInput { ServerItemId = "nd-97", Artist = "Justice", Title = "D.A.N.C.E." },
+                new HubLibraryItemInput { ServerItemId = "nd-98", Artist = "Parcels", Title = "Tieduprightnow" },
+                new HubLibraryItemInput { ServerItemId = "nd-100", Artist = "Massive Attack", Title = "Teardrop" },
+            ],
+        });
+
+        // 1. Score spread across distinct similarities (not flat plateau)
+        var simRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            SeedTrackId = 94,
+            LibraryOnly = false,
+            IncludeMissing = true,
+            Limit = 10,
+        });
+        simRes.EnsureSuccessStatusCode();
+        var sim = await simRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(sim);
+        Assert.True(sim!.Items.Count >= 5);
+        Assert.True(
+            sim.Items.Select(i => i.MatchPercent).Distinct().Count() >= 4,
+            $"Expected varied match percentages, got: {string.Join(", ", sim.Items.Select(i => i.MatchPercent))}");
+
+        // 2. Vector song path constrained to synced library
+        var pathRes = await _client.PostAsJsonAsync("/api/v1/recommend/path", new HubPathRequest
+        {
+            ServerId = serverId,
+            StartTrack = new HubPathTrackInput { ServerItemId = "nd-94" },
+            EndTrack = new HubPathTrackInput { ServerItemId = "nd-100" },
+            MaxSteps = 5,
+            LibraryOnly = true,
+        });
+        pathRes.EnsureSuccessStatusCode();
+        var pathPayload = await pathRes.Content.ReadFromJsonAsync<HubPathResponse>();
+        Assert.NotNull(pathPayload);
+        Assert.Equal("nd-94", pathPayload!.Path[0].ServerItemId);
+        Assert.Equal("One More Time", pathPayload.Path[0].Title);
+        Assert.Equal("nd-100", pathPayload.Path[^1].ServerItemId);
+        Assert.Equal("Teardrop", pathPayload.Path[^1].Title);
+        Assert.InRange(pathPayload.Path.Count, 3, 5);
+        Assert.Equal(pathPayload.Path.Count, pathPayload.Path.Select(p => p.TrackId).Distinct().Count());
+        Assert.All(pathPayload.Path, step => Assert.False(string.IsNullOrWhiteSpace(step.ServerItemId)));
+        Assert.True(pathPayload.TotalDistance > 0);
+
+        // 3. Smart Shuffle preview includes all original + proposed new tracks in ResultTracks
+        await _client.PostAsJsonAsync("/api/v1/playlists/sync", new HubPlaylistsSyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Playlists =
+            [
+                new HubPlaylistSyncItem
+                {
+                    PlaylistId = "pl-ss-full",
+                    Name = "Weekend Mix",
+                    Tracks =
+                    [
+                        new HubPlaylistTrackInput { ServerItemId = "nd-94", TrackId = 94, Artist = "Daft Punk", Title = "One More Time" },
+                        new HubPlaylistTrackInput { ServerItemId = "nd-96", TrackId = 96, Artist = "Kavinsky", Title = "Nightcall" },
+                    ],
+                },
+            ],
+        });
+
+        var shufflePreviewRes = await _client.PostAsJsonAsync("/api/v1/playlists/smart-shuffle", new HubPlaylistActionRequest
+        {
+            ServerId = serverId,
+            PlaylistId = "pl-ss-full",
+            Limit = 6,
+            InsertEvery = 1,
+            PreviewOnly = true,
+        });
+        shufflePreviewRes.EnsureSuccessStatusCode();
+        var shufflePreview = await shufflePreviewRes.Content.ReadFromJsonAsync<HubPlaylistActionResponse>();
+        Assert.NotNull(shufflePreview);
+        Assert.True(shufflePreview!.PreviewOnly);
+        Assert.Equal(shufflePreview.OriginalCount + shufflePreview.NewCount, shufflePreview.ResultTracks.Count);
+        Assert.Equal(shufflePreview.NewCount, shufflePreview.ResultTracks.Count(t => t.IsNew));
+    }
 }

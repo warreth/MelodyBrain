@@ -426,14 +426,37 @@ public sealed class HubService
     {
         var stopwatch = Stopwatch.StartNew();
         var settings = _config.GetSettings();
-        var seeds = new List<SeedInput>(request.Seeds);
+        var rawSeeds = new List<SeedInput>(request.Seeds);
         if (request.Seed is not null)
         {
-            seeds.Add(request.Seed);
+            rawSeeds.Add(request.Seed);
         }
         if (request.SeedTrackId is >= 0)
         {
-            seeds.Add(new SeedInput { TrackId = request.SeedTrackId });
+            rawSeeds.Add(new SeedInput { TrackId = request.SeedTrackId });
+        }
+        var seeds = new List<SeedInput>(rawSeeds.Count);
+        foreach (var seed in rawSeeds)
+        {
+            if (seed.TrackId is null && !string.IsNullOrWhiteSpace(request.ServerId) && !string.IsNullOrWhiteSpace(seed.ServerItemId))
+            {
+                var mapped = _config.FindTrackIdByServerItemId(request.ServerId.Trim(), seed.ServerItemId.Trim());
+                if (mapped is not null)
+                {
+                    seeds.Add(new SeedInput
+                    {
+                        TrackId = mapped.Value,
+                        ServerItemId = seed.ServerItemId,
+                        Mbid = seed.Mbid,
+                        Isrc = seed.Isrc,
+                        Artist = seed.Artist,
+                        Title = seed.Title,
+                        Query = seed.Query,
+                    });
+                    continue;
+                }
+            }
+            seeds.Add(seed);
         }
 
         var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
@@ -501,6 +524,68 @@ public sealed class HubService
             Items = itemsDto,
             Warnings = result.Warnings,
             ElapsedMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+
+    public HubPathResponse RecommendPath(HubPathRequest request)
+    {
+        if (request.StartTrack is null || request.EndTrack is null)
+        {
+            throw new RecommendationException("Both startTrack and endTrack are required.");
+        }
+
+        SeedInput ToSeed(HubPathTrackInput input)
+        {
+            long? mappedTrackId = input.TrackId;
+            if (mappedTrackId is null && !string.IsNullOrWhiteSpace(request.ServerId) && !string.IsNullOrWhiteSpace(input.ServerItemId))
+            {
+                mappedTrackId = _config.FindTrackIdByServerItemId(request.ServerId.Trim(), input.ServerItemId.Trim());
+            }
+            return new SeedInput
+            {
+                TrackId = mappedTrackId,
+                Mbid = input.Mbid,
+                Isrc = input.Isrc,
+                Artist = input.Artist,
+                Title = input.Title,
+                Query = input.Query,
+            };
+        }
+
+        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
+        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        IReadOnlyCollection<long>? allowedIds = request.LibraryOnly && libraryIds.Count > 0
+            ? libraryIds
+            : null;
+        if (request.LibraryOnly && libraryIds.Count == 0 && !string.IsNullOrWhiteSpace(request.ServerId))
+        {
+            throw new RecommendationException("No library tracks have been synced for this server yet.", 400);
+        }
+
+        var result = _recommendations.FindPath(
+            ToSeed(request.StartTrack),
+            ToSeed(request.EndTrack),
+            request.MaxSteps,
+            allowedIds);
+
+        return new HubPathResponse
+        {
+            Path = result.Path.Select(step =>
+            {
+                serverItemMap.TryGetValue(step.TrackId, out var serverItemId);
+                return new HubPathStepDto
+                {
+                    TrackId = step.TrackId,
+                    ServerItemId = serverItemId,
+                    Mbid = step.RecordingMbid,
+                    Isrc = step.Isrc,
+                    Artist = step.ArtistName,
+                    Title = step.Title,
+                    Distance = step.Distance,
+                };
+            }).ToList(),
+            TotalDistance = result.TotalDistance,
+            ElapsedMs = result.ElapsedMs,
         };
     }
 
@@ -744,22 +829,26 @@ public sealed class HubService
                     Source = "original",
                     InLibrary = true,
                 }).ToList());
-            var shuffledAdditions = addedLibrary.Select(t => new SmartShuffleTrack
+            var shuffledAdditions = (request.PreviewOnly ? proposedNew : addedLibrary).Select(t => new SmartShuffleTrack
             {
-                ServerId = t.ServerItemId,
+                ServerId = !string.IsNullOrWhiteSpace(t.ServerItemId) ? t.ServerItemId : $"preview-{t.TrackId}",
                 TrackId = t.TrackId,
                 Title = t.Title,
                 Artist = t.Artist,
                 Source = "recommendation",
-                InLibrary = true,
+                InLibrary = t.InLibrary,
             }).ToList();
             var mixed = SmartShuffleService.Interleave(
                 shuffledOriginal,
                 shuffledAdditions,
                 Math.Clamp(request.InsertEvery, 1, 20));
-            var byServerId = existing.Concat(addedLibrary)
-                .Where(t => !string.IsNullOrWhiteSpace(t.ServerItemId))
-                .GroupBy(t => t.ServerItemId!, StringComparer.Ordinal)
+            var lookupTracks = request.PreviewOnly
+                ? existing.Concat(proposedNew)
+                : existing.Concat(addedLibrary);
+            var byServerId = lookupTracks
+                .GroupBy(
+                    t => !string.IsNullOrWhiteSpace(t.ServerItemId) ? t.ServerItemId! : $"preview-{t.TrackId}",
+                    StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             resultTracks = mixed.Select(m =>
                 m.ServerId is not null && byServerId.TryGetValue(m.ServerId, out var full)
@@ -771,12 +860,15 @@ public sealed class HubService
                         Artist = m.Artist,
                         Title = m.Title,
                         Source = m.Source == "recommendation" ? "recommendation" : "existing",
+                        IsNew = m.Source == "recommendation",
                         InLibrary = m.InLibrary,
                     }).ToList();
         }
         else
         {
-            resultTracks = existing.Concat(addedLibrary).ToList();
+            resultTracks = request.PreviewOnly
+                ? existing.Concat(proposedNew).ToList()
+                : existing.Concat(addedLibrary).ToList();
         }
 
         var defaultSuffix = actionType == "smart_shuffle" ? "Smart Shuffle" : "Extended";

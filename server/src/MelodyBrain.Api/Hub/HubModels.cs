@@ -387,3 +387,42 @@ public sealed class PluginActionCompleteRequest
     public string? TargetPlaylistId { get; set; }
     public string? Error { get; set; }
 }
+
+public sealed class HubPathTrackInput
+{
+    public string? ServerItemId { get; set; }
+    public long? TrackId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Query { get; set; }
+}
+
+public sealed class HubPathRequest
+{
+    public string? ServerId { get; set; }
+    public string? UserId { get; set; }
+    public HubPathTrackInput? StartTrack { get; set; }
+    public HubPathTrackInput? EndTrack { get; set; }
+    public int MaxSteps { get; set; } = 15;
+    public bool LibraryOnly { get; set; } = true;
+}
+
+public sealed class HubPathStepDto
+{
+    public long TrackId { get; init; }
+    public string? ServerItemId { get; init; }
+    public string? Mbid { get; init; }
+    public string? Isrc { get; init; }
+    public string Artist { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public double Distance { get; init; }
+}
+
+public sealed class HubPathResponse
+{
+    public List<HubPathStepDto> Path { get; init; } = new();
+    public double TotalDistance { get; init; }
+    public long ElapsedMs { get; init; }
+}

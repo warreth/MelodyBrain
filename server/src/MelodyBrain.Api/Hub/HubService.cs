@@ -474,6 +474,10 @@ public sealed class HubService
             LibraryTrackIds = libraryIds,
             FamiliarityMix = libraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix),
             UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
+            // Similar and Instant Mix requests are explicit "more like this"
+            // queries, so a recent play does not disqualify a library track
+            // from the familiar share. Skips still count against it.
+            AllowRecentPlayed = true,
         };
 
         var result = _recommendations.Radio(recRequest);

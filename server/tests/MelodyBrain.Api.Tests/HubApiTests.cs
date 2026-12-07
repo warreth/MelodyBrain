@@ -224,6 +224,79 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task SimilarRecommendations_KeepRecentlyPlayedLibraryTracksInTheFamiliarPool()
+    {
+        var serverId = "jf-recent-" + Guid.NewGuid().ToString("N")[..6];
+        var registered = await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Recent Library Server",
+        });
+        registered.EnsureSuccessStatusCode();
+
+        var previewRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 12,
+            IncludeMissing = true,
+            UsePersonalization = false,
+        });
+        previewRes.EnsureSuccessStatusCode();
+        var preview = await previewRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        var picks = preview!.Items.Where(item => item.TrackId != 94).Take(2).ToList();
+        Assert.Equal(2, picks.Count);
+
+        var syncRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = picks.Select(item => new HubLibraryItemInput
+            {
+                ServerItemId = $"recent-{item.TrackId}",
+                Artist = item.ArtistName,
+                Title = item.Title,
+                Mbid = item.RecordingMbid,
+                Isrc = item.Isrc,
+            }).ToList(),
+        });
+        syncRes.EnsureSuccessStatusCode();
+
+        var playedAt = DateTimeOffset.UtcNow;
+        var eventRes = await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+        {
+            ServerId = serverId,
+            UserId = "recent-user",
+            Events = picks.Select(item => new HubEventInput
+            {
+                TrackId = item.TrackId,
+                EventType = "completed",
+                DurationSeconds = 220,
+                ListenedSeconds = 220,
+                PlayedAt = playedAt,
+            }).ToList(),
+        });
+        eventRes.EnsureSuccessStatusCode();
+
+        var similarRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = "recent-user",
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+            FamiliarityMix = 50,
+        });
+        similarRes.EnsureSuccessStatusCode();
+        var similar = await similarRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(similar);
+        Assert.True(similar!.InLibraryCount >= 1,
+            "A recently played library track was dropped from the familiar pool.");
+        Assert.Contains(similar.Items, item =>
+            item.InLibrary && picks.Any(pick => pick.TrackId == item.TrackId));
+    }
+
+    [Fact]
     public async Task RecommendMix_GeneratesDiscoverWeeklyAndDailyMix()
     {
         var serverId = "jf-mix-" + Guid.NewGuid().ToString("N")[..6];

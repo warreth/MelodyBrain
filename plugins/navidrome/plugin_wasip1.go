@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 	"github.com/navidrome/navidrome/plugins/pdk/go/lifecycle"
@@ -39,7 +41,27 @@ func init() {
 					Body:       resp.Body,
 				}, nil
 			},
-			CallSubsonic: host.SubsonicAPICall,
+			CallSubsonic: func(uri string) (string, error) {
+				type result struct {
+					body string
+					err  error
+				}
+				done := make(chan result, 1)
+				go func() {
+					body, err := host.SubsonicAPICall(uri)
+					done <- result{body: body, err: err}
+				}()
+				select {
+				case r := <-done:
+					return r.body, r.err
+				case <-time.After(15 * time.Second):
+					// Navidrome 0.65 can leave an internal Subsonic call
+					// waiting forever when its response contains media
+					// files. Fail the sync step so the scheduler keeps
+					// running and the next pass can retry.
+					return "", fmt.Errorf("subsonic call timed out: %s", uri)
+				}
+			},
 			ListUsers: func() ([]string, error) {
 				users, err := host.UsersGetUsers()
 				if err != nil {

@@ -45,6 +45,12 @@ type HostDeps struct {
 // Adapter implements all Navidrome plugin capabilities cleanly and fails open when MelodyBrain is offline.
 type Adapter struct {
 	deps HostDeps
+
+	// The scan count lets the one-minute scheduler skip a full library
+	// walk when nothing was added or removed. Playlists and favorites are
+	// still synced on every run.
+	lastSyncedCount int64
+	hasSynced       bool
 }
 
 func NewAdapter(deps HostDeps) *Adapter {
@@ -140,8 +146,11 @@ func (a *Adapter) RecommendSimilar(seed SeedInput, username string, count int32)
 		ServerId:             cfg.ServerID,
 		UserId:               username,
 		Seed:                 &seed,
-		LibraryOnly:          true,
-		IncludeMissing:       false,
+		// Let Navidrome match the returned recordings to its own library.
+		// Requiring the Hub library map here would hide every result until a
+		// background sync has completed, and Navidrome already knows its files.
+		LibraryOnly:          false,
+		IncludeMissing:       true,
 		Limit:                count,
 		PrefetchMissingCount: prefetch,
 	})
@@ -200,7 +209,7 @@ func (a *Adapter) FindSonicPath(start, end SeedInput, maxSteps int32) []SongCand
 			Query:        end.Query,
 		},
 		MaxSteps:    maxSteps,
-		LibraryOnly: true,
+		LibraryOnly: false,
 	})
 	if err != nil {
 		a.warn(fmt.Sprintf("melodybrain recommend/path failed (failing open): %v", err))
@@ -347,9 +356,9 @@ type subsonicEnvelope struct {
 				Year int32  `json:"year"`
 			} `json:"album"`
 		} `json:"albumList2"`
-		Album struct {
+		SearchResult3 struct {
 			Song []subsonicSong `json:"song"`
-		} `json:"album"`
+		} `json:"searchResult3"`
 		Playlists struct {
 			Playlist []struct {
 				ID   string `json:"id"`
@@ -364,6 +373,9 @@ type subsonicEnvelope struct {
 		Starred2 struct {
 			Song []subsonicSong `json:"song"`
 		} `json:"starred2"`
+		ScanStatus struct {
+			Count int64 `json:"count"`
+		} `json:"scanStatus"`
 	} `json:"subsonic-response"`
 }
 
@@ -408,26 +420,47 @@ func (a *Adapter) SyncAll() {
 	}
 	primaryUser := users[0]
 
-	// 1. Sync library tracks cleanly by paging getAlbumList2 (bounded batches up to 500 pages / 50k albums).
-	const pageSize = 100
-	const maxPages = 500
+	// A full album walk is only needed when the scan count moved. The
+	// one-minute scheduler still syncs playlists and favorites below.
+	scanCount := int64(-1)
+	if rawStatus, statusErr := a.deps.CallSubsonic(fmt.Sprintf(
+		"getScanStatus?u=%s", url.QueryEscape(primaryUser))); statusErr == nil {
+		var statusEnv subsonicEnvelope
+		if decodeSubsonic(rawStatus, &statusEnv) == nil && statusEnv.Response.Status == "ok" {
+			scanCount = statusEnv.Response.ScanStatus.Count
+		}
+	}
+	libraryUnchanged := a.hasSynced && scanCount >= 0 && scanCount == a.lastSyncedCount
+
+	// 1. Sync library tracks by paging search3 with an empty query. Navidrome
+	// returns the full song catalog for an empty query and pages by songOffset.
+	const pageSize = 500
+	const maxPages = 200
+	pages := maxPages
+	if libraryUnchanged {
+		pages = 0
+	}
 	offset := 0
 	replaceAll := true
-	for page := 0; page < maxPages; page++ {
+	libraryOk := true
+	for page := 0; page < pages; page++ {
 		rawList, err := a.deps.CallSubsonic(fmt.Sprintf(
-			"getAlbumList2?type=alphabeticalByName&size=%d&offset=%d&u=%s",
+			"search3?query=&songCount=%d&songOffset=%d&artistCount=0&albumCount=0&u=%s",
 			pageSize, offset, url.QueryEscape(primaryUser),
 		))
 		if err != nil {
-			a.warn(fmt.Sprintf("subsonic getAlbumList2 failed: %v", err))
+			a.warn(fmt.Sprintf("subsonic search3 failed: %v", err))
+			libraryOk = false
 			break
 		}
 		var env subsonicEnvelope
 		if err := decodeSubsonic(rawList, &env); err != nil {
-			a.warn(fmt.Sprintf("subsonic getAlbumList2 returned error: %v", err))
+			a.warn(fmt.Sprintf("subsonic search3 returned error: %v", err))
+			libraryOk = false
 			break
 		}
-		if len(env.Response.AlbumList2.Album) == 0 {
+		songs := env.Response.SearchResult3.Song
+		if len(songs) == 0 {
 			if page == 0 {
 				if err := client.SyncLibrary(LibrarySyncRequest{
 					ServerId:   cfg.ServerID,
@@ -435,40 +468,28 @@ func (a *Adapter) SyncAll() {
 					Items:      []LibraryItemInput{},
 				}); err != nil {
 					a.warn(fmt.Sprintf("hub empty library sync failed: %v", err))
+					libraryOk = false
 				}
 			}
 			break
 		}
 
-		batch := make([]LibraryItemInput, 0, 250)
-		for _, alb := range env.Response.AlbumList2.Album {
-			rawAlb, err := a.deps.CallSubsonic(fmt.Sprintf(
-				"getAlbum?id=%s&u=%s",
-				url.QueryEscape(alb.ID), url.QueryEscape(primaryUser),
-			))
-			if err != nil {
-				continue
+		batch := make([]LibraryItemInput, 0, len(songs))
+		for _, s := range songs {
+			var yearPtr *int32
+			if s.Year > 0 {
+				y := s.Year
+				yearPtr = &y
 			}
-			var albEnv subsonicEnvelope
-			if err := decodeSubsonic(rawAlb, &albEnv); err != nil {
-				continue
-			}
-			for _, s := range albEnv.Response.Album.Song {
-				var yearPtr *int32
-				if s.Year > 0 {
-					y := s.Year
-					yearPtr = &y
-				}
-				batch = append(batch, LibraryItemInput{
-					ServerItemId: s.ID,
-					Mbid:         s.MusicBrainzID,
-					Isrc:         s.ISRC,
-					Artist:       s.Artist,
-					Title:        s.Title,
-					Album:        s.Album,
-					Year:         yearPtr,
-				})
-			}
+			batch = append(batch, LibraryItemInput{
+				ServerItemId: s.ID,
+				Mbid:         s.MusicBrainzID,
+				Isrc:         s.ISRC,
+				Artist:       s.Artist,
+				Title:        s.Title,
+				Album:        s.Album,
+				Year:         yearPtr,
+			})
 		}
 
 		if len(batch) > 0 {
@@ -478,17 +499,22 @@ func (a *Adapter) SyncAll() {
 				Items:      batch,
 			}); err != nil {
 				a.warn(fmt.Sprintf("hub library sync failed: %v", err))
+				libraryOk = false
 				break
 			}
 			replaceAll = false
 		}
-		if len(env.Response.AlbumList2.Album) < pageSize {
+		if len(songs) < pageSize {
 			break
 		}
 		if page == maxPages-1 {
-			a.warn("subsonic album catalog reached 500 pages (50000 albums); remaining albums skipped")
+			a.warn("subsonic song catalog reached 200 pages (100000 songs); remaining songs skipped")
 		}
 		offset += pageSize
+	}
+	if libraryOk && scanCount >= 0 {
+		a.lastSyncedCount = scanCount
+		a.hasSynced = true
 	}
 
 	// 2. Sync playlists.

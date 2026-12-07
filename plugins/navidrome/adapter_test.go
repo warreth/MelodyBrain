@@ -75,8 +75,8 @@ func TestRecommendSimilarMapsInLibraryAndPrefetchCount(t *testing.T) {
 	})
 
 	items := adapter.RecommendSimilar(SeedInput{Artist: "Daft Punk", Title: "Around the World"}, "alice", 10)
-	if !captured.LibraryOnly {
-		t.Fatal("expected libraryOnly=true for Navidrome Instant Mix")
+	if captured.LibraryOnly {
+		t.Fatal("expected libraryOnly=false so Navidrome can match its own library")
 	}
 	if captured.PrefetchMissingCount != 3 {
 		t.Fatalf("expected prefetchMissingCount=3 when auto_prefetch_missing=true, got %d", captured.PrefetchMissingCount)
@@ -142,10 +142,8 @@ func TestSyncAllAndPendingActionsNeverCallScan(t *testing.T) {
 				t.Fatalf("plugin must NEVER trigger Subsonic startScan: %s", uri)
 			}
 			switch {
-			case strings.HasPrefix(uri, "getAlbumList2"):
-				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"alb-1","name":"Discovery","year":2001}]}}}`, nil
-			case strings.HasPrefix(uri, "getAlbum?"):
-				return `{"subsonic-response":{"status":"ok","album":{"song":[{"id":"s-1","title":"One More Time","album":"Discovery","artist":"Daft Punk","year":2001,"musicBrainzId":"mbid-1"}]}}}`, nil
+			case strings.HasPrefix(uri, "search3"):
+				return `{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s-1","title":"One More Time","album":"Discovery","artist":"Daft Punk","year":2001,"musicBrainzId":"mbid-1"}]}}}`, nil
 			case strings.HasPrefix(uri, "getPlaylists"):
 				return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Late Night"}]}}}`, nil
 			case strings.HasPrefix(uri, "getPlaylist?"):
@@ -187,6 +185,43 @@ func TestSyncAllAndPendingActionsNeverCallScan(t *testing.T) {
 	}
 }
 
+func TestSyncAllSkipsUnchangedLibraryButStillSyncsPlaylists(t *testing.T) {
+	var searchCalls, playlistCalls int
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: testConfig(nil),
+		ListUsers:  func() ([]string, error) { return []string{"alice"}, nil },
+		CallSubsonic: func(uri string) (string, error) {
+			switch {
+			case strings.HasPrefix(uri, "getScanStatus"):
+				return `{"subsonic-response":{"status":"ok","scanStatus":{"count":1}}}`, nil
+			case strings.HasPrefix(uri, "search3"):
+				searchCalls++
+				return `{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s-1","title":"One More Time","album":"Discovery","artist":"Daft Punk","year":2001}]}}}`, nil
+			case strings.HasPrefix(uri, "getPlaylists"):
+				playlistCalls++
+				return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}`, nil
+			case strings.HasPrefix(uri, "getStarred2"):
+				return `{"subsonic-response":{"status":"ok","starred2":{"song":[]}}}`, nil
+			default:
+				return `{"subsonic-response":{"status":"ok"}}`, nil
+			}
+		},
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			return &HTTPResponseData{StatusCode: 200, Body: []byte(`{"ok":true}`)}, nil
+		},
+	})
+
+	adapter.SyncAll()
+	adapter.SyncAll()
+
+	if searchCalls != 1 {
+		t.Fatalf("expected the unchanged scan count to skip the album walk, got %d calls", searchCalls)
+	}
+	if playlistCalls != 2 {
+		t.Fatalf("expected playlists to sync on both runs, got %d calls", playlistCalls)
+	}
+}
+
 func TestSubsonicFailedStatusDoesNotWipeHubStateAndReportsActionErrors(t *testing.T) {
 	var hubCalls []string
 	var completedReqs []ActionCompleteRequest
@@ -196,8 +231,8 @@ func TestSubsonicFailedStatusDoesNotWipeHubStateAndReportsActionErrors(t *testin
 		ListUsers:  func() ([]string, error) { return []string{"alice"}, nil },
 		CallSubsonic: func(uri string) (string, error) {
 			switch {
-			case strings.HasPrefix(uri, "getAlbumList2"):
-				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}`, nil
+			case strings.HasPrefix(uri, "search3"):
+				return `{"subsonic-response":{"status":"ok","searchResult3":{"song":[]}}}`, nil
 			case strings.HasPrefix(uri, "getPlaylists"):
 				return `{"subsonic-response":{"status":"failed","error":{"code":50,"message":"permission denied"}}}`, nil
 			case strings.HasPrefix(uri, "getStarred2"):
@@ -350,9 +385,7 @@ func TestLiveMelodyBrainIntegration(t *testing.T) {
 		ListUsers: func() ([]string, error) { return []string{"liveuser"}, nil },
 		CallSubsonic: func(uri string) (string, error) {
 			switch {
-			case strings.HasPrefix(uri, "getAlbumList2"):
-				return `{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"alb-1","name":"Live Album"}]}}}`, nil
-			case strings.HasPrefix(uri, "getAlbum?"):
+			case strings.HasPrefix(uri, "search3"):
 				songs := make([]subsonicSong, 0, len(found))
 				for i, tr := range found {
 					songs = append(songs, subsonicSong{
@@ -366,7 +399,7 @@ func TestLiveMelodyBrainIntegration(t *testing.T) {
 				payload, _ := json.Marshal(map[string]any{
 					"subsonic-response": map[string]any{
 						"status": "ok",
-						"album":  map[string]any{"song": songs},
+						"searchResult3": map[string]any{"song": songs},
 					},
 				})
 				return string(payload), nil
@@ -486,7 +519,7 @@ func TestSonicSimilarity_PathAndFailOpen(t *testing.T) {
 	})
 
 	sim := adapter.RecommendSimilar(SeedInput{ServerItemId: "s-1", Artist: "Daft Punk", Title: "One More Time"}, "alice", 10)
-	if !capturedSimilar.LibraryOnly || capturedSimilar.Seed == nil || capturedSimilar.Seed.ServerItemId != "s-1" {
+	if capturedSimilar.LibraryOnly || capturedSimilar.Seed == nil || capturedSimilar.Seed.ServerItemId != "s-1" {
 		t.Fatalf("unexpected similar request payload: %+v", capturedSimilar)
 	}
 	if len(sim) != 1 || sim[0].ServerItemID != "s-2" || sim[0].Similarity < 0.90 {
@@ -498,7 +531,7 @@ func TestSonicSimilarity_PathAndFailOpen(t *testing.T) {
 		SeedInput{ServerItemId: "s-9", Artist: "Massive Attack", Title: "Teardrop"},
 		12,
 	)
-	if !capturedPath.LibraryOnly || capturedPath.MaxSteps != 12 || capturedPath.StartTrack.ServerItemId != "s-1" || capturedPath.EndTrack.ServerItemId != "s-9" {
+	if capturedPath.LibraryOnly || capturedPath.MaxSteps != 12 || capturedPath.StartTrack.ServerItemId != "s-1" || capturedPath.EndTrack.ServerItemId != "s-9" {
 		t.Fatalf("unexpected path request payload: %+v", capturedPath)
 	}
 	if len(path) != 2 || path[1].ServerItemID != "s-2" || path[1].Similarity < 0.81 || path[1].Similarity > 0.83 {

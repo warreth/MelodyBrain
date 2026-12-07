@@ -6,6 +6,7 @@
     "description": "Connects Jellyfin to your local MelodyBrain Hub API without polling or triggering library scans.",
     "owner": "warreth",
     "category": "General",
+    "imageUrl": "https://brain.melodybridge.app/assets/melodybrain-plugin-icon.png",
     "versions": [
       {
         "version": "0.2.0.0",

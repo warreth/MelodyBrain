@@ -95,6 +95,28 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> SendHeartbeatAsync(HubServerRegisterRequest request, CancellationToken cancellationToken)
+    {
+        return await SendNoBodyResultAsync(
+            HttpMethod.Post,
+            ResolveBaseUrl(),
+            "/api/v1/servers/heartbeat",
+            request,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<HubPluginConfig?> GetPluginConfigAsync(string serverId, CancellationToken cancellationToken)
+    {
+        return await SendAsync<HubPluginConfig>(
+            HttpMethod.Get,
+            ResolveBaseUrl(),
+            $"/api/v1/plugins/{Uri.EscapeDataString(serverId)}/config",
+            body: null,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<HubLibrarySyncResponse?> SyncLibraryAsync(HubLibrarySyncRequest request, CancellationToken cancellationToken)
     {
         var route = request.ReplaceAll ? "/api/v1/library/sync" : "/api/v1/library/items";

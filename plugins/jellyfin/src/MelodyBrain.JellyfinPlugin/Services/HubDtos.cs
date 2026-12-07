@@ -111,8 +111,25 @@ public sealed class HubSimilarRequest
     public HubSeedInput? Seed { get; set; }
     public bool LibraryOnly { get; set; } = true;
     public bool IncludeMissing { get; set; }
+    public int? FamiliarityMix { get; set; }
     public int Limit { get; set; } = 25;
     public int PrefetchMissingCount { get; set; }
+}
+
+public sealed class HubPluginConfig
+{
+    public string ServerId { get; set; } = string.Empty;
+    public bool SmartQueueEnabled { get; set; }
+    public int SmartQueueTriggerPercent { get; set; } = 50;
+    public int SmartQueueBatchSize { get; set; } = 4;
+    public int SmartQueueFamiliarityMix { get; set; } = 50;
+    public bool SmartShuffleLiveEnabled { get; set; }
+    public int SmartShuffleInsertInterval { get; set; } = 3;
+    public int SmartShuffleFamiliarityMix { get; set; } = 60;
+    public bool PersonalizationEnabled { get; set; } = true;
+    public bool AutoDownloadMissingEnabled { get; set; }
+    public int AutoDownloadDailyLimit { get; set; } = 20;
+    public int PollIntervalSeconds { get; set; } = 60;
 }
 
 public sealed class HubRecommendItem

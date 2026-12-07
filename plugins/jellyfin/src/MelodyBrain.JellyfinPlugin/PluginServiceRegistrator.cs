@@ -34,6 +34,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddSingleton<LibrarySyncCoordinator>();
         serviceCollection.AddSingleton<PlaylistActionApplier>();
+        serviceCollection.AddSingleton<ISessionControlBridge, JellyfinSessionControlBridge>();
+        serviceCollection.AddSingleton<LiveQueueOrchestrator>();
         serviceCollection.AddSingleton<IScheduledTask, SyncLibraryScheduledTask>();
         serviceCollection.AddSingleton<IScheduledTask, ProcessPendingActionsScheduledTask>();
         serviceCollection.AddHostedService<MelodyBrainEventHostedService>();

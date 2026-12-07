@@ -1,3 +1,4 @@
+using System.Reflection;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -24,6 +25,10 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public override string Description =>
         "Thin local discovery, event tracking, metadata sync, and playlist action bridge for MelodyBrain.";
+
+    public Stream? GetThumbImage() =>
+        Assembly.GetExecutingAssembly()
+            .GetManifestResourceStream("MelodyBrain.JellyfinPlugin.assets.melodybrain-icon.png");
 
     public IEnumerable<PluginPageInfo> GetPages()
     {

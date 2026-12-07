@@ -22,5 +22,6 @@
   <ItemGroup>
     <EmbeddedResource Include="Configuration\configPage.html" />
     <EmbeddedResource Include="Web\melodybrain-jellyfin.js" />
+    <EmbeddedResource Include="..\..\assets\melodybrain-icon.png" Link="assets\melodybrain-icon.png" LogicalName="MelodyBrain.JellyfinPlugin.assets.melodybrain-icon.png" />
   </ItemGroup>
 </Project>

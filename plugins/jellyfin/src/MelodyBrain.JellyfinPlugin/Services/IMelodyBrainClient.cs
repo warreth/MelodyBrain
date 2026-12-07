@@ -4,6 +4,8 @@ public interface IMelodyBrainClient
 {
     Task<HubHealthResponse?> CheckHealthAsync(string? overrideBaseUrl, CancellationToken cancellationToken);
     Task<bool> RegisterServerAsync(HubServerRegisterRequest request, CancellationToken cancellationToken);
+    Task<bool> SendHeartbeatAsync(HubServerRegisterRequest request, CancellationToken cancellationToken);
+    Task<HubPluginConfig?> GetPluginConfigAsync(string serverId, CancellationToken cancellationToken);
     Task<HubLibrarySyncResponse?> SyncLibraryAsync(HubLibrarySyncRequest request, CancellationToken cancellationToken);
     Task<bool> DeleteLibraryItemsAsync(HubLibraryDeleteRequest request, CancellationToken cancellationToken);
     Task<bool> SyncPlaylistsAsync(HubPlaylistsSyncRequest request, CancellationToken cancellationToken);

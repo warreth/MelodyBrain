@@ -75,6 +75,12 @@ public sealed class LibraryAndPlaylistTests
         public Task<bool> RegisterServerAsync(HubServerRegisterRequest request, CancellationToken cancellationToken)
             => Task.FromResult(true);
 
+        public Task<bool> SendHeartbeatAsync(HubServerRegisterRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(true);
+
+        public Task<HubPluginConfig?> GetPluginConfigAsync(string serverId, CancellationToken cancellationToken)
+            => Task.FromResult<HubPluginConfig?>(new HubPluginConfig { ServerId = serverId });
+
         public Task<HubLibrarySyncResponse?> SyncLibraryAsync(HubLibrarySyncRequest request, CancellationToken cancellationToken)
         {
             LibraryBatches.Add(request);

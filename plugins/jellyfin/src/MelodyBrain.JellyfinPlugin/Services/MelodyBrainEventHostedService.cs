@@ -4,6 +4,7 @@ using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Session;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -21,6 +22,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
     private readonly IMelodyBrainClient _client;
     private readonly LibrarySyncCoordinator _syncCoordinator;
     private readonly PlaybackEventClassifier _classifier;
+    private readonly LiveQueueOrchestrator? _liveQueue;
     private readonly Func<PluginConfiguration> _getConfig;
     private readonly ILogger<MelodyBrainEventHostedService> _logger;
 
@@ -41,7 +43,8 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         LibrarySyncCoordinator syncCoordinator,
         PlaybackEventClassifier classifier,
         Func<PluginConfiguration> getConfig,
-        ILogger<MelodyBrainEventHostedService> logger)
+        ILogger<MelodyBrainEventHostedService> logger,
+        LiveQueueOrchestrator? liveQueue = null)
     {
         _sessionManager = sessionManager;
         _userDataManager = userDataManager;
@@ -49,6 +52,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         _client = client;
         _syncCoordinator = syncCoordinator;
         _classifier = classifier;
+        _liveQueue = liveQueue;
         _getConfig = getConfig;
         _logger = logger;
     }
@@ -74,8 +78,8 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
                     ServerId = cfg.NormalizedServerId(),
                     ServerType = "jellyfin",
                     ServerName = cfg.NormalizedServerName(),
-                    PluginVersion = typeof(MelodyBrainEventHostedService).Assembly.GetName().Version?.ToString(3) ?? "0.1.0",
-                    Capabilities = ["events", "library_sync", "playlists_sync", "favorites_sync", "pending_playlist_actions"],
+                    PluginVersion = typeof(MelodyBrainEventHostedService).Assembly.GetName().Version?.ToString(3) ?? "0.2.0",
+                    Capabilities = ["events", "library_sync", "playlists_sync", "favorites_sync", "pending_playlist_actions", "smart_queue", "smart_shuffle_live"],
                 }, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -115,6 +119,22 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         var snapshot = ToSnapshot(audio, userId);
         var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
         _classifier.RecordStart(sessionKey, snapshot);
+
+        if (_liveQueue is not null && e.Session is not null)
+        {
+            var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _liveQueue.OnPlaybackStartAsync(queueSnapshot, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Live Smart Shuffle start hook failed (non-fatal).");
+                }
+            }, CancellationToken.None);
+        }
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
@@ -126,10 +146,30 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
         var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
         _classifier.RecordProgress(sessionKey, e.PlaybackPositionTicks);
+
+        if (_liveQueue is not null && e.Session is not null)
+        {
+            var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _liveQueue.OnPlaybackProgressAsync(queueSnapshot, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Live Smart Queue progress hook failed (non-fatal).");
+                }
+            }, CancellationToken.None);
+        }
     }
 
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
+        if (_liveQueue is not null && e.Session is not null)
+        {
+            _liveQueue.OnPlaybackStopped(e.Session.Id, e.PlayedToCompletion);
+        }
         var cfg = _getConfig();
         if (!cfg.EnableEventTracking || e.Item is not Audio audio)
         {
@@ -309,6 +349,50 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             return $"{userId:N}:{playSessionId}";
         }
         return $"{userId:N}:{deviceId ?? "session"}:{itemId:N}";
+    }
+
+    private static SessionPlaybackSnapshot BuildLiveSnapshot(
+        SessionInfo session,
+        Audio audio,
+        Guid userId,
+        long positionTicks,
+        bool isPaused)
+    {
+        string? mbid = null;
+        audio.ProviderIds?.TryGetValue(nameof(MetadataProvider.MusicBrainzTrack), out mbid);
+        var queue = session.NowPlayingQueue;
+        var queueIds = new List<Guid>(queue?.Count ?? 0);
+        var queueIndex = -1;
+        if (queue is not null)
+        {
+            for (var i = 0; i < queue.Count; i++)
+            {
+                var qItem = queue[i];
+                queueIds.Add(qItem.Id);
+                if (queueIndex < 0
+                    && ((!string.IsNullOrWhiteSpace(session.PlaylistItemId)
+                         && string.Equals(qItem.PlaylistItemId, session.PlaylistItemId, StringComparison.Ordinal))
+                        || qItem.Id == audio.Id))
+                {
+                    queueIndex = i;
+                }
+            }
+        }
+        var isShuffled = session.PlayState?.PlaybackOrder == PlaybackOrder.Shuffle;
+        return new SessionPlaybackSnapshot(
+            session.Id,
+            userId,
+            audio.Id,
+            mbid,
+            audio.Artists.FirstOrDefault() ?? audio.AlbumArtists.FirstOrDefault() ?? string.Empty,
+            audio.Name ?? string.Empty,
+            positionTicks,
+            audio.RunTimeTicks ?? 0,
+            isPaused || (session.PlayState?.IsPaused ?? false),
+            session.SupportsMediaControl,
+            isShuffled,
+            queueIds,
+            queueIndex);
     }
 
     private static TrackSnapshot ToSnapshot(Audio audio, Guid userId)

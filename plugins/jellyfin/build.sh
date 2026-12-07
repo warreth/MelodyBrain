@@ -55,12 +55,15 @@ for bad in "$PKG_DIR"/MediaBrowser.*.dll "$PKG_DIR"/Jellyfin.*.dll "$PKG_DIR"/Mi
   fi
 done
 
-# Jellyfin supplies every runtime dependency. Ship just the plugin assembly
-# and its manifest, not publish sidecars that could drift from the host.
+# Jellyfin supplies every runtime dependency. Ship just the plugin assembly,
+# icon, and manifest, not publish sidecars that could drift from the host.
 find "$PKG_DIR" -maxdepth 1 -type f \
   ! -name 'MelodyBrain.JellyfinPlugin.dll' \
   ! -name 'meta.json' \
+  ! -name 'melodybrain-icon.png' \
   -delete
+
+cp "$SCRIPT_DIR/assets/melodybrain-icon.png" "$PKG_DIR/melodybrain-icon.png"
 
 cat > "$PKG_DIR/meta.json" <<EOF
 {
@@ -70,6 +73,7 @@ cat > "$PKG_DIR/meta.json" <<EOF
   "overview": "Credential-free local discovery, event tracking, and playlist actions for MelodyBrain.",
   "owner": "warreth",
   "category": "General",
+  "imagePath": "melodybrain-icon.png",
   "version": "${ASSEMBLY_VER}",
   "targetAbi": "12.0.0.0"
 }

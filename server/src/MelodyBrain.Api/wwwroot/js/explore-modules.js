@@ -1,30 +1,18 @@
-// Modular Explore discovery registry.
-// New discovery modules (e.g. Deep Cuts, Genre Mixes) plug in by adding
-// an entry to EXPLORE_MODULES and a corresponding panel handler.
+// Modular Explore discovery registry (Song radio and Personal mixes).
 export const EXPLORE_MODULES = [
   {
     id: 'radio',
     tabAttr: 'radio',
     panelId: 'explore-panel-radio',
     title: 'Song radio',
-    badge: 'Live mix',
-    description: 'Search any track to build a matching mix and tune the Familiarity Mix slider between library favorites and new discoveries.',
+    description: 'Search any track to build a mix and balance library favorites against new discoveries.',
   },
   {
     id: 'mixes',
     tabAttr: 'mixes',
     panelId: 'explore-panel-mixes',
     title: 'Personal mixes',
-    badge: 'Tracklists',
-    description: 'Open Discover Weekly and Daily Mixes right here, inspect every track, refresh, or save as a server playlist.',
-  },
-  {
-    id: 'taste',
-    tabAttr: 'taste',
-    panelId: 'explore-panel-taste',
-    title: 'Taste & history',
-    badge: 'Profile',
-    description: 'Review top artists, playback events, muted rules, and import ListenBrainz or Spotify history.',
+    description: 'Open Discover Weekly and Daily Mixes inline, inspect every track, or push to your server.',
   },
 ];
 

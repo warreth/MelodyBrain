@@ -230,6 +230,11 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("Personal mixes", html, StringComparison.Ordinal);
         Assert.Contains("download-target-playlist-select", html, StringComparison.Ordinal);
         Assert.Contains("ob-jf-manifest-url", html, StringComparison.Ordinal);
+        Assert.Contains("Recommended companion: MelodyBridge", html, StringComparison.Ordinal);
+        Assert.Contains("data-drawer-toggle=\"drawer-smart-queue\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"playlist-rail\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"view-taste\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("style=\"", html, StringComparison.OrdinalIgnoreCase);
 
         var modJs = await _client.GetStringAsync("/js/explore-modules.js");
         Assert.Contains("EXPLORE_MODULES", modJs, StringComparison.Ordinal);

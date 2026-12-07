@@ -1,10 +1,10 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MelodyBrain</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <title>MelodyBrain - Local Music Discovery Hub</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/css/melody-tokens.css">
   <link rel="stylesheet" href="/styles.css">
   <script src="/js/theme.js"></script>
@@ -13,52 +13,53 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="#overview" data-brand-link>
-          <img src="/assets/melodybrain-icon.svg" alt="" width="24" height="24">
-          <span>MelodyBrain</span>
+        <a href="#overview" class="brand" data-brand-link>
+          <img src="/assets/melodybrain-icon.svg" alt="" width="28" height="28">
+          <span class="brand-name">MelodyBrain</span>
         </a>
 
-        <nav class="topnav" aria-label="Main navigation">
+        <nav class="main-nav" aria-label="Primary navigation">
           <button type="button" class="nav-btn is-active" data-nav="overview" aria-current="page">Overview</button>
           <button type="button" class="nav-btn" data-nav="explore">Explore</button>
           <button type="button" class="nav-btn" data-nav="playlists">Playlists</button>
+          <button type="button" class="nav-btn" data-nav="taste">Taste &amp; History</button>
           <button type="button" class="nav-btn" data-nav="settings">Settings</button>
         </nav>
 
         <div class="topbar-actions">
-          <span id="nav-status-pill" class="status-pill is-neutral">Checking</span>
+          <span id="nav-status-pill" class="status-pill is-neutral" title="Hub status">Loading...</span>
           <button type="button" id="open-setup-guide" class="btn btn-secondary btn-sm">Setup guide</button>
-          <button type="button" id="theme-toggle" class="btn btn-icon" aria-label="Toggle color theme" title="Toggle color theme">
-            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle theme">
+            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
             </svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
             </svg>
           </button>
         </div>
       </div>
     </header>
 
-    <main class="page-wrap">
-      <!-- OVERVIEW VIEW (COMMAND CENTER) -->
+    <main class="main-content">
+      <!-- ================================================================ OVERVIEW -->
       <section id="view-overview" class="view-panel is-active" aria-labelledby="overview-heading">
-        <div class="page-header">
+        <div class="page-head">
           <div>
             <h1 id="overview-heading">Overview</h1>
-            <p class="page-subtitle">Central command center for playback automation, recommendations, and server sync.</p>
+            <p class="subtitle">Manage Smart Queue, Smart Shuffle, personalization, and server health from one place.</p>
           </div>
         </div>
 
         <div class="status-grid">
           <article class="card status-card">
             <div class="status-card-top">
-              <span class="eyebrow">Model bundle</span>
+              <span class="eyebrow">Model Bundle</span>
               <span id="ov-model-badge" class="status-pill is-neutral">Checking</span>
             </div>
             <div id="ov-model-title" class="status-value">Loading...</div>
-            <p id="ov-model-meta" class="muted">Inspecting local bundle</p>
+            <p id="ov-model-meta" class="muted">Checking installed bundle...</p>
             <div class="card-foot">
               <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="model">Model settings</button>
             </div>
@@ -66,11 +67,11 @@
 
           <article class="card status-card">
             <div class="status-card-top">
-              <span class="eyebrow">Connected server plugin</span>
+              <span class="eyebrow">Connected Server Plugin</span>
               <span id="ov-plugins-badge" class="status-pill is-neutral">Waiting</span>
             </div>
             <div id="ov-plugins-title" class="status-value">Waiting for first plugin heartbeat...</div>
-            <p id="ov-plugins-meta" class="muted">Connect Jellyfin or Navidrome to sync tracks and enable Smart Queue.</p>
+            <p id="ov-plugins-meta" class="muted">Auto-refreshing every 5 seconds.</p>
             <div class="card-foot">
               <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="plugins">Plugin setup</button>
             </div>
@@ -78,13 +79,13 @@
 
           <article class="card status-card">
             <div class="status-card-top">
-              <span class="eyebrow">MelodyBridge (Optional)</span>
-              <span id="ov-mb-badge" class="status-pill is-neutral">Optional</span>
+              <span class="eyebrow">Recommended Companion</span>
+              <span id="ov-mb-badge" class="status-pill is-neutral">Standalone</span>
             </div>
-            <div id="ov-mb-title" class="status-value">Not configured</div>
-            <p id="ov-mb-meta" class="muted">Optional bridge to download missing tracks. Everything works without it.</p>
+            <div id="ov-mb-title" class="status-value">Recommended companion: MelodyBridge</div>
+            <p id="ov-mb-meta" class="muted">Connecting MelodyBridge lets MelodyBrain automatically download new discoveries into Jellyfin or Navidrome so you can play them right away.</p>
             <div class="card-foot">
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">MelodyBridge settings</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Connect MelodyBridge</button>
             </div>
           </article>
         </div>
@@ -104,7 +105,24 @@
           <div id="ov-activity-warnings" class="activity-warnings" hidden></div>
         </section>
 
-        <!-- CENTRAL 4 FEATURE CARDS -->
+        <!-- SLIM QUICK SONG RADIO BAR -->
+        <section class="card quick-radio-bar" aria-label="Quick Song Radio">
+          <div class="quick-radio-lead">
+            <strong>Quick Song Radio</strong>
+            <span class="muted small-text">Jump straight to a mix</span>
+          </div>
+          <div class="search-wrap quick-radio-search">
+            <input type="search" id="ov-quick-search" class="input" placeholder="Search artist or title to launch Song Radio..." autocomplete="off">
+            <div id="ov-quick-results" class="search-dropdown" hidden></div>
+          </div>
+          <div class="btn-group">
+            <button type="button" id="ov-run-discover" class="btn btn-secondary btn-sm">Discover Weekly</button>
+            <button type="button" id="ov-run-daily" class="btn btn-secondary btn-sm">Daily Mixes</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-goto-explore="radio">Open Explore</button>
+          </div>
+        </section>
+
+        <!-- FEATURE CARDS WITH INLINE DRAWERS -->
         <div class="feature-grid">
           <article class="card feature-card">
             <div class="feature-card-top">
@@ -117,8 +135,33 @@
             </div>
             <div class="feature-card-foot">
               <span id="ov-smart-queue-summary" class="muted small-text">Triggers at 50% · Adds 4 tracks</span>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="features">Settings</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-smart-queue" aria-expanded="false">Configure</button>
             </div>
+            <form id="drawer-smart-queue" class="inline-drawer" hidden>
+              <div class="drawer-fields-3">
+                <div class="field-row">
+                  <label class="field-label" for="set-smart-queue-trigger">Trigger at</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-smart-queue-trigger" class="input" min="10" max="95" value="50">
+                    <span class="unit-label">%</span>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <label class="field-label" for="set-smart-queue-batch">Batch size</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-smart-queue-batch" class="input" min="1" max="15" value="4">
+                    <span class="unit-label">tracks</span>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <label class="field-label" for="set-smart-queue-fam">Familiarity <span id="set-smart-queue-fam-val" class="accent-text">50%</span></label>
+                  <input type="range" id="set-smart-queue-fam" class="slider" min="0" max="100" step="5" value="50">
+                </div>
+              </div>
+              <div class="drawer-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Save Smart Queue</button>
+              </div>
+            </form>
           </article>
 
           <article class="card feature-card">
@@ -133,10 +176,28 @@
             <div class="feature-card-foot">
               <span id="ov-smart-shuffle-summary" class="muted small-text">Every 3 tracks · 60% library mix</span>
               <div class="btn-group">
-                <button type="button" class="btn btn-ghost btn-sm" id="ov-open-playlists-btn">Playlists</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="features">Settings</button>
+                <button type="button" id="ov-open-playlists-btn" class="btn btn-ghost btn-sm">Playlist Studio</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-smart-shuffle" aria-expanded="false">Configure</button>
               </div>
             </div>
+            <form id="drawer-smart-shuffle" class="inline-drawer" hidden>
+              <div class="drawer-fields-2">
+                <div class="field-row">
+                  <label class="field-label" for="set-smart-shuffle-every">Insert recommendation every</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-smart-shuffle-every" class="input" min="1" max="20" value="3">
+                    <span class="unit-label">tracks</span>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <label class="field-label" for="set-smart-shuffle-fam">Familiarity <span id="set-smart-shuffle-fam-val" class="accent-text">60%</span></label>
+                  <input type="range" id="set-smart-shuffle-fam" class="slider" min="0" max="100" step="5" value="60">
+                </div>
+              </div>
+              <div class="drawer-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Save Smart Shuffle</button>
+              </div>
+            </form>
           </article>
 
           <article class="card feature-card">
@@ -146,660 +207,572 @@
                 <h2 class="feature-title">Personal Reranking</h2>
                 <p class="feature-desc">Learns from your plays, skips, favorites, and Less like this.</p>
               </div>
-              <input type="checkbox" role="switch" id="ov-toggle-personalization" class="switch-input" aria-label="Toggle Personal Reranking">
+              <input type="checkbox" role="switch" id="ov-toggle-personalization" class="switch-input" aria-label="Toggle personal reranking">
             </div>
             <div class="feature-card-foot">
-              <span id="ov-reranking-summary" class="muted small-text">Preset: Balanced</span>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="features">Settings</button>
+              <span id="ov-reranking-summary" class="muted small-text">Balanced · Familiarity Mix 60%</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-personalization" aria-expanded="false">Configure</button>
             </div>
+            <form id="drawer-personalization" class="inline-drawer" hidden>
+              <div class="drawer-fields-1">
+                <strong>Personalization &amp; taste rules</strong>
+                <label class="toggle-line compact-toggle">
+                  <input type="checkbox" role="switch" id="set-tracking-enabled" class="switch-input" checked>
+                  <span>Record playback events pushed from plugins</span>
+                </label>
+                <label class="toggle-line compact-toggle">
+                  <input type="checkbox" role="switch" id="set-time-of-day" class="switch-input" checked>
+                  <span>Weight recommendations by time of day</span>
+                </label>
+              </div>
+              <div class="drawer-fields-3">
+                <div class="field-row">
+                  <label class="field-label" for="set-reranker-preset">Preset</label>
+                  <select id="set-reranker-preset" class="select">
+                    <option value="balanced">Balanced</option>
+                    <option value="discovery">Discovery heavy</option>
+                    <option value="comfort">Comfort zone</option>
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label class="field-label" for="set-early-skip">Early skip cutoff</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-early-skip" class="input" min="1" max="30" value="3">
+                    <span class="unit-label">sec</span>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <label class="field-label" for="set-familiarity-mix">Default mix <span id="set-familiarity-mix-val" class="accent-text">60%</span></label>
+                  <input type="range" id="set-familiarity-mix" class="slider" min="0" max="100" step="5" value="60">
+                </div>
+              </div>
+              <div class="drawer-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Save personalization</button>
+              </div>
+            </form>
           </article>
 
           <article class="card feature-card" id="ov-card-autodownload">
             <div class="feature-card-top">
               <div>
-                <span class="eyebrow">Optional · MelodyBridge</span>
+                <span class="eyebrow">Recommended Companion · MelodyBridge</span>
                 <h2 class="feature-title">Auto-download missing tracks (MelodyBridge)</h2>
-                <p class="feature-desc">Optional: automatically queue missing radio and Smart Shuffle recommendations via MelodyBridge.</p>
+                <p class="feature-desc">Automatically queue missing radio and Smart Shuffle discoveries via MelodyBridge so they become playable in your library.</p>
               </div>
-              <input type="checkbox" role="switch" id="ov-toggle-auto-prefetch" class="switch-input" aria-label="Toggle Auto-download missing tracks">
+              <input type="checkbox" role="switch" id="ov-toggle-auto-prefetch" class="switch-input" aria-label="Toggle auto-download missing tracks">
             </div>
             <div class="feature-card-foot">
-              <span id="ov-autodownload-summary" class="muted small-text">Available when MelodyBridge is connected</span>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Settings</button>
+              <span id="ov-autodownload-summary" class="muted small-text">Connect MelodyBridge to queue missing tracks automatically</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-auto-download" aria-expanded="false">Configure</button>
             </div>
+            <form id="drawer-auto-download" class="inline-drawer" hidden>
+              <div class="drawer-fields-2">
+                <div class="field-row">
+                  <label class="field-label" for="set-auto-prefetch-limit">Daily download cap</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-auto-prefetch-limit" class="input" min="0" max="200" value="20">
+                    <span class="unit-label">tracks</span>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <label class="field-label">Connection</label>
+                  <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Open MelodyBridge settings</button>
+                </div>
+              </div>
+              <div class="drawer-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Save auto-download cap</button>
+              </div>
+            </form>
           </article>
         </div>
 
+        <!-- SCHEDULED MIXES & TASTE SNAPSHOT -->
         <div class="overview-lower-grid">
           <section class="card">
             <div class="card-header">
-              <h2>Quick Song Radio</h2>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-explore="radio">Open Explore</button>
+              <h2>Scheduled mixes</h2>
+              <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-scheduled-mixes" aria-expanded="false">Configure</button>
             </div>
-            <div class="search-combobox">
-              <label class="sr-only" for="ov-quick-search">Search a song to start radio</label>
-              <input type="search" id="ov-quick-search" class="input" placeholder="Type an artist or track title..." autocomplete="off">
-              <div id="ov-quick-results" class="autocomplete-list" role="listbox" hidden></div>
+            <p class="muted small-text">Automatically refresh Discover Weekly and Daily Mixes for your connected music servers.</p>
+            <div class="schedule-summary-list">
+              <div class="compact-row">
+                <div class="compact-main">
+                  <strong>Discover Weekly</strong>
+                  <span id="ov-dw-schedule-label" class="subtle">Off · Mondays at 06:00</span>
+                </div>
+                <button type="button" id="auto-dw-run-btn" class="btn btn-secondary btn-sm">Run now</button>
+              </div>
+              <div class="compact-row">
+                <div class="compact-main">
+                  <strong>Daily Mixes</strong>
+                  <span id="ov-dm-schedule-label" class="subtle">Off · Daily at 05:00</span>
+                </div>
+                <button type="button" id="auto-dm-run-btn" class="btn btn-secondary btn-sm">Run now</button>
+              </div>
             </div>
-            <div class="quick-mix-row">
-              <button type="button" id="ov-run-discover" class="btn btn-secondary btn-sm">Open Discover Weekly</button>
-              <button type="button" id="ov-run-daily" class="btn btn-secondary btn-sm">Open Daily Mixes</button>
-            </div>
+            <form id="drawer-scheduled-mixes" class="inline-drawer" hidden>
+              <div class="schedule-item-row">
+                <label class="toggle-line">
+                  <input type="checkbox" role="switch" id="auto-dw-enabled" class="switch-input">
+                  <span>Discover Weekly enabled</span>
+                </label>
+                <div class="schedule-inputs">
+                  <select id="auto-dw-day" class="select" aria-label="Discover Weekly day">
+                    <option value="Monday">Monday</option>
+                    <option value="Tuesday">Tuesday</option>
+                    <option value="Wednesday">Wednesday</option>
+                    <option value="Thursday">Thursday</option>
+                    <option value="Friday">Friday</option>
+                    <option value="Saturday">Saturday</option>
+                    <option value="Sunday">Sunday</option>
+                  </select>
+                  <input type="time" id="auto-dw-time" class="input" value="06:00" aria-label="Discover Weekly time">
+                </div>
+              </div>
+              <div class="schedule-item-row">
+                <label class="toggle-line">
+                  <input type="checkbox" role="switch" id="auto-dm-enabled" class="switch-input">
+                  <span>Daily Mixes enabled</span>
+                </label>
+                <div class="schedule-inputs">
+                  <input type="time" id="auto-dm-time" class="input" value="05:00" aria-label="Daily Mixes time">
+                </div>
+              </div>
+              <div class="schedule-item-row">
+                <label class="toggle-line">
+                  <input type="checkbox" role="switch" id="auto-dl-missing" class="switch-input">
+                  <span>Auto-download missing tracks from scheduled mixes</span>
+                </label>
+                <div class="input-unit schedule-max">
+                  <input type="number" id="auto-dl-max" class="input" min="1" max="100" value="15">
+                  <span class="unit-label">max</span>
+                </div>
+              </div>
+              <label class="toggle-line">
+                <input type="checkbox" role="switch" id="auto-smart-shuffle" class="switch-input">
+                <span>Use Smart Shuffle order for scheduled mixes</span>
+              </label>
+              <div class="drawer-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Save schedule</button>
+              </div>
+            </form>
           </section>
 
           <section class="card">
             <div class="card-header">
               <h2>Taste &amp; library snapshot</h2>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-explore="taste">View profile</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-goto-taste>Open Taste &amp; History</button>
             </div>
             <div class="mini-metrics">
-              <div class="mini-metric">
-                <span class="mini-label">Tracked plays</span>
+              <div class="mini-stat">
+                <span class="muted">Tracked plays</span>
                 <strong id="ov-plays-count">0</strong>
               </div>
-              <div class="mini-metric">
-                <span class="mini-label">Matched library</span>
+              <div class="mini-stat">
+                <span class="muted">Matched library</span>
                 <strong id="ov-library-count">0</strong>
               </div>
-              <div class="mini-metric">
-                <span class="mini-label">Less like rules</span>
+              <div class="mini-stat">
+                <span class="muted">Less like rules</span>
                 <strong id="ov-feedback-count">0</strong>
               </div>
             </div>
-            <div id="ov-recent-list" class="compact-list"></div>
+            <div id="ov-recent-list" class="compact-list">
+              <p class="empty-state">No playback events synced yet.</p>
+            </div>
           </section>
         </div>
       </section>
 
-      <!-- EXPLORE VIEW (MODULAR) -->
+      <!-- ================================================================ EXPLORE -->
       <section id="view-explore" class="view-panel" aria-labelledby="explore-heading" hidden>
-        <div class="page-header">
+        <div class="page-head">
           <div>
             <h1 id="explore-heading">Explore</h1>
-            <p class="page-subtitle">Modular discovery sections for Song Radio, Personal Mixes, and Taste &amp; history.</p>
+            <p class="subtitle">Build Song Radio or open Discover Weekly and Daily Mixes.</p>
           </div>
-          <div id="explore-module-tabs" class="segmented" role="tablist" aria-label="Explore sections">
+          <div class="segmented" role="tablist" aria-label="Explore sections" id="explore-module-tabs">
             <button type="button" role="tab" class="seg-btn is-active" data-explore-tab="radio" aria-selected="true">Song radio</button>
             <button type="button" role="tab" class="seg-btn" data-explore-tab="mixes" aria-selected="false">Personal mixes</button>
-            <button type="button" role="tab" class="seg-btn" data-explore-tab="taste" aria-selected="false">Taste &amp; history</button>
           </div>
         </div>
 
-        <div id="explore-module-cards" class="explore-module-grid" aria-label="Discovery modules"></div>
-
-        <!-- EXPLORE MODULE 1: SONG RADIO -->
-        <div id="explore-panel-radio" class="sub-panel is-active">
-          <div class="card control-card">
-            <div class="radio-search-row">
-              <div class="search-combobox flex-grow">
-                <label class="sr-only" for="radio-search">Search seed track</label>
+        <!-- PANEL: SONG RADIO -->
+        <div id="explore-panel-radio" class="explore-panel">
+          <div class="card controls-card">
+            <div class="radio-seed-bar">
+              <div class="search-wrap grow">
                 <input type="search" id="radio-search" class="input" placeholder="Search artist or title, then press /" autocomplete="off">
-                <div id="radio-suggestions" class="autocomplete-list" role="listbox" hidden></div>
+                <div id="radio-suggestions" class="search-dropdown" hidden></div>
               </div>
-              <button type="button" id="radio-run-btn" class="btn btn-primary">Find similar</button>
+              <button type="button" id="radio-run-btn" class="btn btn-primary" disabled>Build Radio</button>
             </div>
 
-            <div class="radio-controls-row">
-              <div id="radio-seed-pill" class="seed-indicator is-empty">No seed selected</div>
-
-              <label class="inline-check" for="radio-include-missing">
-                <input type="checkbox" role="switch" id="radio-include-missing" class="switch-input switch-sm" checked>
+            <div class="radio-tuning-row">
+              <span id="radio-seed-pill" class="seed-pill" hidden></span>
+              <label class="toggle-line">
+                <input type="checkbox" role="switch" id="radio-include-missing" class="switch-input" checked>
                 <span>Include new discoveries</span>
               </label>
 
               <div class="fam-slider-wrap">
-                <div class="fam-slider-top">
-                  <label for="radio-familiarity">Familiarity Mix</label>
-                  <span id="radio-familiarity-val" class="mono-val">50% (Balanced mix)</span>
+                <div class="slider-header">
+                  <label class="field-label" for="radio-familiarity">Familiarity Mix</label>
+                  <strong id="radio-familiarity-val" class="accent-text">50% (Balanced mix)</strong>
                 </div>
-                <input type="range" id="radio-familiarity" min="0" max="100" value="50">
-                <div class="fam-scale">
+                <input type="range" id="radio-familiarity" class="slider" min="0" max="100" step="5" value="50">
+                <div class="slider-ticks">
                   <span>0% All new</span>
                   <span>50% Balanced</span>
                   <span>100% Only my library</span>
                 </div>
               </div>
 
-              <input type="text" id="radio-genre" class="input input-sm input-genre" placeholder="Genre filter (optional)" aria-label="Genre filter">
+              <input type="text" id="radio-genre" class="input genre-input" placeholder="Genre filter (optional)">
             </div>
           </div>
 
-          <section class="card results-card">
-            <div class="results-header">
-              <div>
-                <h2 id="radio-results-heading">Ready for a seed track</h2>
-                <p id="radio-results-meta" class="muted">Search for a track above to generate a custom mix.</p>
-              </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 id="radio-results-heading">Ready for a seed track</h2>
+              <span id="radio-results-meta" class="muted small-text">Search a track above to build a mix.</span>
             </div>
-
-            <div id="radio-mix-note" class="notice-banner" hidden></div>
-            <div id="radio-warnings" class="notice-banner" hidden></div>
-            <div id="radio-track-list" class="track-list" aria-live="polite"></div>
-          </section>
+            <div id="radio-mix-note" class="status-banner is-info" hidden></div>
+            <div id="radio-warnings" class="status-banner is-warn" hidden></div>
+            <div id="radio-track-list" class="track-list"></div>
+          </div>
         </div>
 
-        <!-- EXPLORE MODULE 2: PERSONAL MIXES -->
-        <div id="explore-panel-mixes" class="sub-panel" hidden>
+        <!-- PANEL: PERSONAL MIXES -->
+        <div id="explore-panel-mixes" class="explore-panel" hidden>
           <div id="personal-mix-cards" class="mix-cards-grid"></div>
 
-          <section id="mix-tracklist-card" class="card results-card" hidden>
-            <div class="results-header">
+          <div id="mix-tracklist-card" class="card" hidden>
+            <div class="card-header">
               <div>
-                <h2 id="mix-results-heading">Personal Mix</h2>
-                <p id="mix-results-meta" class="muted"></p>
+                <h2 id="mix-results-heading">Discover Weekly</h2>
+                <span id="mix-results-meta" class="muted small-text"></span>
               </div>
               <div class="btn-group">
-                <div id="radio-mix-tabs" class="pill-tabs" hidden></div>
                 <button type="button" id="mix-refresh-btn" class="btn btn-secondary btn-sm">Refresh mix</button>
                 <button type="button" id="mix-save-playlist-btn" class="btn btn-primary btn-sm">Send to server playlist</button>
               </div>
             </div>
-            <div id="mix-warnings" class="notice-banner" hidden></div>
-            <div id="mix-track-list" class="track-list" aria-live="polite"></div>
-          </section>
-        </div>
-
-        <!-- EXPLORE MODULE 3: TASTE & HISTORY -->
-        <div id="explore-panel-taste" class="sub-panel" hidden>
-          <div class="taste-metrics-grid">
-            <div class="card stat-card">
-              <span class="eyebrow">Total events</span>
-              <strong id="taste-total-events" class="stat-num">0</strong>
-            </div>
-            <div class="card stat-card">
-              <span class="eyebrow">Completed plays</span>
-              <strong id="taste-completed" class="stat-num">0</strong>
-            </div>
-            <div class="card stat-card">
-              <span class="eyebrow">Replayed / skipped</span>
-              <strong id="taste-replayed-skipped" class="stat-num">0 / 0</strong>
-            </div>
-            <div class="card stat-card">
-              <span class="eyebrow">Library tracks</span>
-              <strong id="taste-library-tracks" class="stat-num">0</strong>
-            </div>
-          </div>
-
-          <div class="taste-columns">
-            <section class="card">
-              <div class="card-header">
-                <h2>Top artists</h2>
-                <span id="taste-daypart" class="status-pill is-neutral">All day</span>
-              </div>
-              <div id="taste-top-artists" class="chip-list"></div>
-
-              <h3 class="sub-heading">Recent events</h3>
-              <div id="taste-recent-list" class="compact-list"></div>
-            </section>
-
-            <section class="card">
-              <div class="card-header">
-                <h2>Muted &amp; disliked items</h2>
-                <span class="muted small-text">Undo restores tracks right away</span>
-              </div>
-              <div id="taste-feedback-list" class="feedback-list"></div>
-            </section>
-          </div>
-
-          <div class="history-import-grid">
-            <section class="card">
-              <h2>Import export archive</h2>
-              <p class="muted">Upload Spotify Extended Streaming History or a ListenBrainz export archive up to 250 MB.</p>
-              <label id="history-dropzone" class="dropzone" for="history-file-input">
-                <strong>Choose or drop history file</strong>
-                <span>Accepted formats: .zip, .json, .jsonl, .ndjson, .csv</span>
-                <input type="file" id="history-file-input" class="sr-only" accept=".zip,.json,.jsonl,.ndjson,.csv">
-              </label>
-              <div id="history-upload-status" class="import-status-box" hidden></div>
-            </section>
-
-            <section class="card">
-              <h2>Sync directly from ListenBrainz</h2>
-              <p class="muted">Imports your ListenBrainz listening history safely with pagination.</p>
-              <form id="lb-sync-form" class="form-stack">
-                <div class="field-row">
-                  <label class="field-label" for="lb-username">ListenBrainz username</label>
-                  <input type="text" id="lb-username" class="input" placeholder="Used to periodically sync new plays" required>
-                </div>
-                <div class="field-row">
-                  <label class="field-label" for="lb-token">Auth token (optional)</label>
-                  <input type="password" id="lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
-                  <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
-                </div>
-                <label class="inline-check" for="lb-incremental">
-                  <input type="checkbox" role="switch" id="lb-incremental" class="switch-input switch-sm" checked>
-                  <span>Incremental sync (skip listens already imported)</span>
-                </label>
-                <div class="btn-group">
-                  <button type="submit" id="lb-start-btn" class="btn btn-primary">Start full sync</button>
-                  <button type="button" id="lb-cancel-btn" class="btn btn-secondary" hidden>Cancel sync</button>
-                </div>
-              </form>
-              <div id="lb-progress-box" class="import-status-box" hidden></div>
-            </section>
+            <div id="radio-mix-tabs" class="pill-tabs" hidden></div>
+            <div id="mix-warnings" class="status-banner is-warn" hidden></div>
+            <div id="mix-track-list" class="track-list"></div>
           </div>
         </div>
       </section>
 
-      <!-- PLAYLISTS VIEW -->
+      <!-- ================================================================ PLAYLISTS STUDIO -->
       <section id="view-playlists" class="view-panel" aria-labelledby="playlists-heading" hidden>
-        <div class="page-header">
+        <div class="page-head">
           <div>
             <h1 id="playlists-heading">Playlists</h1>
-            <p class="page-subtitle">Choose Smart Shuffle or Extend Playlist, inspect every proposed track, and apply with Undo.</p>
+            <p class="subtitle">Playlist extender &amp; Smart Shuffle studio with full interleaved preview and snapshot Undo.</p>
           </div>
-          <button type="button" id="playlist-refresh-btn" class="btn btn-secondary btn-sm">Refresh playlists</button>
+          <button type="button" id="playlist-refresh-btn" class="btn btn-secondary">Refresh playlists</button>
         </div>
 
-        <div class="playlists-grid">
-          <section class="card" id="playlist-source-card">
-            <div class="field-row">
-              <label class="field-label" for="playlist-select">Source playlist</label>
-              <select id="playlist-select" class="input"></select>
+        <div class="playlists-studio-grid">
+          <aside class="card studio-sidebar" id="playlist-source-card">
+            <div class="card-header">
+              <h2>Synced playlists</h2>
             </div>
-            <div id="playlist-source-meta" class="muted small-text">Select a synced playlist to inspect its tracks.</div>
-            <div id="playlist-source-tracks" class="source-track-list"></div>
-          </section>
+            <div id="playlist-rail" class="playlist-rail-list" role="listbox" aria-label="Synced playlists">
+              <p class="empty-state">No server playlists synced yet.</p>
+            </div>
+            <div id="playlist-source-meta" class="muted small-text"></div>
+          </aside>
 
           <section class="card" id="playlist-builder-card">
-            <div class="builder-top">
-              <h2>Playlist extender &amp; Smart Shuffle</h2>
-            </div>
-
-            <div class="mode-selector-grid" role="group" aria-label="Playlist action">
-              <button type="button" id="pl-action-shuffle" class="mode-card is-active" data-pl-action="smart_shuffle">
-                <strong>Smart Shuffle</strong>
-                <span>Shuffle this playlist and weave recommended tracks in every N songs.</span>
-              </button>
-              <button type="button" id="pl-action-extend" class="mode-card" data-pl-action="extend">
-                <strong>Extend Playlist</strong>
-                <span>Keep your playlist order and add more matching tracks at the end.</span>
-              </button>
-            </div>
-
-            <div class="radio-card-group">
-              <label class="radio-card">
-                <input type="radio" name="pl-write-mode" value="create_copy" checked>
-                <span class="radio-card-body">
-                  <strong>Create a new copy (Recommended)</strong>
-                  <small>Builds a fresh playlist and leaves your original untouched.</small>
-                </span>
-              </label>
-              <label class="radio-card">
-                <input type="radio" name="pl-write-mode" value="update_existing">
-                <span class="radio-card-body">
-                  <strong>Update existing playlist</strong>
-                  <small>Applies edits in place. A snapshot is saved so you can undo.</small>
-                </span>
-              </label>
-            </div>
-
-            <div class="form-grid-2">
-              <div class="field-row" id="pl-target-name-wrap">
-                <label class="field-label" for="pl-target-name">New playlist name</label>
-                <input type="text" id="pl-target-name" class="input" placeholder="Leave blank for default suffix">
+            <div class="studio-top-bar">
+              <div class="segmented" role="group" aria-label="Playlist action">
+                <button type="button" id="pl-action-shuffle" class="seg-btn is-active" data-pl-action="smart_shuffle">Smart Shuffle</button>
+                <button type="button" id="pl-action-extend" class="seg-btn" data-pl-action="extend">Extend Playlist</button>
               </div>
+              <span id="pl-mode-hint" class="muted small-text">Weaves recommended tracks between your original songs.</span>
+            </div>
 
+            <div class="studio-controls-grid">
+              <div class="field-row">
+                <label class="field-label" for="pl-target-name">Playlist name</label>
+                <input type="text" id="pl-target-name" class="input" placeholder="Weekend Rotation (Smart Shuffle)">
+              </div>
               <div class="field-row" id="pl-limit-wrap">
                 <label class="field-label" for="pl-limit">Tracks to add</label>
-                <input type="number" id="pl-limit" class="input" min="1" max="100" value="15">
+                <input type="number" id="pl-limit" class="input" min="1" max="100" value="12">
               </div>
-
               <div class="field-row" id="pl-insert-every-wrap">
-                <label class="field-label" for="pl-insert-every">Insert recommendation every</label>
-                <div class="input-unit">
-                  <input type="number" id="pl-insert-every" class="input" min="1" max="20" value="3">
-                  <span>songs</span>
-                </div>
+                <label class="field-label" for="pl-insert-every">Every N songs</label>
+                <input type="number" id="pl-insert-every" class="input" min="1" max="20" value="3">
               </div>
-
               <div class="field-row">
-                <label class="field-label" for="pl-familiarity">Familiarity mix</label>
-                <div class="inline-slider">
-                  <input type="range" id="pl-familiarity" min="0" max="100" value="35">
-                  <span id="pl-familiarity-val" class="mono-val">35%</span>
-                </div>
+                <label class="field-label" for="pl-genre">Genre filter</label>
+                <input type="text" id="pl-genre" class="input" placeholder="Optional">
               </div>
             </div>
 
-            <div class="form-grid-2">
-              <div class="field-row">
-                <label class="field-label" for="pl-genre">Genre filter (optional)</label>
-                <input type="text" id="pl-genre" class="input" placeholder="e.g. synthwave, jazz">
+            <div class="studio-slider-row">
+              <div class="fam-slider-wrap grow">
+                <div class="slider-header">
+                  <label class="field-label" for="pl-familiarity">Familiarity mix</label>
+                  <strong id="pl-familiarity-val" class="accent-text">60% (Balanced mix)</strong>
+                </div>
+                <input type="range" id="pl-familiarity" class="slider" min="0" max="100" step="5" value="60">
               </div>
-
-              <label class="inline-check align-end" id="pl-prefetch-wrap" for="pl-prefetch-missing">
-                <input type="checkbox" role="switch" id="pl-prefetch-missing" class="switch-input switch-sm">
-                <span>Download missing picks via MelodyBridge</span>
+              <label class="toggle-line" id="pl-prefetch-wrap">
+                <input type="checkbox" role="switch" id="pl-prefetch-missing" class="switch-input">
+                <span>Download missing via MelodyBridge</span>
               </label>
-            </div>
-
-            <div class="btn-group">
               <button type="button" id="pl-preview-btn" class="btn btn-secondary">Preview</button>
-              <button type="button" id="pl-apply-btn" class="btn btn-primary">Apply action</button>
             </div>
 
             <div id="playlist-preview-result" class="preview-box" hidden></div>
+
+            <div class="studio-apply-footer">
+              <label class="copy-check-label">
+                <input type="checkbox" id="pl-copy-toggle" checked>
+                <span>Save as new copy (keeps original intact)</span>
+              </label>
+              <button type="button" id="pl-apply-btn" class="btn btn-primary">Create playlist</button>
+            </div>
           </section>
         </div>
 
-        <section class="card actions-history-card">
+        <section class="card">
           <div class="card-header">
             <h2>Recent playlist changes</h2>
             <span class="muted small-text">Undo restores the previous tracklist on your connected server</span>
           </div>
-          <div id="playlist-actions-list" class="actions-list"></div>
+          <div id="playlist-actions-list" class="compact-list">
+            <p class="empty-state">No playlist changes applied yet.</p>
+          </div>
         </section>
       </section>
 
-      <!-- SETTINGS VIEW -->
+      <!-- ================================================================ TASTE & HISTORY -->
+      <section id="view-taste" class="view-panel" aria-labelledby="taste-heading" hidden>
+        <div class="page-head">
+          <div>
+            <h1 id="taste-heading">Taste &amp; history</h1>
+            <p class="subtitle">Listening metrics, muted tracks, ListenBrainz sync, and Spotify or ListenBrainz archive imports.</p>
+          </div>
+        </div>
+
+        <div class="stats-row">
+          <div class="stat-tile"><span class="muted">Total events</span><strong id="taste-total-events">0</strong></div>
+          <div class="stat-tile"><span class="muted">Completed plays</span><strong id="taste-completed">0</strong></div>
+          <div class="stat-tile"><span class="muted">Replayed / skipped</span><strong id="taste-replayed-skipped">0 / 0</strong></div>
+          <div class="stat-tile"><span class="muted">Library tracks</span><strong id="taste-library-tracks">0</strong></div>
+        </div>
+
+        <div class="taste-columns">
+          <div class="card">
+            <div class="card-header">
+              <h2>Top artists &amp; recent events</h2>
+              <span id="taste-daypart" class="pill pill-muted">Active window: unknown</span>
+            </div>
+            <div id="taste-top-artists" class="chip-grid"></div>
+            <h3 class="sub-heading">Recent events</h3>
+            <div id="taste-recent-list" class="compact-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Muted &amp; disliked items</h2>
+              <span class="muted small-text">Remove restores tracks right away</span>
+            </div>
+            <div id="taste-feedback-list" class="compact-list"></div>
+          </div>
+        </div>
+
+        <div class="history-import-grid">
+          <div class="card">
+            <h2>Import export archive</h2>
+            <p class="muted">Upload Spotify Extended Streaming History or ListenBrainz export files up to 250 MB.</p>
+            <label class="dropzone" id="history-dropzone" tabindex="0">
+              <input type="file" id="history-file-input" accept=".zip,.json,.jsonl,.ndjson,.csv" class="sr-only">
+              <strong>Choose or drop history file</strong>
+              <span class="muted small-text">Accepted formats: .zip, .json, .jsonl, .ndjson, .csv</span>
+            </label>
+            <div id="history-upload-status" class="status-banner" hidden></div>
+          </div>
+
+          <div class="card">
+            <h2>Sync directly from ListenBrainz</h2>
+            <p class="muted">Imports your ListenBrainz listening history with incremental pagination.</p>
+            <form id="lb-sync-form" class="form-stack">
+              <div class="field-row">
+                <label class="field-label" for="lb-username">ListenBrainz username</label>
+                <input type="text" id="lb-username" class="input" placeholder="Used to periodically sync new plays">
+              </div>
+              <div class="field-row">
+                <label class="field-label" for="lb-token">Auth token (optional)</label>
+                <input type="password" id="lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
+                <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
+              </div>
+              <label class="toggle-line">
+                <input type="checkbox" role="switch" id="lb-incremental" class="switch-input" checked>
+                <span>Incremental sync (skip listens already imported)</span>
+              </label>
+              <div class="btn-group">
+                <button type="submit" id="lb-start-btn" class="btn btn-primary">Start full sync</button>
+                <button type="button" id="lb-cancel-btn" class="btn btn-ghost" hidden>Cancel</button>
+              </div>
+              <div id="lb-progress-box" class="status-banner" hidden></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ SETTINGS (TECHNICAL ONLY) -->
       <section id="view-settings" class="view-panel" aria-labelledby="settings-heading" hidden>
-        <div class="page-header">
+        <div class="page-head">
           <div>
             <h1 id="settings-heading">Settings</h1>
-            <p class="page-subtitle">Features, model updates, optional MelodyBridge, plugins, and taste history import.</p>
+            <p class="subtitle">Model updates, server plugins, MelodyBridge connection, and system tools.</p>
           </div>
         </div>
 
         <div class="settings-layout">
-          <nav class="settings-rail" aria-label="Settings categories">
-            <button type="button" class="rail-btn is-active" data-settings-cat="features">Overview &amp; Features</button>
-            <button type="button" class="rail-btn" data-settings-cat="model">Model &amp; updates</button>
-            <button type="button" class="rail-btn" data-settings-cat="downloader">MelodyBridge (Optional)</button>
-            <button type="button" class="rail-btn" data-settings-cat="plugins">Plugins &amp; Setup Guide</button>
-            <button type="button" class="rail-btn" data-settings-cat="history">History &amp; Import</button>
-          </nav>
+          <aside class="settings-rail" aria-label="Settings categories">
+            <button type="button" class="rail-btn is-active" data-settings-cat="model">Model &amp; Updates</button>
+            <button type="button" class="rail-btn" data-settings-cat="plugins">Server Plugins</button>
+            <button type="button" class="rail-btn" data-settings-cat="downloader">MelodyBridge</button>
+            <button type="button" class="rail-btn" data-settings-cat="system">System &amp; Setup Guide</button>
+          </aside>
 
-          <div class="settings-stack">
-            <!-- SETTINGS: FEATURES & PLAYBACK -->
-            <div id="settings-sec-features" class="settings-panel is-active">
-              <section class="card">
-                <h2>Smart Queue &amp; Smart Shuffle</h2>
-                <p class="muted">Configure live playback features pushed to your connected Jellyfin plugin.</p>
-                <form id="settings-features-form" class="form-stack">
-                  <div class="feature-settings-group">
-                    <label class="inline-check" for="set-smart-queue-enabled">
-                      <input type="checkbox" role="switch" id="set-smart-queue-enabled" class="switch-input switch-sm">
-                      <span><strong>Smart Queue (Autoplay)</strong>: When you play a song in Jellyfin Web or Desktop, automatically add matching songs to the end of your queue.</span>
-                    </label>
-                    <div class="form-grid-3">
-                      <div class="field-row">
-                        <label class="field-label" for="set-smart-queue-trigger">Trigger threshold</label>
-                        <div class="input-unit">
-                          <input type="number" id="set-smart-queue-trigger" class="input" min="10" max="95" value="50">
-                          <span>%</span>
-                        </div>
-                      </div>
-                      <div class="field-row">
-                        <label class="field-label" for="set-smart-queue-batch">Batch size</label>
-                        <div class="input-unit">
-                          <input type="number" id="set-smart-queue-batch" class="input" min="1" max="15" value="4">
-                          <span>tracks</span>
-                        </div>
-                      </div>
-                      <div class="field-row">
-                        <label class="field-label" for="set-smart-queue-fam">Familiarity mix</label>
-                        <div class="inline-slider">
-                          <input type="range" id="set-smart-queue-fam" min="0" max="100" value="50">
-                          <span id="set-smart-queue-fam-val" class="mono-val">50%</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <hr class="divider">
-
-                  <div class="feature-settings-group">
-                    <label class="inline-check" for="set-smart-shuffle-live">
-                      <input type="checkbox" role="switch" id="set-smart-shuffle-live" class="switch-input switch-sm">
-                      <span><strong>Smart Shuffle (Playlists)</strong>: Inject recommended tracks between songs when shuffling a playlist, like Spotify Smart Shuffle (live on supported Jellyfin clients, or as a Smart Shuffle playlist for any player).</span>
-                    </label>
-                    <div class="form-grid-2">
-                      <div class="field-row">
-                        <label class="field-label" for="set-smart-shuffle-every">Smart Shuffle insert interval</label>
-                        <div class="input-unit">
-                          <input type="number" id="set-smart-shuffle-every" class="input" min="1" max="20" value="3">
-                          <span>tracks</span>
-                        </div>
-                      </div>
-                      <div class="field-row">
-                        <label class="field-label" for="set-smart-shuffle-fam">Smart Shuffle familiarity mix</label>
-                        <div class="inline-slider">
-                          <input type="range" id="set-smart-shuffle-fam" min="0" max="100" value="60">
-                          <span id="set-smart-shuffle-fam-val" class="mono-val">60%</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="btn-group">
-                    <button type="submit" class="btn btn-primary">Save playback features</button>
-                  </div>
-                </form>
-              </section>
-
-              <section class="card">
-                <h2>Personalization &amp; taste rules</h2>
-                <p class="muted">Controls how listening history weights recommendations. Separate from downloads.</p>
-                <form id="settings-personalization-form" class="form-stack">
-                  <label class="inline-check" for="set-personalization-enabled">
-                    <input type="checkbox" role="switch" id="set-personalization-enabled" class="switch-input switch-sm">
-                    <span>Enable personal reranking</span>
-                  </label>
-
-                  <label class="inline-check" for="set-tracking-enabled">
-                    <input type="checkbox" role="switch" id="set-tracking-enabled" class="switch-input switch-sm">
-                    <span>Record playback events pushed from plugins</span>
-                  </label>
-
-                  <label class="inline-check" for="set-time-of-day">
-                    <input type="checkbox" role="switch" id="set-time-of-day" class="switch-input switch-sm">
-                    <span>Weight recommendations by time of day</span>
-                  </label>
-
-                  <div class="form-grid-2">
-                    <div class="field-row">
-                      <label class="field-label" for="set-reranker-preset">Reranker preset</label>
-                      <select id="set-reranker-preset" class="input">
-                        <option value="balanced">Balanced</option>
-                        <option value="discovery">Discovery heavy</option>
-                        <option value="comfort">Comfort heavy</option>
-                      </select>
-                    </div>
-
-                    <div class="field-row">
-                      <label class="field-label" for="set-early-skip">Early skip cutoff</label>
-                      <div class="input-unit">
-                        <input type="number" id="set-early-skip" class="input" min="1" max="30" value="3">
-                        <span>sec</span>
-                      </div>
-                    </div>
-
-                    <div class="field-row">
-                      <label class="field-label" for="set-familiarity-mix">Default familiarity mix</label>
-                      <div class="inline-slider">
-                        <input type="range" id="set-familiarity-mix" min="0" max="100" value="50">
-                        <span id="set-familiarity-mix-val" class="mono-val">50%</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="btn-group">
-                    <button type="submit" class="btn btn-primary">Save personalization</button>
-                  </div>
-                </form>
-              </section>
-            </div>
-
-            <!-- SETTINGS: MODEL & UPDATES -->
-            <div id="settings-sec-model" class="settings-panel" hidden>
+          <div class="settings-panels">
+            <!-- MODEL & UPDATES -->
+            <div id="settings-sec-model" class="settings-section">
               <section class="card">
                 <h2>Model &amp; updates</h2>
-                <div id="set-model-summary" class="summary-box"></div>
-
+                <div id="set-model-summary" class="summary-callout"></div>
                 <form id="settings-model-form" class="form-stack">
                   <div class="form-grid-2">
                     <div class="field-row">
                       <label class="field-label" for="set-model-tier">Model tier</label>
-                      <select id="set-model-tier" class="input">
+                      <select id="set-model-tier" class="select">
                         <option value="lite">Lite (1M tracks)</option>
                         <option value="deep">Deep (5M tracks)</option>
                       </select>
                     </div>
-
                     <div class="field-row">
                       <label class="field-label" for="set-update-channel">Release channel</label>
-                      <select id="set-update-channel" class="input">
+                      <select id="set-update-channel" class="select">
                         <option value="stable">Stable</option>
                         <option value="beta">Beta</option>
                       </select>
                     </div>
                   </div>
-
                   <div class="btn-group">
                     <button type="submit" class="btn btn-primary">Save preferences</button>
                     <button type="button" id="set-check-update-btn" class="btn btn-secondary">Check for update</button>
-                    <button type="button" id="set-apply-update-btn" class="btn btn-secondary" hidden>Install update</button>
+                    <button type="button" id="set-apply-update-btn" class="btn btn-secondary" disabled>Apply update</button>
                   </div>
-
-                  <div id="set-update-status" class="import-status-box" hidden></div>
-                </form>
-              </section>
-
-              <section class="card">
-                <h2>Scheduled mixes</h2>
-                <p class="muted">Generate refreshed playlists automatically for connected plugins.</p>
-                <form id="settings-automation-form" class="form-stack">
-                  <div class="schedule-row">
-                    <label class="inline-check" for="auto-dw-enabled">
-                      <input type="checkbox" role="switch" id="auto-dw-enabled" class="switch-input switch-sm">
-                      <span>Discover Weekly</span>
-                    </label>
-                    <div class="schedule-controls">
-                      <select id="auto-dw-day" class="input input-sm" aria-label="Discover Weekly day">
-                        <option value="Monday">Monday</option>
-                        <option value="Tuesday">Tuesday</option>
-                        <option value="Wednesday">Wednesday</option>
-                        <option value="Thursday">Thursday</option>
-                        <option value="Friday">Friday</option>
-                        <option value="Saturday">Saturday</option>
-                        <option value="Sunday">Sunday</option>
-                      </select>
-                      <input type="time" id="auto-dw-time" class="input input-sm" aria-label="Discover Weekly time">
-                      <button type="button" id="auto-dw-run-btn" class="btn btn-ghost btn-sm">Run now</button>
-                    </div>
-                  </div>
-
-                  <div class="schedule-row">
-                    <label class="inline-check" for="auto-dm-enabled">
-                      <input type="checkbox" role="switch" id="auto-dm-enabled" class="switch-input switch-sm">
-                      <span>Daily Mixes</span>
-                    </label>
-                    <div class="schedule-controls">
-                      <input type="time" id="auto-dm-time" class="input input-sm" aria-label="Daily Mixes time">
-                      <button type="button" id="auto-dm-run-btn" class="btn btn-ghost btn-sm">Run now</button>
-                    </div>
-                  </div>
-
-                  <div class="schedule-row">
-                    <label class="inline-check" for="auto-dl-missing">
-                      <input type="checkbox" role="switch" id="auto-dl-missing" class="switch-input switch-sm">
-                      <span>Auto-download missing tracks from scheduled mixes</span>
-                    </label>
-                    <div class="input-unit input-unit-sm">
-                      <input type="number" id="auto-dl-max" class="input input-sm" min="1" max="50" value="10" aria-label="Max downloads per run">
-                      <span>max</span>
-                    </div>
-                  </div>
-
-                  <label class="inline-check" for="auto-smart-shuffle">
-                    <input type="checkbox" role="switch" id="auto-smart-shuffle" class="switch-input switch-sm">
-                    <span>Enable scheduled Smart Shuffle automation</span>
-                  </label>
-
-                  <div class="btn-group">
-                    <button type="submit" class="btn btn-primary">Save schedule</button>
-                  </div>
+                  <div id="set-update-status" class="status-banner" hidden></div>
                 </form>
               </section>
             </div>
 
-            <!-- SETTINGS: MELODYBRIDGE DOWNLOADER (SIMPLIFIED) -->
-            <div id="settings-sec-downloader" class="settings-panel" hidden>
+            <!-- SERVER PLUGINS -->
+            <div id="settings-sec-plugins" class="settings-section" hidden>
+              <section class="card">
+                <h2>Server Plugins</h2>
+                <p class="muted">MelodyBrain never stores Jellyfin or Navidrome credentials. Point your server plugin at the local Hub URL below. Native client apps including Finamp, Symfonium, and Tempus work automatically through Jellyfin Instant Mix, the optional compatibility API, and Navidrome OpenSubsonic sonicSimilarity.</p>
+                <div class="copy-row">
+                  <input type="text" id="set-hub-url" class="input mono-input" readonly aria-label="Local Hub API URL">
+                  <button type="button" id="set-copy-hub-url" class="btn btn-primary">Copy Hub URL</button>
+                </div>
+                <p class="small-text muted">Docker Compose tip: use <code>http://melodybrain:8080</code> inside containerized Jellyfin or Navidrome.</p>
+                <div class="copy-row mt-10">
+                  <input type="text" id="set-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json" aria-label="Jellyfin Plugin Repository Manifest URL">
+                  <button type="button" id="set-copy-jf-manifest" class="btn btn-secondary">Copy Jellyfin Manifest</button>
+                </div>
+                <p class="small-text muted">After adding the repository in Jellyfin and installing MelodyBrain, restart Jellyfin so plugin configuration and client endpoints load.</p>
+                <h3 class="sub-heading">Registered media servers</h3>
+                <div id="set-plugins-list" class="compact-list"></div>
+              </section>
+            </div>
+
+            <!-- MELODYBRIDGE -->
+            <div id="settings-sec-downloader" class="settings-section" hidden>
               <section class="card">
                 <h2>MelodyBridge downloader</h2>
-                <p class="muted">Optional local bridge for acquiring missing tracks. Leave blank to run MelodyBrain standalone.</p>
+                <p class="muted">Recommended companion for acquiring new discoveries so you can play them directly in Jellyfin or Navidrome. Leave blank if you only want local library discovery.</p>
                 <form id="settings-downloader-form" class="form-stack">
                   <div class="field-row">
                     <label class="field-label" for="set-dl-url">MelodyBridge URL</label>
-                    <div class="copy-row">
+                    <div class="input-action-row">
                       <input type="url" id="set-dl-url" class="input" placeholder="http://melodybridge:3333">
                       <button type="button" id="set-dl-test-btn" class="btn btn-secondary">Test</button>
                     </div>
                     <small class="muted">Example: <code>http://melodybridge:3333</code> (Docker) or <code>http://localhost:3333</code>.</small>
                   </div>
-
-                  <div id="set-dl-test-result" class="import-status-box" hidden></div>
+                  <div id="set-dl-test-result" class="status-banner" hidden></div>
 
                   <div class="field-row">
                     <label class="field-label" for="download-target-playlist-select">Target playlist</label>
-                    <select id="download-target-playlist-select" class="input">
-                      <option value="downloads">Downloads (recommended)</option>
+                    <select id="download-target-playlist-select" class="select" aria-label="MelodyBridge target playlist">
+                      <option value="downloads">Downloads (recommended default)</option>
                     </select>
-                    <input type="text" id="download-target-playlist" class="input" placeholder="downloads" hidden aria-label="Target playlist fallback">
-                    <small id="mb-playlist-hint" class="muted">Populated live from MelodyBridge when reachable. Recommended: Downloads.</small>
+                    <small id="mb-playlist-hint" class="muted">Default uses MelodyBridge Downloads playlist. Click Test to load playlists.</small>
                   </div>
 
                   <div class="form-grid-2">
-                    <label class="inline-check" for="set-auto-prefetch">
-                      <input type="checkbox" role="switch" id="set-auto-prefetch" class="switch-input switch-sm">
+                    <label class="toggle-line">
+                      <input type="checkbox" role="switch" id="set-auto-prefetch" class="switch-input">
                       <span>Auto-download missing tracks via MelodyBridge</span>
                     </label>
-
                     <div class="field-row">
                       <label class="field-label" for="set-auto-prefetch-limit">Daily auto-download cap</label>
                       <div class="input-unit">
                         <input type="number" id="set-auto-prefetch-limit" class="input" min="0" max="200" value="20">
-                        <span>tracks</span>
+                        <span class="unit-label">tracks</span>
                       </div>
                     </div>
                   </div>
 
                   <details class="advanced-box">
                     <summary>Advanced options</summary>
-                    <div class="form-stack advanced-inner">
+                    <div class="form-stack mt-10">
                       <div class="form-grid-2">
                         <div class="field-row">
                           <label class="field-label" for="set-dl-provider">Provider mode</label>
-                          <select id="set-dl-provider" class="input">
+                          <select id="set-dl-provider" class="select">
+                            <option value="none">Disabled</option>
                             <option value="melodybridge">MelodyBridge</option>
                             <option value="webhook">Custom webhook</option>
-                            <option value="none">Disabled</option>
                           </select>
                         </div>
-
                         <div class="field-row">
-                          <label class="field-label" for="set-dl-format">Preferred quality</label>
-                          <select id="set-dl-format" class="input">
-                            <option value="default">MelodyBridge default</option>
+                          <label class="field-label" for="set-dl-format">Requested audio format</label>
+                          <select id="set-dl-format" class="select">
+                            <option value="default">Server default</option>
                             <option value="opus">Opus</option>
                             <option value="flac">FLAC</option>
                             <option value="mp3">MP3</option>
                           </select>
                         </div>
-
+                      </div>
+                      <div class="form-grid-2">
                         <div class="field-row">
-                          <label class="field-label" for="downloader-public-url">Browser / Public Web URL</label>
+                          <label class="field-label" for="downloader-public-url">MelodyBridge web link URL</label>
                           <input type="url" id="downloader-public-url" class="input" placeholder="http://localhost:3333">
                         </div>
-
                         <div class="field-row">
-                          <label class="field-label" for="set-dl-target">Destination target</label>
-                          <select id="set-dl-target" class="input">
-                            <option value="discovery">Discovery playlist</option>
-                            <option value="library">Main library</option>
-                          </select>
+                          <label class="field-label" for="download-target-playlist">Custom target playlist override</label>
+                          <input type="text" id="download-target-playlist" class="input" value="downloads">
                         </div>
+                      </div>
+                      <div class="field-row">
+                        <label class="field-label" for="set-dl-target">Retention classification</label>
+                        <select id="set-dl-target" class="select">
+                          <option value="discovery">Discovery downloads</option>
+                          <option value="library">Keep permanent</option>
+                        </select>
                       </div>
                     </div>
                   </details>
@@ -810,70 +783,54 @@
                 </form>
               </section>
 
-              <details class="card advanced-box" id="downloads-cleanup-card">
-                <summary><h2>Downloads cleanup</h2></summary>
+              <details id="downloads-cleanup-card" class="card advanced-box" hidden>
+                <summary>Downloads cleanup</summary>
+                <h2>Downloads cleanup</h2>
                 <p class="muted mt-8">Configure retention limits on your connected MelodyBridge Downloads playlist.</p>
                 <form id="settings-cleanup-form" class="form-stack mt-12">
                   <div class="form-grid-2">
                     <div class="field-row">
-                      <label class="field-label" for="set-mb-retention">Retention period</label>
+                      <label class="field-label" for="set-mb-retention">Retention window</label>
                       <div class="input-unit">
                         <input type="number" id="set-mb-retention" class="input" min="0" max="3650" value="14">
-                        <span>days</span>
+                        <span class="unit-label">days</span>
                       </div>
                     </div>
-
                     <div class="field-row">
-                      <label class="field-label" for="set-mb-max-gb">Storage cap</label>
+                      <label class="field-label" for="set-mb-max-gb">Storage budget</label>
                       <div class="input-unit">
-                        <input type="number" id="set-mb-max-gb" class="input" min="0" max="5000" value="10">
-                        <span>GB</span>
+                        <input type="number" id="set-mb-max-gb" class="input" min="0" max="100000" step="0.5" value="10">
+                        <span class="unit-label">GB</span>
                       </div>
                     </div>
                   </div>
                   <div class="btn-group">
-                    <button type="submit" class="btn btn-secondary">Save cleanup limits</button>
+                    <button type="submit" class="btn btn-secondary">Update MelodyBridge limits</button>
                   </div>
                 </form>
               </details>
             </div>
 
-            <!-- SETTINGS: PLUGINS & SETUP GUIDE -->
-            <div id="settings-sec-plugins" class="settings-panel" hidden>
+            <!-- SYSTEM & SETUP GUIDE -->
+            <div id="settings-sec-system" class="settings-section" hidden>
               <section class="card">
-                <h2>Plugins &amp; Setup Guide</h2>
-                <p class="muted">MelodyBrain never stores Jellyfin or Navidrome passwords. Point your server plugin to this Hub URL on your local network.</p>
-
-                <div class="copy-row">
-                  <input type="text" id="set-hub-url" class="input mono-input" readonly aria-label="Local Hub API URL">
-                  <button type="button" id="set-copy-hub-url" class="btn btn-primary">Copy Hub URL</button>
-                </div>
-                <p class="muted small-text">Docker Compose tip: use <code>http://melodybrain:8080</code> inside containerized Jellyfin or Navidrome.</p>
-
-                <div class="copy-row mt-10">
-                  <input type="text" id="set-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json" aria-label="Jellyfin Plugin Repository Manifest URL">
-                  <button type="button" id="set-copy-jf-manifest" class="btn btn-secondary">Copy Jellyfin Manifest</button>
-                </div>
-
-                <h3 class="sub-heading">Registered media servers</h3>
-                <div id="set-plugins-list" class="plugins-list"></div>
-
-                <div class="system-actions-list mt-18">
-                  <div class="system-row">
+                <h2>System &amp; Setup Guide</h2>
+                <div class="system-actions-list">
+                  <div class="action-row-card">
                     <div>
                       <strong>First-install setup guide</strong>
-                      <p class="muted small-text">Walk through model download, Jellyfin/Navidrome plugin install, and taste import.</p>
+                      <p class="muted small-text">Walk through model download, Jellyfin/Navidrome plugin install, and history import.</p>
                     </div>
                     <button type="button" id="set-open-guide-btn" class="btn btn-secondary">Open setup guide</button>
                   </div>
-                  <div class="system-row">
+                  <div class="action-row-card">
                     <div>
                       <strong>Theme</strong>
                       <p class="muted small-text">Switch between Light and Dark mode.</p>
                     </div>
                     <button type="button" id="set-toggle-theme-btn" class="btn btn-secondary">Switch theme</button>
                   </div>
-                  <div class="system-row">
+                  <div class="action-row-card">
                     <div>
                       <strong>Local Hub API reference</strong>
                       <p class="muted small-text">Interactive Swagger schema for <code>/api/v1/*</code> endpoints.</p>
@@ -883,55 +840,14 @@
                 </div>
               </section>
             </div>
-
-            <!-- SETTINGS: HISTORY & IMPORT -->
-            <div id="settings-sec-history" class="settings-panel" hidden>
-              <section class="card">
-                <h2>History &amp; Import</h2>
-                <p class="muted">Import listening history from ListenBrainz or upload Spotify / ListenBrainz export files.</p>
-
-                <div class="history-import-grid mt-12">
-                  <div class="guide-box">
-                    <h3>ListenBrainz Sync</h3>
-                    <form id="set-lb-form" class="form-stack">
-                      <div class="field-row">
-                        <label class="field-label" for="set-lb-username">Username</label>
-                        <input type="text" id="set-lb-username" class="input" placeholder="Used to periodically sync new plays">
-                      </div>
-                      <div class="field-row">
-                        <label class="field-label" for="set-lb-token">Auth Token (optional)</label>
-                        <input type="password" id="set-lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
-                        <small class="muted">Get it from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
-                      </div>
-                      <button type="submit" class="btn btn-primary">Sync ListenBrainz</button>
-                    </form>
-                    <div id="set-lb-status" class="small-text muted mt-8"></div>
-                  </div>
-
-                  <div class="guide-box">
-                    <h3>Spotify or ListenBrainz .zip Export</h3>
-                    <p class="muted small-text">Upload your Spotify Extended Streaming History <code>.zip</code> or ListenBrainz export archive.</p>
-                    <label id="set-history-dropzone" class="dropzone mt-10" for="set-history-file">
-                      <strong>Choose or drop .zip / .json / .csv</strong>
-                      <input type="file" id="set-history-file" class="sr-only" accept=".zip,.json,.jsonl,.ndjson,.csv">
-                    </label>
-                    <div id="set-history-status" class="small-text muted mt-8"></div>
-                  </div>
-                </div>
-
-                <div class="mt-14">
-                  <button type="button" class="btn btn-ghost btn-sm" data-goto-explore="taste">Open full Taste &amp; history dashboard</button>
-                </div>
-              </section>
-            </div>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- FIRST-INSTALL SETUP GUIDE MODAL -->
-  <div id="onboarding-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" hidden>
+  <!-- FIRST-INSTALL ONBOARDING MODAL -->
+  <div id="onboarding-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
     <div class="modal-card">
       <div class="modal-head">
         <div>
@@ -941,139 +857,129 @@
         <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm">Skip for now</button>
       </div>
 
-      <div class="stepper" role="tablist" aria-label="Setup steps">
-        <button type="button" class="step-pill is-active" data-ob-step="1">1. Model</button>
-        <button type="button" class="step-pill" data-ob-step="2">2. Connect Music Server</button>
-        <button type="button" class="step-pill" data-ob-step="3">3. Taste &amp; MelodyBridge</button>
+      <div class="ob-steps">
+        <span class="ob-step-pill is-active" data-ob-step="1">1. Model</span>
+        <span class="ob-step-pill" data-ob-step="2">2. Connect Music Server</span>
+        <span class="ob-step-pill" data-ob-step="3">3. Taste &amp; MelodyBridge</span>
       </div>
 
-      <div class="modal-body">
-        <!-- STEP 1: MODEL -->
-        <div id="ob-panel-1" class="ob-panel is-active">
-          <div id="ob-model-ready-banner" class="notice-banner is-success" hidden></div>
-          <p class="muted">Choose a local embedding model bundle. You can switch or update tiers later in Settings.</p>
-          <div class="tier-grid">
-            <button type="button" class="tier-card is-selected" data-ob-tier="lite" id="ob-choose-lite">
-              <div class="tier-top">
-                <strong>Lite 1M</strong>
-                <span class="status-pill is-ok">Recommended</span>
-              </div>
-              <p>Fast local startup, compact footprint (~300 MB), covers 1,000,000 popular tracks.</p>
-            </button>
-            <button type="button" class="tier-card" data-ob-tier="deep" id="ob-choose-deep">
-              <div class="tier-top">
-                <strong>Deep 5M</strong>
-                <span class="status-pill is-neutral">Larger catalog</span>
-              </div>
-              <p>Extended long-tail catalog (~1.5 GB) for obscure releases and deep album cuts.</p>
-            </button>
-          </div>
-          <div class="btn-group">
-            <button type="button" id="ob-install-model-btn" class="btn btn-primary">Download &amp; install model</button>
-          </div>
-          <div id="ob-model-progress" class="import-status-box" hidden></div>
+      <!-- STEP 1: MODEL -->
+      <div id="ob-panel-1" class="ob-panel">
+        <p class="muted">Choose a local embedding model bundle. You can switch or update tiers later in Settings.</p>
+        <div id="ob-model-ready-banner" class="status-banner is-ok" hidden></div>
+        <div class="tier-picker">
+          <button type="button" class="tier-card is-active" data-ob-tier="lite" id="ob-choose-lite">
+            <div class="tier-top"><strong>Lite 1M</strong><span class="pill pill-ok">Recommended</span></div>
+            <p class="muted small-text">Fast local startup, compact footprint (~300 MB), covers 1,000,000 popular tracks.</p>
+          </button>
+          <button type="button" class="tier-card" data-ob-tier="deep" id="ob-choose-deep">
+            <div class="tier-top"><strong>Deep 5M</strong><span class="pill pill-muted">Larger catalog</span></div>
+            <p class="muted small-text">Extended long-tail catalog (~1.5 GB) for obscure releases and deep album cuts.</p>
+          </button>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="ob-install-model-btn" class="btn btn-primary">Download &amp; install model</button>
+        </div>
+        <div id="ob-model-progress" class="status-banner" hidden></div>
+      </div>
+
+      <!-- STEP 2: PLUGINS (JELLYFIN / NAVIDROME) -->
+      <div id="ob-panel-2" class="ob-panel" hidden>
+        <div class="segmented mb-12" role="tablist" aria-label="Music server type">
+          <button type="button" class="seg-btn is-active" data-ob-server-tab="jellyfin" role="tab" aria-selected="true">Jellyfin</button>
+          <button type="button" class="seg-btn" data-ob-server-tab="navidrome" role="tab" aria-selected="false">Navidrome</button>
         </div>
 
-        <!-- STEP 2: PLUGINS (TABBED JELLYFIN / NAVIDROME) -->
-        <div id="ob-panel-2" class="ob-panel" hidden>
-          <div class="segmented mb-12" role="tablist" aria-label="Music server type">
-            <button type="button" class="seg-btn is-active" data-ob-server-tab="jellyfin" aria-selected="true">Jellyfin</button>
-            <button type="button" class="seg-btn" data-ob-server-tab="navidrome" aria-selected="false">Navidrome</button>
-          </div>
-
-          <div id="ob-server-jellyfin" class="guide-box">
-            <h3>Jellyfin Plugin Setup (12.4.x)</h3>
-            <div class="field-row mb-10">
-              <label class="field-label" for="ob-jf-manifest-url">Jellyfin Plugin Repository Manifest URL</label>
-              <div class="copy-row">
-                <input type="text" id="ob-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json">
-                <button type="button" id="ob-copy-jf-manifest-btn" class="btn btn-primary">Copy Manifest URL</button>
-              </div>
+        <div id="ob-server-jellyfin" class="guide-box">
+          <h3>Jellyfin Plugin Setup (12.4.x)</h3>
+          <div class="field-row mb-10">
+            <label class="field-label" for="ob-jf-manifest-url">Jellyfin Plugin Repository Manifest URL</label>
+            <div class="copy-row">
+              <input type="text" id="ob-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json">
+              <button type="button" id="ob-copy-jf-manifest-btn" class="btn btn-primary">Copy Manifest URL</button>
             </div>
-            <div class="field-row mb-10">
-              <label class="field-label" for="ob-hub-url">Your MelodyBrain Hub URL</label>
-              <div class="copy-row">
-                <input type="text" id="ob-hub-url" class="input mono-input" readonly>
-                <button type="button" id="ob-copy-hub-btn" class="btn btn-secondary">Copy Hub URL</button>
-              </div>
-              <small class="muted">In Docker Compose on the same network, use <code>http://melodybrain:8080</code>.</small>
-            </div>
-            <ol>
-              <li>In Jellyfin: Dashboard -> Plugins -> Repositories -> Add, and paste the <strong>Manifest URL</strong> above.</li>
-              <li>Open Catalog, install <strong>MelodyBrain</strong>, and <strong>Restart Jellyfin</strong> so the plugin loads.</li>
-              <li>Open Dashboard -> Plugins -> MelodyBrain, paste your <strong>Hub URL</strong> (for example <code>http://melodybrain:8080</code>), and Save.</li>
-            </ol>
           </div>
-
-          <div id="ob-server-navidrome" class="guide-box" hidden>
-            <h3>Navidrome Plugin Setup (.ndp)</h3>
-            <div class="field-row mb-10">
-              <label class="field-label" for="ob-hub-url-nd">Your MelodyBrain Hub URL</label>
-              <div class="copy-row">
-                <input type="text" id="ob-hub-url-nd" class="input mono-input" readonly>
-                <button type="button" id="ob-copy-hub-nd-btn" class="btn btn-primary">Copy Hub URL</button>
-              </div>
+          <div class="field-row mb-10">
+            <label class="field-label" for="ob-hub-url">Your MelodyBrain Hub URL</label>
+            <div class="copy-row">
+              <input type="text" id="ob-hub-url" class="input mono-input" readonly>
+              <button type="button" id="ob-copy-hub-btn" class="btn btn-secondary">Copy Hub URL</button>
             </div>
-            <ol>
-              <li>Download <code>melodybrain.ndp</code> from GitHub Releases and place it in your Navidrome <code>plugins/</code> folder.</li>
-              <li>Enable the plugin in Navidrome Settings -> Plugins and allow local HTTP host permission.</li>
-              <li>Paste your Hub URL (<code>http://melodybrain:8080</code> or <code>http://localhost:8080</code>) and Save.</li>
-            </ol>
+            <small class="muted">In Docker Compose on the same network, use <code>http://melodybrain:8080</code>.</small>
           </div>
-
-          <div id="ob-connected-servers" class="import-status-box mt-12"></div>
+          <ol class="setup-steps">
+            <li>In Jellyfin: <strong>Dashboard -> Plugins -> Repositories -> Add</strong>, and paste the <strong>Manifest URL</strong> above.</li>
+            <li>Open Catalog, install <strong>MelodyBrain</strong>, and <strong>Restart Jellyfin</strong> so the plugin loads.</li>
+            <li>Open <strong>Dashboard -> Plugins -> MelodyBrain</strong>, paste your <strong>Hub URL</strong> (for example <code>http://melodybrain:8080</code>), and Save. Also supports Finamp and Symfonium natively.</li>
+          </ol>
         </div>
 
-        <!-- STEP 3: OPTIONAL TASTE IMPORT & MELODYBRIDGE -->
-        <div id="ob-panel-3" class="ob-panel" hidden>
-          <div class="form-stack">
-            <div class="guide-box">
-              <h3>ListenBrainz Taste Import (Optional)</h3>
-              <div class="form-grid-2 mt-8">
-                <div class="field-row">
-                  <label class="field-label" for="ob-lb-username">Username</label>
-                  <input type="text" id="ob-lb-username" class="input" placeholder="Used to periodically sync new plays">
-                </div>
-                <div class="field-row">
-                  <label class="field-label" for="ob-lb-token">Auth Token (optional)</label>
-                  <input type="password" id="ob-lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
-                </div>
-              </div>
-              <div class="card-header mt-10 mb-0">
-                <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
-                <button type="button" id="ob-lb-sync-btn" class="btn btn-secondary btn-sm">Sync ListenBrainz</button>
-              </div>
-              <div id="ob-history-msg" class="small-text muted mt-6"></div>
-              <div class="mt-8">
-                <button type="button" id="ob-goto-zip-import" class="btn btn-ghost btn-sm">Want to import Spotify or ListenBrainz .zip history?</button>
-              </div>
+        <div id="ob-server-navidrome" class="guide-box" hidden>
+          <h3>Navidrome Plugin Setup (.ndp)</h3>
+          <div class="field-row mb-10">
+            <label class="field-label" for="ob-hub-url-nd">Your MelodyBrain Hub URL</label>
+            <div class="copy-row">
+              <input type="text" id="ob-hub-url-nd" class="input mono-input" readonly>
+              <button type="button" id="ob-copy-hub-nd-btn" class="btn btn-primary">Copy Hub URL</button>
             </div>
+          </div>
+          <ol class="setup-steps">
+            <li>Download <code>melodybrain.ndp</code> from GitHub Releases and place it in your Navidrome <code>plugins/</code> folder.</li>
+            <li>Enable the plugin in Navidrome <strong>Settings -> Plugins</strong> and allow local HTTP host permission.</li>
+            <li>Paste your Hub URL (<code>http://melodybrain:8080</code> or <code>http://localhost:8080</code>) and Save. Enables Symfonium and Tempus sonic similarity automatically.</li>
+          </ol>
+        </div>
 
-            <div class="guide-box">
-              <h3>MelodyBridge (Optional)</h3>
-              <p class="muted small-text mb-8">Only needed if you want MelodyBrain to queue missing tracks for download. Leave blank to skip.</p>
-              <div class="copy-row">
-                <input type="url" id="ob-mb-url" class="input" placeholder="http://melodybridge:3333">
-                <button type="button" id="ob-mb-test-btn" class="btn btn-secondary">Test connection</button>
+        <div id="ob-connected-servers" class="import-status-box mt-12"></div>
+      </div>
+
+      <!-- STEP 3: TASTE & MELODYBRIDGE -->
+      <div id="ob-panel-3" class="ob-panel" hidden>
+        <div class="form-stack">
+          <div class="guide-box">
+            <strong>ListenBrainz Taste Import (Optional)</strong>
+            <div class="form-grid-2 mt-8">
+              <div class="field-row">
+                <label class="field-label" for="ob-lb-username">Username</label>
+                <input type="text" id="ob-lb-username" class="input" placeholder="Used to periodically sync new plays">
               </div>
-              <div id="ob-mb-test-msg" class="small-text muted mt-6"></div>
+              <div class="field-row">
+                <label class="field-label" for="ob-lb-token">Auth Token (optional)</label>
+                <input type="password" id="ob-lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
+              </div>
             </div>
+            <div class="card-header mt-10 mb-0">
+              <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
+              <button type="button" id="ob-lb-sync-btn" class="btn btn-secondary btn-sm">Sync ListenBrainz</button>
+            </div>
+            <div id="ob-history-msg" class="small-text muted mt-6"></div>
+            <div class="mt-8">
+              <button type="button" id="ob-goto-zip-import" class="btn btn-ghost btn-sm">Want to import Spotify or ListenBrainz .zip history?</button>
+            </div>
+          </div>
+
+          <div class="guide-box">
+            <strong>Recommended companion: MelodyBridge</strong>
+            <p class="muted small-text mb-8">Connect MelodyBridge so MelodyBrain can download new discoveries straight into Jellyfin or Navidrome. Leave blank to skip.</p>
+            <div class="input-action-row">
+              <input type="url" id="ob-mb-url" class="input" placeholder="http://melodybridge:3333">
+              <button type="button" id="ob-mb-test-btn" class="btn btn-secondary">Test connection</button>
+            </div>
+            <div id="ob-mb-test-msg" class="small-text muted mt-6"></div>
           </div>
         </div>
       </div>
 
       <div class="modal-foot">
-        <button type="button" id="ob-prev-btn" class="btn btn-secondary" hidden>Back</button>
-        <div class="modal-foot-right">
-          <button type="button" id="ob-next-btn" class="btn btn-primary">Next step</button>
-          <button type="button" id="ob-finish-btn" class="btn btn-primary" hidden>Finish setup</button>
-        </div>
+        <button type="button" id="ob-prev-btn" class="btn btn-ghost" hidden>Back</button>
+        <div class="spacer"></div>
+        <button type="button" id="ob-next-btn" class="btn btn-primary">Next step</button>
+        <button type="button" id="ob-finish-btn" class="btn btn-primary" hidden>Finish setup</button>
       </div>
     </div>
   </div>
 
-  <!-- TOAST REGION -->
-  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
   <script type="module" src="/js/app.js"></script>
 </body>

@@ -12,7 +12,7 @@ const DEFAULT_JF_MANIFEST_URL = 'https://brain.melodybridge.app/plugins/jellyfin
 const state = {
   view: 'overview',
   exploreTab: 'radio',
-  settingsCategory: 'features',
+  settingsCategory: 'model',
   status: null,
   settings: null,
   automation: null,
@@ -24,10 +24,12 @@ const state = {
   activeMixResponse: null,
   activeDailyCluster: 0,
   playlists: [],
+  selectedPlaylist: null,
   activePlaylistDetail: null,
   plAction: 'smart_shuffle',
   playlistPreview: null,
-  plPreviewFilter: 'all_new',
+  plPreviewFilter: 'all',
+  droppedTrackIds: new Set(),
   mbPlaylists: [],
   onboardingOpen: false,
   onboardingStep: 1,
@@ -35,7 +37,6 @@ const state = {
   onboardingServerTab: 'jellyfin',
   pollTimer: null,
   lbTimer: null,
-  modelTimer: null,
 };
 
 function $(id) {
@@ -59,12 +60,24 @@ export function scoreLabel(item) {
   return `${Math.max(1, Math.min(99, Math.round(pct)))}% match`;
 }
 
-function showToast(message, tone = 'info', timeoutMs = 4200) {
+function showToast(message, tone = 'info', timeoutMs = 4200, actionLabel = null, onAction = null) {
   const region = $('toast-region');
   if (!region) return;
-  const toast = el('div', `toast toast-${tone}`, message);
+  const toast = el('div', `toast toast-${tone}`);
+  toast.appendChild(el('span', '', message));
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = el('button', 'btn btn-ghost btn-sm', actionLabel);
+    btn.type = 'button';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      await onAction();
+      toast.remove();
+    });
+    toast.appendChild(btn);
+  }
   region.appendChild(toast);
   window.setTimeout(() => {
+    if (!toast.isConnected) return;
     toast.classList.add('is-leaving');
     window.setTimeout(() => toast.remove(), 220);
   }, timeoutMs);
@@ -109,8 +122,6 @@ function setTheme(theme) {
   const btn = $('theme-toggle');
   if (btn) {
     btn.setAttribute('aria-pressed', String(next === 'dark'));
-    const label = btn.querySelector('.theme-label');
-    if (label) label.textContent = next === 'dark' ? 'Dark' : 'Light';
   }
 }
 
@@ -121,7 +132,7 @@ function initTheme() {
 }
 
 function setView(viewName, settingsCat = null) {
-  const valid = ['overview', 'explore', 'playlists', 'settings'].includes(viewName)
+  const valid = ['overview', 'explore', 'playlists', 'taste', 'settings'].includes(viewName)
     ? viewName
     : 'overview';
   state.view = valid;
@@ -129,7 +140,7 @@ function setView(viewName, settingsCat = null) {
   for (const btn of document.querySelectorAll('.nav-btn[data-nav]')) {
     const active = btn.dataset.nav === valid;
     btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('aria-current', active ? 'page' : 'false');
   }
 
   for (const section of document.querySelectorAll('section.view-panel[id^="view-"]')) {
@@ -142,31 +153,12 @@ function setView(viewName, settingsCat = null) {
     setExploreTab(state.exploreTab);
   } else if (valid === 'playlists') {
     refreshPlaylistsView();
+  } else if (valid === 'taste') {
+    refreshTaste();
   } else if (valid === 'settings') {
     setSettingsCategory(settingsCat || state.settingsCategory);
   } else if (valid === 'overview') {
     refreshOverview();
-  }
-}
-
-function renderExploreModuleCards() {
-  const host = $('explore-module-cards');
-  if (!host) return;
-  host.innerHTML = '';
-  for (const mod of EXPLORE_MODULES) {
-    const btn = el(
-      'button',
-      `explore-mod-card${state.exploreTab === mod.tabAttr ? ' is-active' : ''}`,
-    );
-    btn.type = 'button';
-    btn.dataset.exploreModule = mod.tabAttr;
-    const head = el('div', 'mod-card-head');
-    head.appendChild(el('strong', '', mod.title));
-    head.appendChild(el('span', 'pill pill-muted', mod.badge));
-    btn.appendChild(head);
-    btn.appendChild(el('p', 'subtle mod-card-desc', mod.description));
-    btn.addEventListener('click', () => setExploreTab(mod.tabAttr));
-    host.appendChild(btn);
   }
 }
 
@@ -179,9 +171,6 @@ function setExploreTab(tabId) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   }
-  for (const card of document.querySelectorAll('#explore-module-cards [data-explore-module]')) {
-    card.classList.toggle('is-active', card.dataset.exploreModule === valid);
-  }
   for (const mod of EXPLORE_MODULES) {
     const panel = $(mod.panelId);
     if (panel) panel.hidden = mod.tabAttr !== valid;
@@ -192,14 +181,12 @@ function setExploreTab(tabId) {
     if (!state.activeMixResponse && state.status?.modelReady) {
       loadPersonalMix(state.activeMixType);
     }
-  } else if (valid === 'taste') {
-    refreshTaste();
   }
 }
 
 function setSettingsCategory(cat) {
-  const allowed = ['features', 'model', 'downloader', 'plugins', 'history'];
-  const valid = allowed.includes(cat) ? cat : 'features';
+  const allowed = ['model', 'plugins', 'downloader', 'system'];
+  const valid = allowed.includes(cat) ? cat : 'model';
   state.settingsCategory = valid;
 
   for (const btn of document.querySelectorAll('[data-settings-cat]')) {
@@ -215,7 +202,7 @@ function setSettingsCategory(cat) {
   } else if (valid === 'downloader') {
     refreshMelodyBridgeSettingsUi();
   } else if (valid === 'model') {
-    refreshModelSummary();
+    renderModelSummary();
   }
 }
 
@@ -295,7 +282,7 @@ function renderOverviewStatusCards() {
   } else {
     if ($('ov-plugins-title')) $('ov-plugins-title').textContent = 'Waiting for first plugin heartbeat...';
     if ($('ov-plugins-meta')) {
-      $('ov-plugins-meta').textContent = 'Auto-checking every 5s. Copy the MelodyBrain URL inside Setup or Settings -> Plugins.';
+      $('ov-plugins-meta').textContent = 'Auto-checking every 5s. Copy the Hub URL inside Setup or Settings -> Server Plugins.';
     }
   }
 
@@ -303,7 +290,7 @@ function renderOverviewStatusCards() {
   const mb = status?.melodyBridge;
   if ($('ov-mb-badge')) {
     if (!mbConfigured) {
-      $('ov-mb-badge').textContent = 'Optional';
+      $('ov-mb-badge').textContent = 'Setup optional';
       $('ov-mb-badge').className = 'pill pill-muted';
     } else if (mb?.reachable) {
       $('ov-mb-badge').textContent = 'Connected';
@@ -315,7 +302,7 @@ function renderOverviewStatusCards() {
   }
   if ($('ov-mb-title')) {
     if (!mbConfigured) {
-      $('ov-mb-title').textContent = 'Not configured (optional)';
+      $('ov-mb-title').textContent = 'Recommended companion: MelodyBridge';
     } else if (mb?.reachable) {
       $('ov-mb-title').textContent = 'MelodyBridge connected';
     } else {
@@ -324,11 +311,11 @@ function renderOverviewStatusCards() {
   }
   if ($('ov-mb-meta')) {
     if (!mbConfigured) {
-      $('ov-mb-meta').textContent = 'MelodyBrain works 100% standalone. Configure MelodyBridge only if you want missing-track downloads.';
+      $('ov-mb-meta').textContent = 'Connecting MelodyBridge lets MelodyBrain automatically download new discoveries into Jellyfin or Navidrome so you can play them.';
     } else if (mb?.reachable) {
-      $('ov-mb-meta').textContent = `Saving downloads to "${settings?.downloadTargetPlaylist || 'downloads'}" playlist.`;
+      $('ov-mb-meta').textContent = `Downloads save to "${settings?.downloadTargetPlaylist || 'downloads'}" for instant server playback.`;
     } else {
-      $('ov-mb-meta').textContent = mb?.message || 'Check your MelodyBridge container URL in Settings -> MelodyBridge.';
+      $('ov-mb-meta').textContent = mb?.message || 'Check your MelodyBridge URL under Settings -> MelodyBridge.';
     }
   }
 }
@@ -341,21 +328,21 @@ function renderOverviewFeatures() {
   if ($('ov-smart-queue-summary')) {
     $('ov-smart-queue-summary').textContent = s.smartQueueEnabled
       ? `Active · Adds ${s.smartQueueBatchSize} songs at ${s.smartQueueTriggerPercent}% (${s.smartQueueFamiliarityMix}% familiar)`
-      : `Off · Toggle on to add songs near the end of Jellyfin playback`;
+      : 'Off · Toggle on to add songs near the end of Jellyfin playback';
   }
 
   if ($('ov-toggle-smart-shuffle')) $('ov-toggle-smart-shuffle').checked = Boolean(s.smartShuffleLiveEnabled);
   if ($('ov-smart-shuffle-summary')) {
     $('ov-smart-shuffle-summary').textContent = s.smartShuffleLiveEnabled
       ? `Live on · Inserts 1 recommendation every ${s.smartShuffleInsertEvery} tracks (${s.smartShuffleFamiliarityMix}% familiar)`
-      : `Live off · Create Smart Shuffle playlist copies anytime under Playlists`;
+      : 'Live off · Or build Smart Shuffle playlist copies in Playlists';
   }
 
   if ($('ov-toggle-personalization')) $('ov-toggle-personalization').checked = Boolean(s.personalizationEnabled);
   if ($('ov-reranking-summary')) {
     $('ov-reranking-summary').textContent = s.personalizationEnabled
       ? `Active · ${s.rerankerPreset || 'balanced'} · Familiarity Mix ${s.familiarityMix ?? 60}%`
-      : 'Paused · Using pure acoustic and tag similarity without personal taste weighting';
+      : 'Paused · Using acoustic and tag similarity only';
   }
 
   const mbConfigured = isMelodyBridgeConfigured();
@@ -367,11 +354,25 @@ function renderOverviewFeatures() {
   }
   if (autoDlSummary) {
     if (!mbConfigured) {
-      autoDlSummary.textContent = 'Connect MelodyBridge in Settings to download missing recommendations automatically.';
+      autoDlSummary.textContent = 'Connect MelodyBridge to download missing recommendations automatically.';
     } else if (s.autoPrefetchMissing) {
       autoDlSummary.textContent = `Active · Up to ${s.autoPrefetchDailyLimit ?? 20} tracks/day -> "${s.downloadTargetPlaylist || 'downloads'}"`;
     } else {
-      autoDlSummary.textContent = 'Manual only · Click Download next to missing tracks whenever you want them.';
+      autoDlSummary.textContent = 'Manual only · Click Download on missing tracks whenever you want them.';
+    }
+  }
+
+  const a = state.automation?.config;
+  if (a) {
+    if ($('ov-dw-schedule-label')) {
+      $('ov-dw-schedule-label').textContent = a.discoverWeeklyEnabled
+        ? `On · ${a.discoverWeeklyDay}s at ${a.discoverWeeklyTime}`
+        : `Off · ${a.discoverWeeklyDay || 'Monday'}s at ${a.discoverWeeklyTime || '06:00'}`;
+    }
+    if ($('ov-dm-schedule-label')) {
+      $('ov-dm-schedule-label').textContent = a.dailyMixesEnabled
+        ? `On · Daily at ${a.dailyMixesTime}`
+        : `Off · Daily at ${a.dailyMixesTime || '05:00'}`;
     }
   }
 }
@@ -450,8 +451,7 @@ function renderActivityStrip() {
     warnHost.hidden = warnings.length === 0;
     for (const w of warnings) {
       const cls = w.severity === 'error' ? 'diag-banner is-err' : 'diag-banner';
-      const box = el('div', cls, w.message);
-      warnHost.appendChild(box);
+      warnHost.appendChild(el('div', cls, w.message));
     }
   }
 }
@@ -465,7 +465,7 @@ function renderOverviewStats() {
   const list = $('ov-recent-list');
   if (!list) return;
   list.innerHTML = '';
-  const recent = (t?.recent || []).slice(0, 6);
+  const recent = (t?.recent || []).slice(0, 5);
   if (recent.length === 0) {
     list.appendChild(el('p', 'empty-state', 'No playback events synced yet.'));
     return;
@@ -499,14 +499,14 @@ async function refreshOverview() {
   }
 }
 
-async function saveQuickFeatureToggle(patch) {
+async function saveQuickSettings(patch, toastMsg = 'Settings saved.') {
   if (!state.settings) return;
   const next = { ...state.settings, ...patch };
   try {
     state.settings = await api.saveSettings(next);
     syncSettingsForms();
     renderOverviewFeatures();
-    showToast('Setting updated.', 'ok', 2200);
+    if (toastMsg) showToast(toastMsg, 'ok', 2400);
   } catch (err) {
     showToast(err.message || 'Could not update setting.', 'err');
     renderOverviewFeatures();
@@ -541,14 +541,10 @@ function wireSearchBox(inputId, resultsId, onPick) {
         for (const item of items) {
           const btn = el('button', 'search-hit');
           btn.type = 'button';
-          const title = el('strong', '', `${item.artistName} - ${item.title}`);
-          const meta = el(
-            'span',
-            'subtle',
-            `${item.releaseYear || 'n/a'}${item.tags ? ` · ${item.tags.split(',')[0]}` : ''}`,
+          btn.appendChild(el('strong', '', `${item.artistName} - ${item.title}`));
+          btn.appendChild(
+            el('span', 'subtle', `${item.releaseYear || 'n/a'}${item.tags ? ` · ${item.tags.split(',')[0]}` : ''}`),
           );
-          btn.appendChild(title);
-          btn.appendChild(meta);
           btn.addEventListener('click', () => {
             results.hidden = true;
             onPick(item);
@@ -573,13 +569,15 @@ function wireSearchBox(inputId, resultsId, onPick) {
 function selectRadioSeed(track) {
   state.selectedSeed = track;
   const pill = $('radio-seed-pill');
+  const artist = track?.artistName || track?.artist || '';
+  const title = track?.title || '';
   if (pill) {
     pill.hidden = !track;
-    pill.textContent = track ? `Seed: ${track.artistName} - ${track.title}` : '';
+    pill.textContent = track ? `Seed: ${artist} - ${title}` : '';
   }
   const input = $('radio-search');
   if (input && track) {
-    input.value = `${track.artistName} - ${track.title}`;
+    input.value = `${artist} - ${title}`;
   }
   const runBtn = $('radio-run-btn');
   if (runBtn) runBtn.disabled = !track;
@@ -589,8 +587,9 @@ function createTrackActionRow(item, opts = {}) {
   const row = el('div', 'track-row');
   const main = el('div', 'track-main');
 
+  const artistName = item.artistName || item.artist || 'Unknown';
   const titleLine = el('div', 'track-title-line');
-  titleLine.appendChild(el('strong', 'track-title', `${item.artistName || item.artist || 'Unknown'} - ${item.title || 'Untitled'}`));
+  titleLine.appendChild(el('strong', 'track-title', `${artistName} - ${item.title || 'Untitled'}`));
 
   const inLib = Boolean(item.inLibrary);
   titleLine.appendChild(
@@ -607,6 +606,24 @@ function createTrackActionRow(item, opts = {}) {
   row.appendChild(main);
 
   const actions = el('div', 'track-actions');
+
+  if (item.trackId != null) {
+    const radioBtn = el('button', 'btn btn-ghost btn-sm', 'Radio');
+    radioBtn.type = 'button';
+    radioBtn.title = 'Build Song Radio from this track';
+    radioBtn.addEventListener('click', () => {
+      setView('explore');
+      setExploreTab('radio');
+      selectRadioSeed({
+        trackId: item.trackId,
+        artistName,
+        title: item.title,
+      });
+      runRadio();
+    });
+    actions.appendChild(radioBtn);
+  }
+
   if (!inLib && isMelodyBridgeConfigured()) {
     const dlBtn = el('button', 'btn btn-secondary btn-sm', 'Download');
     dlBtn.type = 'button';
@@ -616,7 +633,7 @@ function createTrackActionRow(item, opts = {}) {
       try {
         await api.enqueueDownload({
           trackId: item.trackId,
-          artist: item.artistName || item.artist,
+          artist: artistName,
           title: item.title,
           mbid: item.recordingMbid,
           isrc: item.isrc,
@@ -626,7 +643,6 @@ function createTrackActionRow(item, opts = {}) {
         });
         dlBtn.textContent = 'Queued';
         showToast(`Queued "${item.title}" for download.`, 'ok');
-        if (state.view === 'overview') refreshOverview();
       } catch (err) {
         dlBtn.disabled = false;
         dlBtn.textContent = 'Download';
@@ -637,25 +653,36 @@ function createTrackActionRow(item, opts = {}) {
   }
 
   if (item.trackId != null) {
-    const muteTrackBtn = el('button', 'btn btn-ghost btn-sm', 'Mute');
-    muteTrackBtn.type = 'button';
-    muteTrackBtn.title = 'Mute this track in future recommendations';
-    muteTrackBtn.addEventListener('click', async () => {
+    const lessBtn = el('button', 'btn btn-ghost btn-sm', 'Less like this');
+    lessBtn.type = 'button';
+    lessBtn.addEventListener('click', async () => {
       try {
-        await api.feedback({
+        const saved = await api.feedback({
           trackId: item.trackId,
           recordingMbid: item.recordingMbid || null,
           action: 'track_mute',
         });
         row.classList.add('is-muted');
-        muteTrackBtn.disabled = true;
-        muteTrackBtn.textContent = 'Muted';
-        showToast(`Muted "${item.title}".`, 'info');
+        lessBtn.disabled = true;
+        lessBtn.textContent = 'Muted';
+        showToast(
+          `Muted "${item.title}".`,
+          'info',
+          6000,
+          saved?.id != null ? 'Undo' : null,
+          async () => {
+            await api.deleteFeedback(saved.id);
+            row.classList.remove('is-muted');
+            lessBtn.disabled = false;
+            lessBtn.textContent = 'Less like this';
+            showToast(`Restored "${item.title}".`, 'ok', 2200);
+          },
+        );
       } catch (err) {
         showToast(err.message || 'Could not mute track.', 'err');
       }
     });
-    actions.appendChild(muteTrackBtn);
+    actions.appendChild(lessBtn);
   }
 
   if (opts.onMuteArtist !== false && item.artistId != null) {
@@ -663,11 +690,20 @@ function createTrackActionRow(item, opts = {}) {
     muteArtistBtn.type = 'button';
     muteArtistBtn.addEventListener('click', async () => {
       try {
-        await api.feedback({
+        const saved = await api.feedback({
           artistId: item.artistId,
           action: 'artist_mute',
         });
-        showToast(`Muted artist ${item.artistName || item.artist}.`, 'info');
+        showToast(
+          `Muted artist ${artistName}.`,
+          'info',
+          6000,
+          saved?.id != null ? 'Undo' : null,
+          async () => {
+            await api.deleteFeedback(saved.id);
+            if (opts.afterFeedback) opts.afterFeedback();
+          },
+        );
         if (opts.afterFeedback) opts.afterFeedback();
       } catch (err) {
         showToast(err.message || 'Could not mute artist.', 'err');
@@ -760,7 +796,7 @@ function renderPersonalMixCards() {
 
     const runInfo = auto?.[card.scheduleKey];
     const badgeText = runInfo?.status && runInfo.status !== 'never'
-      ? `${runInfo.status}`
+      ? runInfo.status
       : card.defaultSchedule;
     head.appendChild(el('span', 'pill pill-muted', badgeText));
     box.appendChild(head);
@@ -886,7 +922,7 @@ async function refreshTaste() {
     $('taste-replayed-skipped').textContent = `${formatNumber(t.replayed)} / ${formatNumber(t.earlySkips + t.midSkips)}`;
   }
   if ($('taste-library-tracks')) $('taste-library-tracks').textContent = formatNumber(t.libraryTracks);
-  if ($('taste-daypart')) $('taste-daypart').textContent = `Active listening window: ${t.activeDayPart || 'unknown'}`;
+  if ($('taste-daypart')) $('taste-daypart').textContent = `Active window: ${t.activeDayPart || 'unknown'}`;
 
   const topHost = $('taste-top-artists');
   if (topHost) {
@@ -954,7 +990,6 @@ async function refreshTaste() {
 }
 
 async function refreshPlaylistsView() {
-  const select = $('playlist-select');
   const prevBtn = $('pl-preview-btn');
   const applyBtn = $('pl-apply-btn');
   if (prevBtn) prevBtn.disabled = true;
@@ -967,23 +1002,59 @@ async function refreshPlaylistsView() {
     return;
   }
 
-  if (select) {
-    const prev = select.value;
-    select.innerHTML = '';
+  const rail = $('playlist-rail');
+  if (rail) {
+    rail.innerHTML = '';
     if (state.playlists.length === 0) {
-      const opt = el('option', '', 'No server playlists synced yet');
-      opt.value = '';
-      select.appendChild(opt);
+      state.selectedPlaylist = null;
+      rail.appendChild(el('p', 'empty-state', 'No server playlists synced yet.'));
     } else {
+      const stillValid = state.selectedPlaylist && state.playlists.some(
+        (p) => (p.id || p.playlistId) === state.selectedPlaylist.playlistId
+          && (p.serverId || '') === (state.selectedPlaylist.serverId || ''),
+      );
+      if (!stillValid) {
+        const first = state.playlists[0];
+        state.selectedPlaylist = {
+          serverId: first.serverId || '',
+          playlistId: first.id || first.playlistId,
+          name: first.name,
+          provider: first.provider || 'plugin',
+          trackCount: first.trackCount,
+        };
+      }
+
       for (const pl of state.playlists) {
         const plId = pl.id || pl.playlistId;
         const provider = pl.provider || pl.serverType || 'plugin';
-        const opt = el('option', '', `${pl.name} (${pl.trackCount} tracks · ${provider})`);
-        opt.value = `${pl.serverId || ''}::${plId}`;
-        select.appendChild(opt);
-      }
-      if (prev && [...select.options].some((o) => o.value === prev)) {
-        select.value = prev;
+        const isActive = state.selectedPlaylist
+          && state.selectedPlaylist.playlistId === plId
+          && state.selectedPlaylist.serverId === (pl.serverId || '');
+        const btn = el('button', `playlist-rail-item${isActive ? ' is-active' : ''}`);
+        btn.type = 'button';
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(isActive));
+        btn.appendChild(el('span', 'playlist-rail-name', pl.name));
+        btn.appendChild(el('span', 'pill pill-muted', `${pl.trackCount} · ${provider}`));
+        btn.addEventListener('click', () => {
+          state.selectedPlaylist = {
+            serverId: pl.serverId || '',
+            playlistId: plId,
+            name: pl.name,
+            provider,
+            trackCount: pl.trackCount,
+          };
+          state.playlistPreview = null;
+          state.droppedTrackIds.clear();
+          for (const child of rail.querySelectorAll('.playlist-rail-item')) {
+            child.classList.remove('is-active');
+            child.setAttribute('aria-selected', 'false');
+          }
+          btn.classList.add('is-active');
+          btn.setAttribute('aria-selected', 'true');
+          loadSelectedPlaylist();
+        });
+        rail.appendChild(btn);
       }
       if (prevBtn) prevBtn.disabled = false;
       if (applyBtn) applyBtn.disabled = false;
@@ -1003,19 +1074,34 @@ async function refreshPlaylistsView() {
   await refreshPlaylistHistory();
 }
 
-function parseSelectedPlaylist() {
-  const val = $('playlist-select')?.value || '';
-  if (!val.includes('::')) return null;
-  const idx = val.indexOf('::');
-  return { serverId: val.slice(0, idx), playlistId: val.slice(idx + 2) };
+function updatePlaylistApplyButtonLabel() {
+  const applyBtn = $('pl-apply-btn');
+  if (!applyBtn) return;
+  const copyChecked = $('pl-copy-toggle')?.checked ?? true;
+  const srcName = state.activePlaylistDetail?.name || state.selectedPlaylist?.name || 'Playlist';
+  const suffix = state.plAction === 'smart_shuffle' ? 'Smart Shuffle' : 'Extended';
+  const customName = $('pl-target-name')?.value?.trim();
+  const targetName = customName || `${srcName} (${suffix})`;
+
+  applyBtn.textContent = copyChecked
+    ? `Create "${targetName}"`
+    : `Update "${srcName}" (undoable)`;
 }
 
 function updatePlaylistActionModeUi() {
   const isShuffle = state.plAction === 'smart_shuffle';
   $('pl-action-shuffle')?.classList.toggle('is-active', isShuffle);
   $('pl-action-extend')?.classList.toggle('is-active', !isShuffle);
+
   const insertWrap = $('pl-insert-every-wrap');
   if (insertWrap) insertWrap.hidden = !isShuffle;
+
+  const hint = $('pl-mode-hint');
+  if (hint) {
+    hint.textContent = isShuffle
+      ? 'Weaves recommended tracks between your original songs.'
+      : 'Keeps your track order and appends matching tracks at the end.';
+  }
 
   const targetInput = $('pl-target-name');
   if (targetInput && state.activePlaylistDetail) {
@@ -1023,52 +1109,48 @@ function updatePlaylistActionModeUi() {
       ? `${state.activePlaylistDetail.name} (Smart Shuffle)`
       : `${state.activePlaylistDetail.name} (Extended)`;
   }
+  updatePlaylistApplyButtonLabel();
 }
 
 async function loadSelectedPlaylist() {
-  const picked = parseSelectedPlaylist();
+  const picked = state.selectedPlaylist;
   const meta = $('playlist-source-meta');
-  const list = $('playlist-source-tracks');
   if (!picked) {
     state.activePlaylistDetail = null;
     if (meta) meta.textContent = 'Connect Jellyfin or Navidrome and wait for playlist sync.';
-    if (list) list.innerHTML = '';
+    updatePlaylistActionModeUi();
     return;
   }
   try {
     const detail = await api.playlist(picked.playlistId, picked.serverId);
     state.activePlaylistDetail = detail;
     if (meta) {
-      meta.textContent = `${detail.name} · ${(detail.tracks || []).length} tracks · ${detail.provider || detail.serverType || 'plugin'}`;
-    }
-    if (list) {
-      list.innerHTML = '';
-      for (const tr of detail.tracks || []) {
-        const row = el('div', 'compact-row');
-        const main = el('div', 'compact-main');
-        main.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
-        main.appendChild(el('span', 'subtle', tr.trackId != null ? 'Matched in catalog' : 'Unmatched track'));
-        row.appendChild(main);
-        list.appendChild(row);
-      }
+      meta.textContent = `${detail.name} · ${(detail.tracks || []).length} tracks · ${detail.provider || picked.provider}`;
     }
     updatePlaylistActionModeUi();
+    renderPlaylistPreview();
   } catch (err) {
     if (meta) meta.textContent = err.message || 'Could not load playlist.';
   }
 }
 
 async function runPlaylistAction(previewOnly) {
-  const picked = parseSelectedPlaylist();
+  const picked = state.selectedPlaylist;
   if (!picked) {
     showToast('Select a synced server playlist first.', 'warn');
     return;
   }
-  const mode = document.querySelector('input[name="pl-mode"]:checked')?.value || 'create_copy';
+  const copyMode = ($('pl-copy-toggle')?.checked ?? true) ? 'create_copy' : 'update_existing';
+  const keptNewIds = state.playlistPreview && state.droppedTrackIds.size > 0
+    ? (state.playlistPreview.proposedNewTracks || [])
+        .filter((t) => t.trackId != null && !state.droppedTrackIds.has(t.trackId))
+        .map((t) => t.trackId)
+    : null;
+
   const payload = {
     serverId: picked.serverId,
     playlistId: picked.playlistId,
-    mode,
+    mode: copyMode,
     previewOnly,
     targetName: $('pl-target-name')?.value?.trim() || null,
     limit: Number($('pl-limit')?.value || 12),
@@ -1076,6 +1158,7 @@ async function runPlaylistAction(previewOnly) {
     familiarityMix: Number($('pl-familiarity')?.value ?? 60),
     genreFilter: $('pl-genre')?.value?.trim() || null,
     prefetchMissing: isMelodyBridgeConfigured() && Boolean($('pl-prefetch-missing')?.checked),
+    selectedTrackIds: !previewOnly && keptNewIds && keptNewIds.length > 0 ? keptNewIds : null,
   };
 
   const btn = previewOnly ? $('pl-preview-btn') : $('pl-apply-btn');
@@ -1088,7 +1171,8 @@ async function runPlaylistAction(previewOnly) {
 
     if (previewOnly) {
       state.playlistPreview = res;
-      state.plPreviewFilter = 'all_new';
+      state.droppedTrackIds.clear();
+      state.plPreviewFilter = 'all';
       renderPlaylistPreview();
     } else {
       state.playlistPreview = res;
@@ -1108,36 +1192,59 @@ async function runPlaylistAction(previewOnly) {
 
 function renderPlaylistPreview() {
   const host = $('playlist-preview-result');
-  const res = state.playlistPreview;
   if (!host) return;
+  const res = state.playlistPreview;
+
+  // Before clicking Preview, show existing source tracks so left selection feels responsive.
   if (!res) {
-    host.hidden = true;
+    const detail = state.activePlaylistDetail;
+    if (!detail || !(detail.tracks || []).length) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    host.hidden = false;
     host.innerHTML = '';
+    const sum = el('div', 'preview-summary');
+    sum.appendChild(el('span', 'pill pill-muted', `Source playlist: ${detail.tracks.length} tracks`));
+    sum.appendChild(el('span', 'muted small-text', 'Click Preview to weave or append recommended tracks.'));
+    host.appendChild(sum);
+    const list = el('div', 'preview-list');
+    detail.tracks.forEach((tr, idx) => {
+      const row = el('div', 'preview-row');
+      const left = el('div', 'preview-main');
+      const line = el('div', 'track-title-line');
+      line.appendChild(el('span', 'subtle', `${idx + 1}.`));
+      line.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
+      line.appendChild(el('span', 'pill pill-muted', tr.trackId != null ? 'Existing · matched' : 'Existing'));
+      left.appendChild(line);
+      row.appendChild(left);
+      list.appendChild(row);
+    });
+    host.appendChild(list);
     return;
   }
+
   host.hidden = false;
   host.innerHTML = '';
 
-  const proposedNew = res.proposedNewTracks && res.proposedNewTracks.length > 0
+  const allProposed = res.proposedNewTracks && res.proposedNewTracks.length > 0
     ? res.proposedNewTracks
     : [...(res.addedTracks || []), ...(res.missingTracks || [])];
-  const fullList = res.resultTracks || [];
-  const inLibNew = proposedNew.filter((t) => t.inLibrary);
-  const missingNew = proposedNew.filter((t) => !t.inLibrary);
+  const keptNew = allProposed.filter((t) => !(t.trackId != null && state.droppedTrackIds.has(t.trackId)));
+  const rawResult = res.resultTracks && res.resultTracks.length > 0
+    ? res.resultTracks
+    : [...(res.existingTracks || []), ...allProposed];
+  const keptFull = rawResult.filter((t) => !(t.isNew && t.trackId != null && state.droppedTrackIds.has(t.trackId)));
 
-  const summary = el('div', 'preview-summary');
-  summary.appendChild(el('span', 'pill pill-muted', `Original: ${res.originalCount ?? (res.existingTracks || []).length}`));
-  summary.appendChild(el('span', 'pill pill-accent', `Proposed new: ${res.newCount ?? proposedNew.length}`));
-  summary.appendChild(el('span', 'pill pill-ok', `In library: ${res.inLibraryNewCount ?? inLibNew.length}`));
-  summary.appendChild(el('span', 'pill pill-warn', `Missing / download: ${res.missingNewCount ?? missingNew.length}`));
-  host.appendChild(summary);
+  const inLibNew = keptNew.filter((t) => t.inLibrary);
+  const missingNew = keptNew.filter((t) => !t.inLibrary);
 
   const filterBar = el('div', 'tabs preview-tabs');
   const filters = [
-    { id: 'all_new', label: `All new (${proposedNew.length})` },
-    { id: 'in_lib', label: `In library (${inLibNew.length})` },
-    { id: 'missing', label: `Missing / download (${missingNew.length})` },
-    { id: 'full', label: `Full resulting playlist (${fullList.length})` },
+    { id: 'all', label: `All (${keptFull.length})` },
+    { id: 'only_new', label: `Only new (${keptNew.length})` },
+    { id: 'missing', label: `Missing (${missingNew.length})` },
   ];
   for (const f of filters) {
     const b = el('button', `tab-btn${state.plPreviewFilter === f.id ? ' is-active' : ''}`, f.label);
@@ -1148,18 +1255,24 @@ function renderPlaylistPreview() {
     });
     filterBar.appendChild(b);
   }
+  filterBar.appendChild(el('span', 'pill pill-muted', `Original: ${res.originalCount ?? (res.existingTracks || []).length}`));
+  filterBar.appendChild(el('span', 'pill pill-ok', `In library new: ${inLibNew.length}`));
   host.appendChild(filterBar);
 
-  let visible = proposedNew;
-  if (state.plPreviewFilter === 'in_lib') visible = inLibNew;
+  let visible = keptFull;
+  if (state.plPreviewFilter === 'only_new') visible = keptNew;
   else if (state.plPreviewFilter === 'missing') visible = missingNew;
-  else if (state.plPreviewFilter === 'full') visible = fullList;
 
   const list = el('div', 'preview-list');
   if (visible.length === 0) {
-    list.appendChild(el('p', 'empty-state', 'No tracks in this preview slice.'));
+    list.appendChild(el('p', 'empty-state', 'No tracks match this filter.'));
   } else {
+    let dividerInserted = false;
     visible.forEach((tr, idx) => {
+      if (state.plPreviewFilter === 'all' && state.plAction === 'extend' && tr.isNew && !dividerInserted) {
+        dividerInserted = true;
+        list.appendChild(el('div', 'preview-divider', `Proposed additions (${keptNew.length})`));
+      }
       const row = el('div', `preview-row${tr.isNew ? ' is-new' : ''}`);
       const left = el('div', 'preview-main');
       const line = el('div', 'track-title-line');
@@ -1167,20 +1280,29 @@ function renderPlaylistPreview() {
       line.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
       if (tr.isNew) {
         line.appendChild(el('span', 'pill pill-accent', 'NEW'));
-        if (tr.inLibrary) {
-          line.appendChild(el('span', 'pill pill-ok', 'In library'));
-        } else {
-          line.appendChild(el('span', 'pill pill-warn', tr.willDownload ? 'Will download' : 'Missing'));
-        }
+        line.appendChild(
+          el('span', `pill ${tr.inLibrary ? 'pill-ok' : 'pill-warn'}`, tr.inLibrary ? 'In library' : (tr.willDownload ? 'Will download' : 'Missing')),
+        );
         line.appendChild(el('span', 'pill pill-score', scoreLabel(tr)));
       } else {
         line.appendChild(el('span', 'pill pill-muted', 'Existing'));
       }
       left.appendChild(line);
-      if (tr.reason) {
+      if (tr.reason && tr.isNew) {
         left.appendChild(el('div', 'subtle', tr.reason));
       }
       row.appendChild(left);
+
+      if (tr.isNew && tr.trackId != null) {
+        const dropBtn = el('button', 'btn btn-ghost btn-sm drop-btn', '×');
+        dropBtn.type = 'button';
+        dropBtn.title = `Remove "${tr.title}" from this preview`;
+        dropBtn.addEventListener('click', () => {
+          state.droppedTrackIds.add(tr.trackId);
+          renderPlaylistPreview();
+        });
+        row.appendChild(dropBtn);
+      }
       list.appendChild(row);
     });
   }
@@ -1225,25 +1347,19 @@ async function refreshPlaylistHistory() {
 }
 
 function syncSliderLabels() {
-  const radioFam = $('radio-familiarity');
-  if (radioFam && $('radio-familiarity-val')) {
-    $('radio-familiarity-val').textContent = describeFamiliarityMix(radioFam.value);
-  }
-  const plFam = $('pl-familiarity');
-  if (plFam && $('pl-familiarity-val')) {
-    $('pl-familiarity-val').textContent = describeFamiliarityMix(plFam.value);
-  }
-  const setFam = $('set-familiarity-mix');
-  if (setFam && $('set-familiarity-mix-val')) {
-    $('set-familiarity-mix-val').textContent = describeFamiliarityMix(setFam.value);
-  }
-  const sqFam = $('set-smart-queue-fam');
-  if (sqFam && $('set-smart-queue-fam-val')) {
-    $('set-smart-queue-fam-val').textContent = describeFamiliarityMix(sqFam.value);
-  }
-  const ssFam = $('set-smart-shuffle-fam');
-  if (ssFam && $('set-smart-shuffle-fam-val')) {
-    $('set-smart-shuffle-fam-val').textContent = describeFamiliarityMix(ssFam.value);
+  const pairs = [
+    ['radio-familiarity', 'radio-familiarity-val', true],
+    ['pl-familiarity', 'pl-familiarity-val', true],
+    ['set-familiarity-mix', 'set-familiarity-mix-val', false],
+    ['set-smart-queue-fam', 'set-smart-queue-fam-val', false],
+    ['set-smart-shuffle-fam', 'set-smart-shuffle-fam-val', false],
+  ];
+  for (const [sliderId, labelId, verbose] of pairs) {
+    const s = $(sliderId);
+    const l = $(labelId);
+    if (s && l) {
+      l.textContent = verbose ? describeFamiliarityMix(s.value) : `${Math.round(Number(s.value ?? 50))}%`;
+    }
   }
 }
 
@@ -1251,16 +1367,13 @@ function syncSettingsForms() {
   const s = state.settings;
   if (!s) return;
 
-  if ($('set-smart-queue-enabled')) $('set-smart-queue-enabled').checked = Boolean(s.smartQueueEnabled);
   if ($('set-smart-queue-trigger')) $('set-smart-queue-trigger').value = s.smartQueueTriggerPercent ?? 50;
   if ($('set-smart-queue-batch')) $('set-smart-queue-batch').value = s.smartQueueBatchSize ?? 4;
   if ($('set-smart-queue-fam')) $('set-smart-queue-fam').value = s.smartQueueFamiliarityMix ?? 50;
 
-  if ($('set-smart-shuffle-live')) $('set-smart-shuffle-live').checked = Boolean(s.smartShuffleLiveEnabled);
   if ($('set-smart-shuffle-every')) $('set-smart-shuffle-every').value = s.smartShuffleInsertInterval ?? s.smartShuffleInsertEvery ?? 3;
   if ($('set-smart-shuffle-fam')) $('set-smart-shuffle-fam').value = s.smartShuffleFamiliarityMix ?? 60;
 
-  if ($('set-personalization-enabled')) $('set-personalization-enabled').checked = Boolean(s.personalizationEnabled);
   if ($('set-tracking-enabled')) $('set-tracking-enabled').checked = Boolean(s.trackingEnabled);
   if ($('set-time-of-day')) $('set-time-of-day').checked = Boolean(s.timeOfDayAwareness);
   if ($('set-early-skip')) $('set-early-skip').value = s.earlySkipSeconds ?? 3;
@@ -1285,7 +1398,6 @@ function syncSettingsForms() {
   if ($('set-auto-prefetch')) $('set-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
   if ($('set-auto-prefetch-limit')) $('set-auto-prefetch-limit').value = s.autoPrefetchDailyLimit ?? 20;
 
-  if ($('set-lb-username') && s.listenBrainzUsername) $('set-lb-username').value = s.listenBrainzUsername;
   if ($('lb-username') && s.listenBrainzUsername && !$('lb-username').value) $('lb-username').value = s.listenBrainzUsername;
   if ($('ob-lb-username') && s.listenBrainzUsername && !$('ob-lb-username').value) $('ob-lb-username').value = s.listenBrainzUsername;
   if ($('ob-mb-url')) $('ob-mb-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
@@ -1348,7 +1460,7 @@ async function refreshMelodyBridgeSettingsUi() {
   const hint = $('mb-playlist-hint');
   if (!isMelodyBridgeConfigured()) {
     if (cleanupCard) cleanupCard.hidden = true;
-    if (hint) hint.textContent = 'Default uses MelodyBridge Downloads playlist. Test connection to load playlists.';
+    if (hint) hint.textContent = 'Default uses MelodyBridge Downloads playlist. Click Test to load playlists.';
     return;
   }
 
@@ -1378,15 +1490,11 @@ function renderModelSummary() {
   if (!box) return;
   const s = state.status;
   if (!s?.modelReady) {
-    box.textContent = 'No model bundle installed yet. Choose Lite or Deep and run Check for updates / Apply update.';
+    box.textContent = 'No model bundle installed yet. Choose Lite or Deep and run Check for update / Apply update.';
     return;
   }
   const info = s.model || {};
   box.textContent = `Active tier: ${(s.activeTier || 'lite').toUpperCase()} · ${formatNumber(info.trackCount ?? info.tracks ?? 0)} tracks · ${formatNumber(info.artistCount ?? info.artists ?? 0)} artists`;
-}
-
-function refreshModelSummary() {
-  renderModelSummary();
 }
 
 function renderPluginsSection() {
@@ -1450,6 +1558,7 @@ function renderOnboardingServers() {
 function openOnboarding(step = 1) {
   state.onboardingOpen = true;
   state.onboardingStep = step;
+  document.body.classList.add('modal-open');
   const modal = $('onboarding-modal');
   if (modal) {
     modal.hidden = false;
@@ -1461,6 +1570,7 @@ function openOnboarding(step = 1) {
 
 function closeOnboarding(dismiss = true) {
   state.onboardingOpen = false;
+  document.body.classList.remove('modal-open');
   const modal = $('onboarding-modal');
   if (modal) {
     modal.hidden = true;
@@ -1610,7 +1720,6 @@ function wireDropzone(zoneId, inputId, statusId) {
   const status = $(statusId);
   if (!zone || !input) return;
 
-  zone.addEventListener('click', () => input.click());
   zone.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -1717,13 +1826,36 @@ function wireEvents() {
     setView('overview');
   });
 
+  for (const btn of document.querySelectorAll('[data-goto-settings]')) {
+    btn.addEventListener('click', () => setView('settings', btn.dataset.gotoSettings));
+  }
+  for (const btn of document.querySelectorAll('[data-goto-explore]')) {
+    btn.addEventListener('click', () => {
+      setView('explore');
+      setExploreTab(btn.dataset.gotoExplore || 'radio');
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-goto-taste]')) {
+    btn.addEventListener('click', () => setView('taste'));
+  }
+
+  for (const btn of document.querySelectorAll('[data-drawer-toggle]')) {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.drawerToggle;
+      const panel = $(targetId);
+      if (!panel) return;
+      const open = panel.hidden;
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? 'Close' : 'Configure';
+    });
+  }
+
   $('theme-toggle')?.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
+    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   });
   $('set-toggle-theme-btn')?.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
+    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   });
 
   $('open-setup-guide')?.addEventListener('click', () => openOnboarding(1));
@@ -1762,15 +1894,6 @@ function wireEvents() {
   $('ob-copy-hub-nd-btn')?.addEventListener('click', () => {
     copyText($('ob-hub-url-nd')?.value || window.location.origin, 'MelodyBrain server URL copied');
   });
-  for (const btn of document.querySelectorAll('[data-goto-settings]')) {
-    btn.addEventListener('click', () => setView('settings', btn.dataset.gotoSettings));
-  }
-  for (const btn of document.querySelectorAll('[data-goto-explore]')) {
-    btn.addEventListener('click', () => {
-      setView('explore');
-      setExploreTab(btn.dataset.gotoExplore || 'radio');
-    });
-  }
 
   $('ob-lb-sync-btn')?.addEventListener('click', () => {
     startListenBrainzImport({
@@ -1783,13 +1906,13 @@ function wireEvents() {
 
   $('ob-goto-zip-import')?.addEventListener('click', () => {
     closeOnboarding(true);
-    setView('settings', 'history');
+    setView('taste');
   });
 
   $('ob-mb-test-btn')?.addEventListener('click', async () => {
     const url = ($('ob-mb-url')?.value || '').trim();
     if (!url) {
-      setBanner($('ob-mb-test-msg'), 'Leave blank to run MelodyBrain standalone without MelodyBridge.', 'info');
+      setBanner($('ob-mb-test-msg'), 'Leave blank to skip MelodyBridge setup.', 'info');
       return;
     }
     try {
@@ -1801,6 +1924,7 @@ function wireEvents() {
             downloaderProvider: 'melodybridge',
             downloaderUrl: url,
           });
+          await refreshStatus();
           syncSettingsForms();
           refreshOverview();
         }
@@ -1813,19 +1937,95 @@ function wireEvents() {
     }
   });
 
-  // Overview toggles & shortcuts
+  // Overview switches & inline drawers
   $('ov-toggle-smart-queue')?.addEventListener('change', (e) => {
-    saveQuickFeatureToggle({ smartQueueEnabled: e.target.checked });
+    saveQuickSettings({ smartQueueEnabled: e.target.checked }, 'Smart Queue updated.');
   });
   $('ov-toggle-smart-shuffle')?.addEventListener('change', (e) => {
-    saveQuickFeatureToggle({ smartShuffleLiveEnabled: e.target.checked });
+    saveQuickSettings({ smartShuffleLiveEnabled: e.target.checked }, 'Smart Shuffle updated.');
   });
   $('ov-toggle-personalization')?.addEventListener('change', (e) => {
-    saveQuickFeatureToggle({ personalizationEnabled: e.target.checked });
+    saveQuickSettings({ personalizationEnabled: e.target.checked }, 'Personal Reranking updated.');
   });
   $('ov-toggle-auto-prefetch')?.addEventListener('change', (e) => {
-    saveQuickFeatureToggle({ autoPrefetchMissing: e.target.checked });
+    saveQuickSettings({ autoPrefetchMissing: e.target.checked }, 'Auto-download updated.');
   });
+
+  $('drawer-smart-queue')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveQuickSettings({
+      smartQueueTriggerPercent: Number($('set-smart-queue-trigger')?.value || 50),
+      smartQueueBatchSize: Number($('set-smart-queue-batch')?.value || 4),
+      smartQueueFamiliarityMix: Number($('set-smart-queue-fam')?.value ?? 50),
+    }, 'Smart Queue threshold saved.');
+  });
+
+  $('drawer-smart-shuffle')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const every = Number($('set-smart-shuffle-every')?.value || 3);
+    saveQuickSettings({
+      smartShuffleInsertEvery: every,
+      smartShuffleInsertInterval: every,
+      smartShuffleFamiliarityMix: Number($('set-smart-shuffle-fam')?.value ?? 60),
+    }, 'Smart Shuffle settings saved.');
+  });
+
+  $('drawer-personalization')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveQuickSettings({
+      trackingEnabled: Boolean($('set-tracking-enabled')?.checked),
+      timeOfDayAwareness: Boolean($('set-time-of-day')?.checked),
+      rerankerPreset: $('set-reranker-preset')?.value || 'balanced',
+      earlySkipSeconds: Number($('set-early-skip')?.value || 3),
+      familiarityMix: Number($('set-familiarity-mix')?.value ?? 60),
+    }, 'Personalization rules saved.');
+  });
+
+  $('drawer-auto-download')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveQuickSettings({
+      autoPrefetchDailyLimit: Number($('set-auto-prefetch-limit')?.value || 20),
+    }, 'Daily download cap saved.');
+  });
+
+  $('drawer-scheduled-mixes')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      state.automation = await api.saveAutomation({
+        discoverWeeklyEnabled: Boolean($('auto-dw-enabled')?.checked),
+        discoverWeeklyDay: $('auto-dw-day')?.value || 'Monday',
+        discoverWeeklyTime: $('auto-dw-time')?.value || '06:00',
+        dailyMixesEnabled: Boolean($('auto-dm-enabled')?.checked),
+        dailyMixesTime: $('auto-dm-time')?.value || '05:00',
+        smartShuffleEnabled: Boolean($('auto-smart-shuffle')?.checked),
+        autoDownloadMissing: Boolean($('auto-dl-missing')?.checked),
+        maxDownloadsPerRun: Number($('auto-dl-max')?.value || 15),
+      });
+      renderOverviewFeatures();
+      renderPersonalMixCards();
+      showToast('Scheduled mixes saved.', 'ok');
+    } catch (err) {
+      showToast(err.message || 'Could not save schedules.', 'err');
+    }
+  });
+
+  $('auto-dw-run-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await api.runAutomation('discover-weekly');
+      showToast(`Discover Weekly run finished (${res.trackCount || 0} tracks).`, 'ok');
+    } catch (err) {
+      showToast(err.message || 'Run failed.', 'err');
+    }
+  });
+  $('auto-dm-run-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await api.runAutomation('daily-mixes');
+      showToast(`Daily Mixes run finished (${res.trackCount || 0} tracks).`, 'ok');
+    } catch (err) {
+      showToast(err.message || 'Run failed.', 'err');
+    }
+  });
+
   $('ov-open-playlists-btn')?.addEventListener('click', () => setView('playlists'));
   $('ov-run-discover')?.addEventListener('click', () => {
     setView('explore');
@@ -1855,6 +2055,7 @@ function wireEvents() {
   $('mix-refresh-btn')?.addEventListener('click', () => loadPersonalMix(state.activeMixType));
   $('mix-save-playlist-btn')?.addEventListener('click', sendCurrentMixToServer);
 
+  // Taste & History
   $('lb-sync-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     startListenBrainzImport({
@@ -1875,83 +2076,38 @@ function wireEvents() {
     }
   });
   wireDropzone('history-dropzone', 'history-file-input', 'history-upload-status');
-  wireDropzone('set-history-dropzone', 'set-history-file', 'set-history-status');
 
-  // Playlists
+  // Playlist Studio
   $('playlist-refresh-btn')?.addEventListener('click', refreshPlaylistsView);
-  $('playlist-select')?.addEventListener('change', () => {
-    state.playlistPreview = null;
-    renderPlaylistPreview();
-    loadSelectedPlaylist();
-  });
   $('pl-action-shuffle')?.addEventListener('click', () => {
     state.plAction = 'smart_shuffle';
     state.playlistPreview = null;
-    renderPlaylistPreview();
+    state.droppedTrackIds.clear();
     updatePlaylistActionModeUi();
+    renderPlaylistPreview();
   });
   $('pl-action-extend')?.addEventListener('click', () => {
     state.plAction = 'extend';
     state.playlistPreview = null;
-    renderPlaylistPreview();
+    state.droppedTrackIds.clear();
     updatePlaylistActionModeUi();
+    renderPlaylistPreview();
   });
+  $('pl-target-name')?.addEventListener('input', updatePlaylistApplyButtonLabel);
+  $('pl-copy-toggle')?.addEventListener('change', updatePlaylistApplyButtonLabel);
   $('pl-familiarity')?.addEventListener('input', syncSliderLabels);
   $('pl-preview-btn')?.addEventListener('click', () => runPlaylistAction(true));
   $('pl-apply-btn')?.addEventListener('click', () => runPlaylistAction(false));
+
+  // Sliders
+  $('set-smart-queue-fam')?.addEventListener('input', syncSliderLabels);
+  $('set-smart-shuffle-fam')?.addEventListener('input', syncSliderLabels);
+  $('set-familiarity-mix')?.addEventListener('input', syncSliderLabels);
 
   // Settings tabs
   for (const btn of document.querySelectorAll('[data-settings-cat]')) {
     btn.addEventListener('click', () => setSettingsCategory(btn.dataset.settingsCat));
   }
-  $('set-smart-queue-fam')?.addEventListener('input', syncSliderLabels);
-  $('set-smart-shuffle-fam')?.addEventListener('input', syncSliderLabels);
-  $('set-familiarity-mix')?.addEventListener('input', syncSliderLabels);
-
-  $('settings-features-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!state.settings) return;
-    const every = Number($('set-smart-shuffle-every')?.value || 3);
-    try {
-      state.settings = await api.saveSettings({
-        ...state.settings,
-        smartQueueEnabled: Boolean($('set-smart-queue-enabled')?.checked),
-        smartQueueTriggerPercent: Number($('set-smart-queue-trigger')?.value || 50),
-        smartQueueBatchSize: Number($('set-smart-queue-batch')?.value || 4),
-        smartQueueFamiliarityMix: Number($('set-smart-queue-fam')?.value ?? 50),
-        smartShuffleLiveEnabled: Boolean($('set-smart-shuffle-live')?.checked),
-        smartShuffleInsertEvery: every,
-        smartShuffleInsertInterval: every,
-        smartShuffleFamiliarityMix: Number($('set-smart-shuffle-fam')?.value ?? 60),
-      });
-      syncSettingsForms();
-      renderOverviewFeatures();
-      showToast('Smart Queue and Smart Shuffle settings saved.', 'ok');
-    } catch (err) {
-      showToast(err.message || 'Could not save feature settings.', 'err');
-    }
-  });
-
-  $('settings-personalization-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!state.settings) return;
-    try {
-      state.settings = await api.saveSettings({
-        ...state.settings,
-        personalizationEnabled: Boolean($('set-personalization-enabled')?.checked),
-        trackingEnabled: Boolean($('set-tracking-enabled')?.checked),
-        timeOfDayAwareness: Boolean($('set-time-of-day')?.checked),
-        earlySkipSeconds: Number($('set-early-skip')?.value || 3),
-        rerankerPreset: $('set-reranker-preset')?.value || 'balanced',
-        familiarityMix: Number($('set-familiarity-mix')?.value ?? 60),
-      });
-      syncSettingsForms();
-      renderOverviewFeatures();
-      showToast('Reranker settings saved.', 'ok');
-    } catch (err) {
-      showToast(err.message || 'Could not save reranker settings.', 'err');
-    }
-  });
 
   $('settings-model-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1977,13 +2133,14 @@ function wireEvents() {
         channel: $('set-update-channel')?.value || 'beta',
       });
       const applyBtn = $('set-apply-update-btn');
-      if (check.updateAvailable) {
-        if (applyBtn) applyBtn.disabled = false;
-        setBanner(statusNode, `Update available: ${check.latestVersion || check.tier}`, 'info');
-      } else {
-        if (applyBtn) applyBtn.disabled = false;
-        setBanner(statusNode, `Bundle is up to date (${check.currentVersion || 'active'}).`, 'ok');
-      }
+      if (applyBtn) applyBtn.disabled = false;
+      setBanner(
+        statusNode,
+        check.updateAvailable
+          ? `Update available: ${check.latestVersion || check.tier}`
+          : `Bundle is up to date (${check.currentVersion || 'active'}).`,
+        check.updateAvailable ? 'info' : 'ok',
+      );
     } catch (err) {
       setBanner(statusNode, err.message || 'Manifest check failed.', 'err');
     }
@@ -2004,43 +2161,6 @@ function wireEvents() {
     }
   });
 
-  $('settings-automation-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      state.automation = await api.saveAutomation({
-        discoverWeeklyEnabled: Boolean($('auto-dw-enabled')?.checked),
-        discoverWeeklyDay: $('auto-dw-day')?.value || 'Monday',
-        discoverWeeklyTime: $('auto-dw-time')?.value || '06:00',
-        dailyMixesEnabled: Boolean($('auto-dm-enabled')?.checked),
-        dailyMixesTime: $('auto-dm-time')?.value || '05:00',
-        smartShuffleEnabled: Boolean($('auto-smart-shuffle')?.checked),
-        autoDownloadMissing: Boolean($('auto-dl-missing')?.checked),
-        maxDownloadsPerRun: Number($('auto-dl-max')?.value || 15),
-      });
-      renderPersonalMixCards();
-      showToast('Schedules saved.', 'ok');
-    } catch (err) {
-      showToast(err.message || 'Could not save schedules.', 'err');
-    }
-  });
-
-  $('auto-dw-run-btn')?.addEventListener('click', async () => {
-    try {
-      const res = await api.runAutomation('discover-weekly');
-      showToast(`Discover Weekly run finished (${res.trackCount || 0} tracks).`, 'ok');
-    } catch (err) {
-      showToast(err.message || 'Run failed.', 'err');
-    }
-  });
-  $('auto-dm-run-btn')?.addEventListener('click', async () => {
-    try {
-      const res = await api.runAutomation('daily-mixes');
-      showToast(`Daily Mixes run finished (${res.trackCount || 0} tracks).`, 'ok');
-    } catch (err) {
-      showToast(err.message || 'Run failed.', 'err');
-    }
-  });
-
   $('download-target-playlist-select')?.addEventListener('change', (e) => {
     if ($('download-target-playlist')) {
       $('download-target-playlist').value = e.target.value || 'downloads';
@@ -2054,7 +2174,7 @@ function wireEvents() {
     const url = ($('set-dl-url')?.value || '').trim();
     const msg = $('set-dl-test-result');
     if (!url) {
-      setBanner(msg, 'Leave the URL empty to keep MelodyBrain standalone without downloads.', 'info');
+      setBanner(msg, 'Leave blank to skip MelodyBridge setup.', 'info');
       return;
     }
     const provider = $('set-dl-provider')?.value === 'webhook' ? 'webhook' : 'melodybridge';
@@ -2100,7 +2220,7 @@ function wireEvents() {
       });
       await refreshAll();
       await refreshMelodyBridgeSettingsUi();
-      showToast(url ? 'MelodyBridge settings saved.' : 'MelodyBridge disabled (standalone mode).', 'ok');
+      showToast(url ? 'MelodyBridge settings saved.' : 'MelodyBridge disabled.', 'ok');
     } catch (err) {
       showToast(err.message || 'Could not save MelodyBridge settings.', 'err');
     }
@@ -2120,20 +2240,10 @@ function wireEvents() {
   });
 
   $('set-copy-hub-url')?.addEventListener('click', () => {
-    copyText(window.location.origin, 'MelodyBrain server URL copied');
+    copyText($('set-hub-url')?.value || window.location.origin, 'MelodyBrain server URL copied');
   });
   $('set-copy-jf-manifest')?.addEventListener('click', () => {
-    copyText(DEFAULT_JF_MANIFEST_URL, 'Jellyfin manifest URL copied');
-  });
-
-  $('set-lb-form')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    startListenBrainzImport({
-      username: $('set-lb-username')?.value,
-      token: $('set-lb-token')?.value,
-      incremental: true,
-      statusNode: $('set-lb-status'),
-    });
+    copyText($('set-jf-manifest-url')?.value || DEFAULT_JF_MANIFEST_URL, 'Jellyfin manifest URL copied');
   });
 
   window.addEventListener('focus', refreshStatus);
@@ -2144,7 +2254,6 @@ function wireEvents() {
 
 async function init() {
   initTheme();
-  renderExploreModuleCards();
   wireEvents();
   await refreshAll();
   startBackgroundPolling();

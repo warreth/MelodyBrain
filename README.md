@@ -59,12 +59,12 @@ MelodyBrain runs on <http://localhost:8080>, MelodyBridge on <http://localhost:3
 
 If you already run MelodyBridge, or use your own downloader, use the standalone file. For another downloader, choose `Custom webhook` in Settings and point it at that service.
 
-## Server plugins
+## Server plugins & client apps
 
 MelodyBrain never stores Jellyfin or Navidrome credentials. Install the matching server plugin and point it at your local Hub URL:
 
-- **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, approve the HTTP host permission (`requiredHosts: ["*"]`), and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port).
-- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 12.4.x)**: In **Dashboard -> Plugins -> Repositories -> +**, add `https://brain.melodybridge.app/plugins/jellyfin/manifest.json`, install **MelodyBrain** from the catalog, and **Restart Jellyfin**. Then open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**. You can also extract the release zip into Jellyfin's plugin folder and restart. See the [Jellyfin plugin](plugins/jellyfin/README.md) for both paths.
+- **Navidrome (`melodybrain.ndp`)**: Enable plugins in `navidrome.toml`, drop [melodybrain.ndp](plugins/navidrome/README.md) into your plugins folder, open **Settings -> Plugins -> MelodyBrain**, approve the HTTP host permission (`requiredHosts: ["*"]`), and set Hub URL (`http://melodybrain:8080` in Docker, or your host/port). Implements OpenSubsonic `sonicSimilarity` (v1) (`GetSonicSimilarTracks` and `FindSonicPath` backed by `POST /api/v1/recommend/path`) plus `getSimilarSongs2`, enabling **Symfonium**, **Feishin**, and **Tempus**.
+- **Jellyfin (`MelodyBrain.JellyfinPlugin`, 12.4.x)**: In **Dashboard -> Plugins -> Repositories -> +**, add `https://brain.melodybridge.app/plugins/jellyfin/manifest.json`, install **MelodyBrain** from the catalog, and **Restart Jellyfin**. Then open **Dashboard -> Plugins -> MelodyBrain**, enter your Hub URL, click **Test connection**, and click **Sync library now**. Includes native `InstantMix` middleware plus an optional `/AudioMuseAI/*` compatibility API (`EnableAudioMuseCompatApi`, on by default; disable if AudioMuse-AI is already installed) so **Finamp** and **Symfonium** work out of the box alongside the [Jellyfin plugin](plugins/jellyfin/README.md).
 
 ## Documentation
 

@@ -660,7 +660,7 @@ function createTrackActionRow(item, opts = {}) {
         const saved = await api.feedback({
           trackId: item.trackId,
           recordingMbid: item.recordingMbid || null,
-          action: 'track_mute',
+          action: 'less_like_this',
         });
         row.classList.add('is-muted');
         lessBtn.disabled = true;

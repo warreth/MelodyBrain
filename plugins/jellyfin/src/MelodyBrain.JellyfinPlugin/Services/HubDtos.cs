@@ -98,6 +98,7 @@ public sealed class HubEventInput
 
 public sealed class HubSeedInput
 {
+    public string? ServerItemId { get; set; }
     public string? Mbid { get; set; }
     public string? Artist { get; set; }
     public string? Title { get; set; }
@@ -109,6 +110,7 @@ public sealed class HubSimilarRequest
     public string? ServerId { get; set; }
     public string? UserId { get; set; }
     public HubSeedInput? Seed { get; set; }
+    public List<HubSeedInput> Seeds { get; set; } = new();
     public bool LibraryOnly { get; set; } = true;
     public bool IncludeMissing { get; set; }
     public int? FamiliarityMix { get; set; }
@@ -233,4 +235,41 @@ public sealed class HubMixResponse
     public string Type { get; set; } = string.Empty;
     public List<HubRecommendItem> Items { get; set; } = new();
     public List<HubDailyMixDto> Mixes { get; set; } = new();
+}
+
+public sealed class HubPathTrackInput
+{
+    public string? ServerItemId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Query { get; set; }
+}
+
+public sealed class HubPathRequest
+{
+    public string? ServerId { get; set; }
+    public string? UserId { get; set; }
+    public HubPathTrackInput? StartTrack { get; set; }
+    public HubPathTrackInput? EndTrack { get; set; }
+    public int MaxSteps { get; set; } = 15;
+    public bool LibraryOnly { get; set; } = true;
+}
+
+public sealed class HubPathStep
+{
+    public long TrackId { get; set; }
+    public string? ServerItemId { get; set; }
+    public string? Mbid { get; set; }
+    public string? Isrc { get; set; }
+    public string Artist { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public double Distance { get; set; }
+}
+
+public sealed class HubPathResponse
+{
+    public List<HubPathStep> Path { get; set; } = new();
+    public double TotalDistance { get; set; }
 }

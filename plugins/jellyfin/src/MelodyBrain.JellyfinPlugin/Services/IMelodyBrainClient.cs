@@ -12,6 +12,7 @@ public interface IMelodyBrainClient
     Task<bool> SyncFavoritesAsync(HubFavoritesSyncRequest request, CancellationToken cancellationToken);
     Task<bool> SendEventAsync(HubEventInput input, CancellationToken cancellationToken);
     Task<HubSimilarResponse?> RecommendSimilarAsync(HubSimilarRequest request, CancellationToken cancellationToken);
+    Task<HubPathResponse?> RecommendPathAsync(HubPathRequest request, CancellationToken cancellationToken);
     Task<HubMixResponse?> RecommendMixAsync(HubMixRequest request, CancellationToken cancellationToken);
     Task<HubPlaylistActionResponse?> ExtendPlaylistAsync(HubPlaylistActionRequest request, CancellationToken cancellationToken);
     Task<HubPlaylistActionResponse?> SmartShufflePlaylistAsync(HubPlaylistActionRequest request, CancellationToken cancellationToken);

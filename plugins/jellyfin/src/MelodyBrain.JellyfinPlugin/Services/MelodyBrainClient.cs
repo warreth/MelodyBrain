@@ -188,6 +188,17 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<HubPathResponse?> RecommendPathAsync(HubPathRequest request, CancellationToken cancellationToken)
+    {
+        return await SendAsync<HubPathResponse>(
+            HttpMethod.Post,
+            ResolveBaseUrl(),
+            "/api/v1/recommend/path",
+            request,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<HubMixResponse?> RecommendMixAsync(HubMixRequest request, CancellationToken cancellationToken)
     {
         return await SendAsync<HubMixResponse>(

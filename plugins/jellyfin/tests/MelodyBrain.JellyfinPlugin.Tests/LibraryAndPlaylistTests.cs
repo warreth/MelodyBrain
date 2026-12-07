@@ -114,6 +114,9 @@ public sealed class LibraryAndPlaylistTests
             return Task.FromResult<HubSimilarResponse?>(new HubSimilarResponse());
         }
 
+        public Task<HubPathResponse?> RecommendPathAsync(HubPathRequest request, CancellationToken cancellationToken)
+            => Task.FromResult<HubPathResponse?>(new HubPathResponse());
+
         public Task<HubMixResponse?> RecommendMixAsync(HubMixRequest request, CancellationToken cancellationToken)
             => Task.FromResult(MixResponseToReturn);
 

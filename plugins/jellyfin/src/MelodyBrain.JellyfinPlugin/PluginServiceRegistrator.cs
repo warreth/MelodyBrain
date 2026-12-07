@@ -1,9 +1,11 @@
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Tasks;
+using MelodyBrain.JellyfinPlugin.Api;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
 using MelodyBrain.JellyfinPlugin.Tasks;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +38,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<PlaylistActionApplier>();
         serviceCollection.AddSingleton<ISessionControlBridge, JellyfinSessionControlBridge>();
         serviceCollection.AddSingleton<LiveQueueOrchestrator>();
+        serviceCollection.AddSingleton<IInstantMixResolver, JellyfinInstantMixResolver>();
+        serviceCollection.AddSingleton<IStartupFilter, InstantMixStartupFilter>();
         serviceCollection.AddSingleton<IScheduledTask, SyncLibraryScheduledTask>();
         serviceCollection.AddSingleton<IScheduledTask, ProcessPendingActionsScheduledTask>();
         serviceCollection.AddHostedService<MelodyBrainEventHostedService>();

@@ -48,8 +48,16 @@
           <div class="checkboxContainer">
             <label>
               <input is="emby-checkbox" type="checkbox" id="mbInstantMix">
-              <span>Enable MelodyBrain similarity and playlist tools</span>
+              <span>Enable MelodyBrain Instant Mix and playlist tools</span>
             </label>
+          </div>
+
+          <div class="checkboxContainer checkboxContainer-withDescription">
+            <label>
+              <input is="emby-checkbox" type="checkbox" id="mbAudioMuseCompat">
+              <span>Enable Finamp &amp; Symfonium compatibility API (/AudioMuseAI/*)</span>
+            </label>
+            <div class="fieldDescription checkboxFieldDescription">Disable this toggle if the AudioMuse-AI Jellyfin plugin is installed on the same server.</div>
           </div>
 
           <div class="checkboxContainer">
@@ -163,6 +171,7 @@
             page.querySelector('#mbEventTracking').checked = cfg.EnableEventTracking !== false;
             page.querySelector('#mbLibrarySync').checked = cfg.EnableLibrarySync !== false;
             page.querySelector('#mbInstantMix').checked = cfg.EnableInstantMix !== false;
+            page.querySelector('#mbAudioMuseCompat').checked = cfg.EnableAudioMuseCompatApi !== false;
             page.querySelector('#mbAutoPrefetch').checked = Boolean(cfg.AutoPrefetchMissing);
             Dashboard.hideLoadingMsg();
           });
@@ -180,6 +189,7 @@
             cfg.EnableEventTracking = page.querySelector('#mbEventTracking').checked;
             cfg.EnableLibrarySync = page.querySelector('#mbLibrarySync').checked;
             cfg.EnableInstantMix = page.querySelector('#mbInstantMix').checked;
+            cfg.EnableAudioMuseCompatApi = page.querySelector('#mbAudioMuseCompat').checked;
             cfg.AutoPrefetchMissing = page.querySelector('#mbAutoPrefetch').checked;
             return ApiClient.updatePluginConfiguration(pluginId, cfg);
           }).then(function (res) {

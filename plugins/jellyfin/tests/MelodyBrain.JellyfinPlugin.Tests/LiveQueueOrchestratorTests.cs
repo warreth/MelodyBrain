@@ -54,6 +54,7 @@ public sealed class LiveQueueOrchestratorTests
             SimilarRequests.Add(request);
             return Task.FromResult<HubSimilarResponse?>(new HubSimilarResponse { Items = ItemsToReturn });
         }
+        public Task<HubPathResponse?> RecommendPathAsync(HubPathRequest request, CancellationToken cancellationToken) => Task.FromResult<HubPathResponse?>(null);
         public Task<HubMixResponse?> RecommendMixAsync(HubMixRequest request, CancellationToken cancellationToken) => Task.FromResult<HubMixResponse?>(null);
         public Task<HubPlaylistActionResponse?> ExtendPlaylistAsync(HubPlaylistActionRequest request, CancellationToken cancellationToken) => Task.FromResult<HubPlaylistActionResponse?>(null);
         public Task<HubPlaylistActionResponse?> SmartShufflePlaylistAsync(HubPlaylistActionRequest request, CancellationToken cancellationToken) => Task.FromResult<HubPlaylistActionResponse?>(null);

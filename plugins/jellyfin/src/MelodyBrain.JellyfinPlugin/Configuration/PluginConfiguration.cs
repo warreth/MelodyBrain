@@ -16,6 +16,8 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
     public bool EnableInstantMix { get; set; } = true;
 
+    public bool EnableAudioMuseCompatApi { get; set; } = true;
+
     public bool AutoPrefetchMissing { get; set; }
 
     public bool AutoSyncScheduledMixes { get; set; } = true;

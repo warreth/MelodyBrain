@@ -589,7 +589,10 @@ public sealed class RecommendationService
                 candidate.Reason)).ToList(),
             new RerankRequest
             {
-                Limit = options.Limit,
+                // Rerank and filter every candidate here; SelectWithFallback
+                // owns truncation and the familiarity mix. Mixing twice would
+                // let the second pass drop the only familiar library tracks.
+                Limit = 0,
                 FamiliarityMix = options.FamiliarityMix,
                 UsePersonalization = options.UsePersonalization,
                 AllowRecent = options.AllowRecent,

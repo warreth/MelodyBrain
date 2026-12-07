@@ -110,10 +110,44 @@ type EventInput struct {
 }
 
 type SeedInput struct {
-	Mbid   string `json:"mbid,omitempty"`
-	Artist string `json:"artist,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Query  string `json:"query,omitempty"`
+	ServerItemId string `json:"serverItemId,omitempty"`
+	Mbid         string `json:"mbid,omitempty"`
+	Artist       string `json:"artist,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Query        string `json:"query,omitempty"`
+}
+
+type PathTrackInput struct {
+	ServerItemId string `json:"serverItemId,omitempty"`
+	Mbid         string `json:"mbid,omitempty"`
+	Isrc         string `json:"isrc,omitempty"`
+	Artist       string `json:"artist,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Query        string `json:"query,omitempty"`
+}
+
+type PathRequest struct {
+	ServerId    string          `json:"serverId,omitempty"`
+	UserId      string          `json:"userId,omitempty"`
+	StartTrack  *PathTrackInput `json:"startTrack"`
+	EndTrack    *PathTrackInput `json:"endTrack"`
+	MaxSteps    int32           `json:"maxSteps"`
+	LibraryOnly bool            `json:"libraryOnly"`
+}
+
+type PathStep struct {
+	TrackId      int64   `json:"trackId"`
+	ServerItemId string  `json:"serverItemId"`
+	Mbid         string  `json:"mbid"`
+	Isrc         string  `json:"isrc"`
+	Artist       string  `json:"artist"`
+	Title        string  `json:"title"`
+	Distance     float64 `json:"distance"`
+}
+
+type PathResponse struct {
+	Path          []PathStep `json:"path"`
+	TotalDistance float64    `json:"totalDistance"`
 }
 
 type SimilarRequest struct {
@@ -236,6 +270,14 @@ func (c *HubClient) SendEvent(req EventInput) error {
 func (c *HubClient) RecommendSimilar(req SimilarRequest) (*SimilarResponse, error) {
 	var out SimilarResponse
 	if err := c.doJSON("POST", "/api/v1/recommend/similar", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HubClient) RecommendPath(req PathRequest) (*PathResponse, error) {
+	var out PathResponse
+	if err := c.doJSON("POST", "/api/v1/recommend/path", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

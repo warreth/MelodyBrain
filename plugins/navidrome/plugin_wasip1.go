@@ -145,10 +145,11 @@ func firstArtist(song types.SongRef) string {
 func (p *navidromePlugin) GetSonicSimilarTracks(req sonicsimilarity.GetSonicSimilarTracksRequest) (sonicsimilarity.SonicSimilarityResponse, error) {
 	artist := firstArtist(req.Song)
 	items := p.adapter.RecommendSimilar(SeedInput{
-		Mbid:   req.Song.MBID,
-		Artist: artist,
-		Title:  req.Song.Name,
-		Query:  artist + " " + req.Song.Name,
+		ServerItemId: req.Song.ID,
+		Mbid:         req.Song.MBID,
+		Artist:       artist,
+		Title:        req.Song.Name,
+		Query:        strings.TrimSpace(artist + " " + req.Song.Name),
 	}, "", req.Count)
 	matches := make([]sonicsimilarity.SonicMatch, 0, len(items))
 	for _, it := range items {
@@ -167,13 +168,25 @@ func (p *navidromePlugin) GetSonicSimilarTracks(req sonicsimilarity.GetSonicSimi
 }
 
 func (p *navidromePlugin) FindSonicPath(req sonicsimilarity.FindSonicPathRequest) (sonicsimilarity.SonicSimilarityResponse, error) {
-	artist := firstArtist(req.StartSong)
-	items := p.adapter.RecommendSimilar(SeedInput{
-		Mbid:   req.StartSong.MBID,
-		Artist: artist,
-		Title:  req.StartSong.Name,
-		Query:  artist + " " + req.StartSong.Name,
-	}, "", req.Count)
+	startArtist := firstArtist(req.StartSong)
+	endArtist := firstArtist(req.EndSong)
+	items := p.adapter.FindSonicPath(
+		SeedInput{
+			ServerItemId: req.StartSong.ID,
+			Mbid:         req.StartSong.MBID,
+			Artist:       startArtist,
+			Title:        req.StartSong.Name,
+			Query:        strings.TrimSpace(startArtist + " " + req.StartSong.Name),
+		},
+		SeedInput{
+			ServerItemId: req.EndSong.ID,
+			Mbid:         req.EndSong.MBID,
+			Artist:       endArtist,
+			Title:        req.EndSong.Name,
+			Query:        strings.TrimSpace(endArtist + " " + req.EndSong.Name),
+		},
+		req.Count,
+	)
 	matches := make([]sonicsimilarity.SonicMatch, 0, len(items))
 	for _, it := range items {
 		matches = append(matches, sonicsimilarity.SonicMatch{

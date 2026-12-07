@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -447,5 +448,74 @@ func TestLiveMelodyBrainIntegration(t *testing.T) {
 	adapter.ProcessPendingActions()
 	if !strings.Contains(deletedPlaylistID, "pl-live-copy") {
 		t.Fatalf("expected Undo delete_playlist for pl-live-copy, got %q", deletedPlaylistID)
+	}
+}
+
+func TestSonicSimilarity_PathAndFailOpen(t *testing.T) {
+	var capturedSimilar SimilarRequest
+	var capturedPath PathRequest
+
+	adapter := NewAdapter(HostDeps{
+		ReadConfig: func(key string) (string, bool) {
+			if key == "melodybrain_url" {
+				return "http://127.0.0.1:8080", true
+			}
+			if key == "server_id" {
+				return "nd-sonic-test", true
+			}
+			return "", false
+		},
+		SendHTTP: func(req HTTPRequestData) (*HTTPResponseData, error) {
+			switch {
+			case strings.HasSuffix(req.URL, "/api/v1/recommend/similar"):
+				_ = json.Unmarshal(req.Body, &capturedSimilar)
+				return &HTTPResponseData{
+					StatusCode: 200,
+					Body: []byte(`{"items":[{"serverItemId":"s-2","title":"Digital Love","artistName":"Daft Punk","score":0.91,"matchPercent":91,"inLibrary":true}]}`),
+				}, nil
+			case strings.HasSuffix(req.URL, "/api/v1/recommend/path"):
+				_ = json.Unmarshal(req.Body, &capturedPath)
+				return &HTTPResponseData{
+					StatusCode: 200,
+					Body: []byte(`{"path":[{"serverItemId":"s-1","title":"One More Time","artist":"Daft Punk","distance":0.0},{"serverItemId":"s-2","title":"Digital Love","artist":"Daft Punk","distance":0.18}],"totalDistance":0.18}`),
+				}, nil
+			default:
+				return &HTTPResponseData{StatusCode: 404}, nil
+			}
+		},
+	})
+
+	sim := adapter.RecommendSimilar(SeedInput{ServerItemId: "s-1", Artist: "Daft Punk", Title: "One More Time"}, "alice", 10)
+	if !capturedSimilar.LibraryOnly || capturedSimilar.Seed == nil || capturedSimilar.Seed.ServerItemId != "s-1" {
+		t.Fatalf("unexpected similar request payload: %+v", capturedSimilar)
+	}
+	if len(sim) != 1 || sim[0].ServerItemID != "s-2" || sim[0].Similarity < 0.90 {
+		t.Fatalf("unexpected similar candidates: %+v", sim)
+	}
+
+	path := adapter.FindSonicPath(
+		SeedInput{ServerItemId: "s-1", Artist: "Daft Punk", Title: "One More Time"},
+		SeedInput{ServerItemId: "s-9", Artist: "Massive Attack", Title: "Teardrop"},
+		12,
+	)
+	if !capturedPath.LibraryOnly || capturedPath.MaxSteps != 12 || capturedPath.StartTrack.ServerItemId != "s-1" || capturedPath.EndTrack.ServerItemId != "s-9" {
+		t.Fatalf("unexpected path request payload: %+v", capturedPath)
+	}
+	if len(path) != 2 || path[1].ServerItemID != "s-2" || path[1].Similarity < 0.81 || path[1].Similarity > 0.83 {
+		t.Fatalf("unexpected path candidates: %+v", path)
+	}
+
+	// Verify fail-open behavior on transport errors or timeouts
+	offlineAdapter := NewAdapter(HostDeps{
+		ReadConfig: func(string) (string, bool) { return "", false },
+		SendHTTP: func(HTTPRequestData) (*HTTPResponseData, error) {
+			return nil, fmt.Errorf("timeout")
+		},
+	})
+	if res := offlineAdapter.RecommendSimilar(SeedInput{ServerItemId: "s-1"}, "", 5); len(res) != 0 {
+		t.Fatalf("expected empty fail-open slice for similar, got %+v", res)
+	}
+	if res := offlineAdapter.FindSonicPath(SeedInput{ServerItemId: "s-1"}, SeedInput{ServerItemId: "s-2"}, 5); len(res) != 0 {
+		t.Fatalf("expected empty fail-open slice for path, got %+v", res)
 	}
 }

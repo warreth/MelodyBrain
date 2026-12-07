@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -154,13 +155,71 @@ func (a *Adapter) RecommendSimilar(seed SeedInput, username string, count int32)
 		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.ServerItemId) == "" {
 			continue
 		}
+		sim := item.Score
+		if item.MatchPercent > 0 {
+			sim = float64(item.MatchPercent) / 100.0
+		}
 		out = append(out, SongCandidate{
 			ServerItemID: item.ServerItemId,
 			Title:        item.Title,
 			Artist:       item.ArtistName,
 			MBID:         item.RecordingMbid,
 			ISRC:         item.Isrc,
-			Similarity:   item.Score,
+			Similarity:   math.Max(0.0, math.Min(1.0, sim)),
+		})
+	}
+	return out
+}
+
+// FindSonicPath asks MelodyBrain for a vector transition path between two library tracks, failing open on errors.
+func (a *Adapter) FindSonicPath(start, end SeedInput, maxSteps int32) []SongCandidate {
+	if maxSteps <= 0 {
+		maxSteps = 15
+	}
+	if maxSteps < 2 {
+		maxSteps = 2
+	}
+	if maxSteps > 50 {
+		maxSteps = 50
+	}
+	cfg, client := a.loadConfigAndClient()
+	resp, err := client.RecommendPath(PathRequest{
+		ServerId: cfg.ServerID,
+		StartTrack: &PathTrackInput{
+			ServerItemId: start.ServerItemId,
+			Mbid:         start.Mbid,
+			Artist:       start.Artist,
+			Title:        start.Title,
+			Query:        start.Query,
+		},
+		EndTrack: &PathTrackInput{
+			ServerItemId: end.ServerItemId,
+			Mbid:         end.Mbid,
+			Artist:       end.Artist,
+			Title:        end.Title,
+			Query:        end.Query,
+		},
+		MaxSteps:    maxSteps,
+		LibraryOnly: true,
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("melodybrain recommend/path failed (failing open): %v", err))
+		return nil
+	}
+
+	out := make([]SongCandidate, 0, len(resp.Path))
+	for _, step := range resp.Path {
+		if strings.TrimSpace(step.Title) == "" && strings.TrimSpace(step.ServerItemId) == "" {
+			continue
+		}
+		sim := math.Max(0.0, math.Min(1.0, 1.0-step.Distance))
+		out = append(out, SongCandidate{
+			ServerItemID: step.ServerItemId,
+			Title:        step.Title,
+			Artist:       step.Artist,
+			MBID:         step.Mbid,
+			ISRC:         step.Isrc,
+			Similarity:   sim,
 		})
 	}
 	return out

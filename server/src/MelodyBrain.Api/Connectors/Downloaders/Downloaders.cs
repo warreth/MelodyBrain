@@ -285,11 +285,11 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             var healthy = string.Equals(health?.Status, "ok", StringComparison.OrdinalIgnoreCase);
             var liked = string.IsNullOrWhiteSpace(health?.LikedPlaylistId)
                 ? string.Empty
-                : $" Liked Songs is available as {health.LikedPlaylistId}.";
+                : " (Downloads & Liked Songs ready).";
             return new ConnectionTestResult(
                 healthy,
                 Provider,
-                healthy ? $"MelodyBridge reached.{liked}" : "MelodyBridge health check failed.",
+                healthy ? $"MelodyBridge connected{liked}" : "MelodyBridge health check failed.",
                 health?.Version);
         }
         catch (HttpRequestException exception)

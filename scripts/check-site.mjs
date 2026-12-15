@@ -75,6 +75,42 @@ if (existsSync(bridgeStack)) {
     fail('site/compose-stack.yml must match the MelodyBridge full stack file')
 }
 
+// Jellyfin installs the plugin from the repository file this site serves,
+// and it validates the md5 of the zip it downloads. The site copy and the
+// repository copy therefore have to name the same release, or an install
+// from the documented URL stays on an older plugin.
+const pluginManifest = readFileSync('plugins/jellyfin/manifest.json', 'utf8')
+const siteManifest = join(root, 'plugins', 'jellyfin', 'manifest.json')
+if (!existsSync(siteManifest)) {
+  fail('missing site/plugins/jellyfin/manifest.json')
+} else if (readFileSync(siteManifest, 'utf8') !== pluginManifest) {
+  fail('site/plugins/jellyfin/manifest.json must be identical to plugins/jellyfin/manifest.json')
+}
+
+let pluginEntry
+try {
+  pluginEntry = JSON.parse(pluginManifest)[0]
+} catch {
+  fail('plugins/jellyfin/manifest.json is not valid JSON')
+}
+const pluginVersion = pluginEntry?.versions?.[0]
+if (pluginVersion) {
+  if (!/^[0-9a-f]{32}$/.test(pluginVersion.checksum ?? ''))
+    fail('plugins/jellyfin/manifest.json needs the md5 of the released zip')
+  const source = /^https:\/\/github\.com\/warreth\/MelodyBrain\/releases\/download\/(v[^/]+)\/(.+\.zip)$/
+    .exec(pluginVersion.sourceUrl ?? '')
+  if (!source) {
+    fail('plugins/jellyfin/manifest.json sourceUrl must point at a MelodyBrain release zip')
+  } else if (!source[2].includes(source[1].replace(/^v/, ''))) {
+    fail('plugins/jellyfin/manifest.json zip name must match its release tag')
+  }
+  const image = /^https:\/\/brain\.melodybridge\.app\/(.+)$/.exec(pluginEntry.imageUrl ?? '')
+  if (!image || !existsSync(join(root, image[1])))
+    fail('plugins/jellyfin/manifest.json imageUrl must resolve to a site asset')
+  if (!Number.isFinite(Date.parse(pluginVersion.timestamp ?? '')))
+    fail('plugins/jellyfin/manifest.json needs an ISO timestamp')
+}
+
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry)

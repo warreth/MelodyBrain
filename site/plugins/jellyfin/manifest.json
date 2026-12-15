@@ -12,9 +12,9 @@
         "version": "0.2.0.0",
         "changelog": "Jellyfin 12.4 (.NET 10) support with the credential-free MelodyBrain /api/v1/* Hub API.",
         "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/warreth/MelodyBrain/releases/download/v1.0.0-beta4/melodybrain-jellyfin-1.0.0-beta4.zip",
-        "checksum": "b6311e4a3cb715d30bd82fa2c52bc593",
-        "timestamp": "2026-12-07T23:33:48Z"
+        "sourceUrl": "https://github.com/warreth/MelodyBrain/releases/download/v1.0.0-beta5/melodybrain-jellyfin-1.0.0-beta5.zip",
+        "checksum": "a4bb965f0ee22a9114cd09b31fb40b71",
+        "timestamp": "2026-12-08T10:20:35Z"
       }
     ]
   }

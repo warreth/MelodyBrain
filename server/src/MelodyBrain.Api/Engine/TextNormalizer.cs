@@ -45,7 +45,7 @@ public static class TextNormalizer
     };
 
     private static readonly Regex RemasterRegex = new(
-        @"\s*[-\u2013\u2014]\s*(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*$",
+        @"(?:\s+-\s*(?:(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|club\s+mix|extended\s+(?:mix|version)|original\s+mix|vip\s+(?:mix|remix)|single\s+version|album\s+version|acoustic(?:\s+version)?|live(?:\s+version)?|explicit|clean|edit|mono|stereo))\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex ApostropheRegex = new(
@@ -92,7 +92,15 @@ public static class TextNormalizer
         text = DashRegex.Replace(text, "-");
         text = BracketRegex.Replace(text, " ");
         text = FeaturingRegex.Replace(text, " ");
-        text = RemasterRegex.Replace(text, " ");
+        for (var i = 0; i < 2; i++)
+        {
+            var stripped = RemasterRegex.Replace(text, " ");
+            if (string.Equals(stripped, text, StringComparison.Ordinal))
+            {
+                break;
+            }
+            text = stripped;
+        }
         text = text.Replace("&", " and ", StringComparison.Ordinal);
         text = NonAlphaNumericRegex.Replace(text, " ");
 

@@ -83,7 +83,66 @@ public sealed class TracksController : ControllerBase
         {
             return Ok(Array.Empty<TrackDetail>());
         }
-        var tracks = lease.Snapshot.SearchTracksFts(match, Math.Clamp(limit, 1, 50));
-        return Ok(tracks.Select(TrackDetail.From).ToList());
+        var clampedLimit = Math.Clamp(limit, 1, 50);
+        var fetchLimit = Math.Clamp(clampedLimit * 4, 25, 100);
+        var tracks = lease.Snapshot.SearchTracksFts(match, fetchLimit);
+        var ranked = RankSearchResults(tracks, q, clampedLimit);
+        return Ok(ranked.Select(TrackDetail.From).ToList());
+    }
+
+    public static IReadOnlyList<TrackRecord> RankSearchResults(
+        IReadOnlyList<TrackRecord> candidates,
+        string query,
+        int limit)
+    {
+        if (candidates.Count <= 1)
+        {
+            return candidates.Take(limit).ToList();
+        }
+
+        var normQuery = TextNormalizer.Normalize(query);
+        var queryTokens = normQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return candidates
+            .Select((track, index) =>
+            {
+                var normArtist = TextNormalizer.Normalize(track.ArtistName);
+                var normTitle = TextNormalizer.Normalize(track.Title);
+                var hasTitle = normTitle.Length > 0;
+                var fullNorm = TextNormalizer.NormKey(track.ArtistName, track.Title);
+
+                var relevanceTier = 0;
+                if (hasTitle && normQuery.Length > 0)
+                {
+                    if (string.Equals(fullNorm, normQuery, StringComparison.Ordinal))
+                    {
+                        relevanceTier = 4;
+                    }
+                    else if (string.Equals(normTitle, normQuery, StringComparison.Ordinal))
+                    {
+                        relevanceTier = 3;
+                    }
+                    else if (queryTokens.Length > 0 && queryTokens.All(tok => normTitle.Contains(tok, StringComparison.Ordinal)))
+                    {
+                        relevanceTier = 2;
+                    }
+                    else if (string.Equals(normArtist, normQuery, StringComparison.Ordinal)
+                             || (queryTokens.Length > 0 && queryTokens.All(tok =>
+                                 normArtist.Contains(tok, StringComparison.Ordinal)
+                                 || normTitle.Contains(tok, StringComparison.Ordinal))))
+                    {
+                        relevanceTier = 1;
+                    }
+                }
+
+                return (track, relevanceTier, hasTitle: hasTitle ? 1 : 0, index);
+            })
+            .OrderByDescending(x => x.relevanceTier)
+            .ThenByDescending(x => x.hasTitle)
+            .ThenByDescending(x => x.track.Popularity)
+            .ThenBy(x => x.index)
+            .Take(limit)
+            .Select(x => x.track)
+            .ToList();
     }
 }

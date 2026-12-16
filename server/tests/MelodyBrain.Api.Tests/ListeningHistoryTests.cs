@@ -334,4 +334,39 @@ public sealed class ListeningHistoryTests : IDisposable
         Assert.Single(remaining);
         Assert.Equal("New", remaining[0].Artist);
     }
+
+    [Fact]
+    public void TasteSummaryPopulatesMutedArtistNameAndTopArtistId()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        _config.AddListeningEvent(new ListeningEventRecord
+        {
+            TrackId = track.TrackId,
+            Artist = track.ArtistName,
+            Title = track.Title,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-15),
+            ListenedSeconds = 200,
+            DurationSeconds = 220,
+            CompletionRatio = 0.9,
+            EventType = ListeningEventTypes.Completed,
+            HourOfDay = 19,
+            DayOfWeek = 4,
+            Source = "session_live",
+        });
+
+        var mute = _history.RecordFeedback(new FeedbackRequest
+        {
+            ArtistId = track.ArtistId,
+            Action = FeedbackActions.ArtistMute,
+        });
+        Assert.NotNull(mute);
+
+        var summary = _history.GetTasteSummary(lease.Snapshot);
+        var muted = Assert.Single(summary.LessLike);
+        Assert.Equal(FeedbackActions.ArtistMute, muted.Action);
+        Assert.Equal(track.ArtistName, muted.ArtistName);
+        var topArtist = Assert.Single(summary.TopArtists, a => a.Name == track.ArtistName);
+        Assert.Equal(track.ArtistId, topArtist.ArtistId);
+    }
 }

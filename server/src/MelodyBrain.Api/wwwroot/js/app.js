@@ -924,7 +924,7 @@ async function refreshTaste() {
     $('taste-replayed-skipped').textContent = `${formatNumber(t.replayed)} / ${formatNumber(t.earlySkips + t.midSkips)}`;
   }
   if ($('taste-library-tracks')) $('taste-library-tracks').textContent = formatNumber(t.libraryTracks);
-  if ($('taste-daypart')) $('taste-daypart').textContent = `Active window: ${t.activeDayPart || 'unknown'}`;
+  if ($('taste-daypart')) $('taste-daypart').textContent = `Peak listening: ${t.activeDayPart || 'unknown'}`;
 
   const topHost = $('taste-top-artists');
   if (topHost) {
@@ -1819,7 +1819,7 @@ async function startListenBrainzImport({ username, token, incremental = true, st
       token: (token || '').trim() || null,
       incremental,
     });
-    setBanner(statusNode, `Import started (${res.status || 'running'})...`, 'info');
+    setBanner(statusNode, `Import started (${res.state || res.status || 'running'})...`, 'info');
     pollListenBrainzStatus(statusNode);
   } catch (err) {
     setBanner(statusNode, err.message || 'Could not start ListenBrainz import.', 'err');
@@ -1834,18 +1834,27 @@ function pollListenBrainzStatus(statusNode) {
     try {
       const st = await api.importStatus();
       const box = statusNode || $('lb-progress-box');
-      if (st.running) {
-        setBanner(box, `Syncing ListenBrainz... ${st.imported || 0} listens imported (${st.matched || 0} matched).`, 'info');
+      const importState = (st.state || '').toLowerCase();
+      if (importState === 'running') {
+        setBanner(
+          box,
+          `Syncing ListenBrainz... ${formatNumber(st.imported || 0)} listens imported (${formatNumber(st.matched || 0)} matched).`,
+          'info',
+        );
       } else {
         window.clearInterval(state.lbTimer);
         if (cancelBtn) cancelBtn.hidden = true;
-        setBanner(
-          box,
-          st.error
-            ? st.error
-            : `ListenBrainz sync complete: ${st.imported || 0} imported, ${st.matched || 0} matched.`,
-          st.error ? 'err' : 'ok',
-        );
+        if (importState === 'failed') {
+          setBanner(box, st.message || 'ListenBrainz sync failed.', 'err');
+        } else if (importState === 'cancelled') {
+          setBanner(box, st.message || 'ListenBrainz import cancelled.', 'warn');
+        } else {
+          setBanner(
+            box,
+            st.message || `ListenBrainz sync complete: ${formatNumber(st.imported || 0)} imported, ${formatNumber(st.matched || 0)} matched.`,
+            'ok',
+          );
+        }
         await refreshTaste();
       }
     } catch {
@@ -2169,7 +2178,14 @@ function wireEvents() {
   $('auto-dw-run-btn')?.addEventListener('click', async () => {
     try {
       const res = await api.runAutomation('discover-weekly');
-      showToast(`Discover Weekly run finished (${res.trackCount || 0} tracks).`, 'ok');
+      state.automation = await api.automation();
+      renderOverviewFeatures();
+      renderPersonalMixCards();
+      if (res.status === 'failed') {
+        showToast(res.error || 'Discover Weekly run failed.', 'err');
+      } else {
+        showToast(`Discover Weekly run finished (${res.trackCount || 0} tracks).`, 'ok');
+      }
     } catch (err) {
       showToast(err.message || 'Run failed.', 'err');
     }
@@ -2177,7 +2193,14 @@ function wireEvents() {
   $('auto-dm-run-btn')?.addEventListener('click', async () => {
     try {
       const res = await api.runAutomation('daily-mixes');
-      showToast(`Daily Mixes run finished (${res.trackCount || 0} tracks).`, 'ok');
+      state.automation = await api.automation();
+      renderOverviewFeatures();
+      renderPersonalMixCards();
+      if (res.status === 'failed') {
+        showToast(res.error || 'Daily Mixes run failed.', 'err');
+      } else {
+        showToast(`Daily Mixes run finished (${res.trackCount || 0} tracks).`, 'ok');
+      }
     } catch (err) {
       showToast(err.message || 'Run failed.', 'err');
     }
@@ -2325,11 +2348,13 @@ function wireEvents() {
       });
       const applyBtn = $('set-apply-update-btn');
       if (applyBtn) applyBtn.disabled = false;
+      const latestVer = check.remote?.version || check.latestVersion || check.tier;
+      const currentVer = check.current?.version || check.currentVersion || 'active';
       setBanner(
         statusNode,
         check.updateAvailable
-          ? `Update available: ${check.latestVersion || check.tier}`
-          : `Bundle is up to date (${check.currentVersion || 'active'}).`,
+          ? `Update available: ${latestVer}`
+          : `Bundle is up to date (${currentVer}).`,
         check.updateAvailable ? 'info' : 'ok',
       );
     } catch (err) {

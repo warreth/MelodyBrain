@@ -28,10 +28,19 @@ public sealed class TrackResolver
         var artist = seed.Artist?.Trim();
         var title = seed.Title?.Trim();
         var query = seed.Query?.Trim();
+        var normalizedArtist = !string.IsNullOrWhiteSpace(artist) ? TextNormalizer.Normalize(artist) : string.Empty;
+        var primaryArtist = !string.IsNullOrWhiteSpace(artist) ? TextNormalizer.PrimaryArtistKey(artist) : string.Empty;
+        var hasDistinctPrimary = primaryArtist.Length > 0
+            && !string.Equals(primaryArtist, normalizedArtist, StringComparison.Ordinal);
         if (track is null && !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
         {
             track = snapshot.FindTrackByNormKey(TextNormalizer.NormKey(artist, title));
             method = "norm_key";
+            if (track is null && hasDistinctPrimary)
+            {
+                track = snapshot.FindTrackByNormKey(TextNormalizer.NormKey(primaryArtist, title));
+                method = "norm_key";
+            }
         }
         if (track is null && !string.IsNullOrWhiteSpace(query))
         {
@@ -41,6 +50,11 @@ public sealed class TrackResolver
             {
                 track = snapshot.FindTrackByNormKey(TextNormalizer.NormKey(artist, query));
                 method = "norm_key";
+                if (track is null && hasDistinctPrimary)
+                {
+                    track = snapshot.FindTrackByNormKey(TextNormalizer.NormKey(primaryArtist, query));
+                    method = "norm_key";
+                }
             }
         }
         var matchText = string.Join(
@@ -52,6 +66,15 @@ public sealed class TrackResolver
             if (match is not null)
             {
                 track = snapshot.SearchTracksFts(match, 1).FirstOrDefault();
+                method = "fts";
+            }
+        }
+        if (track is null && hasDistinctPrimary && !string.IsNullOrWhiteSpace(title))
+        {
+            var primaryMatch = TextNormalizer.BuildFtsMatch($"{primaryArtist} {title}");
+            if (primaryMatch is not null)
+            {
+                track = snapshot.SearchTracksFts(primaryMatch, 1).FirstOrDefault();
                 method = "fts";
             }
         }
@@ -67,6 +90,10 @@ public sealed class TrackResolver
         if (track is null && !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
         {
             track = FindFuzzyTrack(snapshot, artist, title);
+            if (track is null && hasDistinctPrimary)
+            {
+                track = FindFuzzyTrack(snapshot, primaryArtist, title);
+            }
             method = "fuzzy";
         }
 
@@ -94,6 +121,10 @@ public sealed class TrackResolver
         }
 
         var fallbackArtist = snapshot.FindArtist(fallbackName);
+        if (fallbackArtist is null && hasDistinctPrimary)
+        {
+            fallbackArtist = snapshot.FindArtist(primaryArtist);
+        }
         if (fallbackArtist is null)
         {
             return null;

@@ -442,4 +442,54 @@ public sealed class ConnectorTests
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task StartupRecoveryMarksInterruptedDownloadRequestAsFailed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"melodybrain-dlrec-{Guid.NewGuid():N}");
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            var interrupted = new DownloadJobRecord
+            {
+                Artist = "Daft Punk",
+                Title = "Digital Love",
+                Status = "downloading",
+            };
+            config.SaveDownloadJob(interrupted);
+            config.UpsertDownloadRequest(new DownloadRequestRecord
+            {
+                Id = interrupted.Id,
+                Artist = interrupted.Artist,
+                Title = interrupted.Title,
+                TargetPlaylist = "downloads",
+                BridgeStatus = "downloading",
+                ProgressPercent = 40,
+            });
+
+            var factory = new DownloaderFactory(new StubHttpClientFactory(new HttpClient(new MockHandler(_ => MockHandler.Empty()))));
+            var queue = new DownloadQueue(config, factory, NullLogger<DownloadQueue>.Instance);
+            await queue.StartAsync(CancellationToken.None);
+            try
+            {
+                await Task.Delay(150);
+                var job = config.GetDownloadJob(interrupted.Id);
+                Assert.NotNull(job);
+                Assert.Equal("failed", job!.Status);
+
+                var req = Assert.Single(config.ListRecentDownloadRequests(limit: 10));
+                Assert.Equal("failed", req.BridgeStatus);
+                Assert.Equal(0, req.ProgressPercent);
+                Assert.False(string.IsNullOrWhiteSpace(req.BridgeError));
+            }
+            finally
+            {
+                await queue.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
 }

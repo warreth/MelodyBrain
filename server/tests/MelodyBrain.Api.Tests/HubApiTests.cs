@@ -903,4 +903,101 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         Assert.Equal(shufflePreview.OriginalCount + shufflePreview.NewCount, shufflePreview.ResultTracks.Count);
         Assert.Equal(shufflePreview.NewCount, shufflePreview.ResultTracks.Count(t => t.IsNew));
     }
+
+    [Fact]
+    public async Task SimilarZeroFamiliarity_ExcludesLibrary_AndDailyMixHonorsLibraryOnly_AndMixesAvoidWarningFlood()
+    {
+        var serverId = "mix-reg-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Mix Regression Server",
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "jf-94", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "jf-95", Artist = "Daft Punk", Title = "Digital Love" },
+                new HubLibraryItemInput { ServerItemId = "jf-96", Artist = "Kavinsky", Title = "Nightcall" },
+                new HubLibraryItemInput { ServerItemId = "jf-97", Artist = "Justice", Title = "D.A.N.C.E." },
+                new HubLibraryItemInput { ServerItemId = "jf-98", Artist = "Parcels", Title = "Tieduprightnow" },
+                new HubLibraryItemInput { ServerItemId = "jf-100", Artist = "Massive Attack", Title = "Teardrop" },
+            ],
+        });
+
+        // 1. FamiliarityMix = 0 should exclude library items when LibraryOnly = false
+        var zeroFamRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            SeedTrackId = 94,
+            LibraryOnly = false,
+            IncludeMissing = true,
+            FamiliarityMix = 0,
+            Limit = 10,
+        });
+        zeroFamRes.EnsureSuccessStatusCode();
+        var zeroFam = await zeroFamRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(zeroFam);
+        Assert.Equal(0, zeroFam!.InLibraryCount);
+        Assert.All(zeroFam.Items, item => Assert.False(item.InLibrary));
+
+        // 2. Mix unresolved + resolved history: should not emit 30+ individual unresolved warnings
+        var now = DateTimeOffset.UtcNow;
+        for (var i = 0; i < 30; i++)
+        {
+            await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+            {
+                ServerId = serverId,
+                UserId = "qa-user",
+                Artist = $"Obscure Unmatched Artist {i}",
+                Title = $"Nonexistent Track {i}",
+                EventType = "completed",
+                DurationSeconds = 200,
+                ListenedSeconds = 190,
+                PlayedAt = now.AddMinutes(-i - 10),
+            });
+        }
+        foreach (var known in new[]
+                 {
+                     ("Daft Punk", "One More Time", "jf-94"),
+                     ("Kavinsky", "Nightcall", "jf-96"),
+                     ("Justice", "D.A.N.C.E.", "jf-97"),
+                 })
+        {
+            await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+            {
+                ServerId = serverId,
+                UserId = "qa-user",
+                ServerItemId = known.Item3,
+                Artist = known.Item1,
+                Title = known.Item2,
+                EventType = "completed",
+                DurationSeconds = 210,
+                ListenedSeconds = 200,
+                PlayedAt = now.AddMinutes(-1),
+            });
+        }
+
+        // 3. Daily Mixes with LibraryOnly = true must only return library tracks and no warning spam
+        var dailyLibRes = await _client.PostAsJsonAsync("/api/v1/recommend/mix", new HubMixRequest
+        {
+            ServerId = serverId,
+            UserId = "qa-user",
+            Type = "daily_mix",
+            MixCount = 2,
+            TracksPerMix = 5,
+            LibraryOnly = true,
+        });
+        dailyLibRes.EnsureSuccessStatusCode();
+        var dailyLib = await dailyLibRes.Content.ReadFromJsonAsync<HubMixResponse>();
+        Assert.NotNull(dailyLib);
+        Assert.Equal(100, dailyLib!.FamiliarityMix);
+        Assert.All(dailyLib.Items, item => Assert.True(item.InLibrary));
+        Assert.DoesNotContain(dailyLib.Warnings, w => w.StartsWith("Could not resolve history item:", StringComparison.Ordinal));
+    }
 }

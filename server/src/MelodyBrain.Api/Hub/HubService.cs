@@ -466,6 +466,7 @@ public sealed class HubService
         var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
         var libraryOnly = request.LibraryOnly || !request.IncludeMissing;
         var limit = Math.Clamp(request.Limit, 1, 100);
+        var appliedMix = libraryOnly ? 100 : Math.Clamp(request.FamiliarityMix ?? settings.FamiliarityMix, 0, 100);
 
         var recRequest = new RadioRequest
         {
@@ -473,9 +474,9 @@ public sealed class HubService
             Limit = libraryOnly ? Math.Min(500, Math.Max(limit * 4, 80)) : limit,
             Adventure = request.Adventure,
             GenreFilter = request.GenreFilter,
-            ExcludeLibrary = false,
+            ExcludeLibrary = !libraryOnly && appliedMix == 0,
             LibraryTrackIds = libraryIds,
-            FamiliarityMix = libraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix),
+            FamiliarityMix = appliedMix,
             UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
             // Similar and Instant Mix requests are explicit "more like this"
             // queries, so a recent play does not disqualify a library track
@@ -502,9 +503,8 @@ public sealed class HubService
         var itemsDto = picked.Select(item => ToHubItem(item, serverItemMap)).ToList();
         var inLibCount = itemsDto.Count(i => i.InLibrary);
         var freshCount = itemsDto.Count - inLibCount;
-        var appliedMix = libraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix);
         var famQuota = Math.Clamp(
-            (int)Math.Round(limit * Math.Clamp(appliedMix, 0, 100) / 100.0, MidpointRounding.AwayFromZero),
+            (int)Math.Round(limit * appliedMix / 100.0, MidpointRounding.AwayFromZero),
             0,
             limit);
         var mixNote = PersonalReranker.BuildMixNote(
@@ -624,7 +624,8 @@ public sealed class HubService
                 TracksPerMix = Math.Clamp(request.TracksPerMix, 5, 50),
                 Adventure = request.Adventure,
                 GenreFilter = request.GenreFilter,
-                FamiliarityMix = request.FamiliarityMix ?? settings.FamiliarityMix,
+                FamiliarityMix = request.LibraryOnly ? 100 : (request.FamiliarityMix ?? settings.FamiliarityMix),
+                LibraryOnly = request.LibraryOnly,
                 UsePersonalization = settings.PersonalizationEnabled,
                 LibraryTrackIds = libraryIds,
             });
@@ -1326,11 +1327,18 @@ public sealed class HubService
 
     private List<HistoryInput> BuildHistoryInputs(string? userId, int limit)
     {
-        var events = _config.ListListeningEvents(limit * 3)
+        var eligible = _config.ListListeningEvents(limit * 4)
             .Where(item => string.IsNullOrWhiteSpace(userId)
                            || string.IsNullOrWhiteSpace(item.ServerUserId)
                            || string.Equals(item.ServerUserId, userId, StringComparison.OrdinalIgnoreCase))
             .Where(item => item.EventType is not ListeningEventTypes.EarlySkip)
+            .ToList();
+
+        // Prefer events already mapped to a bundle TrackId so Personal Mixes
+        // do not waste history slots on unmapped metadata rows.
+        var ordered = eligible
+            .Where(item => item.TrackId is not null)
+            .Concat(eligible.Where(item => item.TrackId is null))
             .Take(limit)
             .Select(item => new HistoryInput
             {
@@ -1342,14 +1350,14 @@ public sealed class HubService
             })
             .ToList();
 
-        if (events.Count == 0)
+        if (ordered.Count == 0)
         {
             foreach (var favTrackId in _config.GetFavoriteTrackIds().Take(limit))
             {
-                events.Add(new HistoryInput { TrackId = favTrackId });
+                ordered.Add(new HistoryInput { TrackId = favTrackId });
             }
         }
-        return events;
+        return ordered;
     }
 
     private int EnqueueMissingPrefetch(

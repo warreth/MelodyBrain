@@ -76,6 +76,13 @@ public sealed class DownloadQueue : BackgroundService
                     pending.Error = "Interrupted by an application restart.";
                     pending.UpdatedAt = DateTimeOffset.UtcNow;
                     _config.SaveDownloadJob(pending);
+                    _config.UpdateDownloadRequestProgress(
+                        pending.Id,
+                        remoteJobId: null,
+                        bridgeStatus: "failed",
+                        bridgeError: pending.Error,
+                        progressPercent: 0,
+                        completedAt: null);
                     continue;
                 }
                 _jobs.Writer.TryWrite(pending);

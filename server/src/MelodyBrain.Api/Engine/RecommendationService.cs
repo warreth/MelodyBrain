@@ -471,85 +471,101 @@ public sealed class RecommendationService
 
         var mixes = new List<DailyMixResult>();
         var allItems = new List<RecommendationItem>();
-        var familiarity = Math.Clamp(request.FamiliarityMix ?? 60, 0, 100);
+        var libraryOnly = request.LibraryOnly;
+        var familiarity = libraryOnly ? 100 : Math.Clamp(request.FamiliarityMix ?? 60, 0, 100);
         for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
         {
             var centroid = kmeans.Centroids[cluster];
             var knownTarget = (int)Math.Round(tracksPerMix * (familiarity / 100.0), MidpointRounding.AwayFromZero);
 
-            var knownCandidates = knownTracks
-                .Select(track =>
-                {
-                    var vector = snapshot.GetTrackVector(track.TrackId);
-                    return vector is null
-                        ? null
-                        : MakeCandidate(
-                            track,
-                            KMeans.Cosine(centroid, vector),
-                            "known",
-                            true,
-                            request.Adventure,
-                            request.GenreFilter);
-                })
-                .Where(candidate => candidate is not null)
-                .Select(candidate => candidate!)
-                .Where(candidate => !recent.Contains(candidate.Track.TrackId))
-                .ToList();
-            var knownOptions = new RequestOptions(
-                knownTarget,
-                Math.Clamp(request.Adventure, 0.0, 1.0),
-                request.GenreFilter,
-                false,
-                library,
-                recent,
-                new HashSet<long>(),
-                100,
-                request.UsePersonalization,
-                request.AllowRecentPlayed);
-            knownCandidates = ApplyPersonalization(snapshot, knownCandidates, knownOptions);
-            var knownItems = SelectWithFallback(
-                knownCandidates,
-                () => knownCandidates,
-                knownTarget,
-                warnings);
-            var newTarget = Math.Max(0, tracksPerMix - knownItems.Count);
-
-            var options = new RequestOptions(
-                tracksPerMix,
-                Math.Clamp(request.Adventure, 0.0, 1.0),
-                request.GenreFilter,
-                true,
-                library,
-                recent,
-                new HashSet<long>(),
-                0,
-                request.UsePersonalization,
-                request.AllowRecentPlayed);
-            var newCandidates = GatherCandidates(
-                snapshot,
-                new[] { centroid },
-                options,
-                useMaximumScore: true,
-                extraExcluded: historyIds);
-            foreach (var candidate in newCandidates)
+            List<RecommendationItem> knownItems;
+            if (knownTarget > 0)
             {
-                candidate.Reason = "new";
+                var knownCandidates = knownTracks
+                    .Select(track =>
+                    {
+                        var vector = snapshot.GetTrackVector(track.TrackId);
+                        return vector is null
+                            ? null
+                            : MakeCandidate(
+                                track,
+                                KMeans.Cosine(centroid, vector),
+                                "known",
+                                true,
+                                request.Adventure,
+                                request.GenreFilter);
+                    })
+                    .Where(candidate => candidate is not null)
+                    .Select(candidate => candidate!)
+                    .Where(candidate => !recent.Contains(candidate.Track.TrackId))
+                    .ToList();
+                var knownOptions = new RequestOptions(
+                    knownTarget,
+                    Math.Clamp(request.Adventure, 0.0, 1.0),
+                    request.GenreFilter,
+                    false,
+                    library,
+                    recent,
+                    new HashSet<long>(),
+                    100,
+                    request.UsePersonalization,
+                    request.AllowRecentPlayed);
+                knownCandidates = ApplyPersonalization(snapshot, knownCandidates, knownOptions);
+                knownItems = SelectWithFallback(
+                    knownCandidates,
+                    () => knownCandidates,
+                    knownTarget,
+                    warnings);
             }
-            newCandidates = ApplyPersonalization(snapshot, newCandidates, options);
-            var newItems = SelectWithFallback(
-                newCandidates,
-                () => ApplyPersonalization(
+            else
+            {
+                knownItems = new List<RecommendationItem>();
+            }
+
+            List<RecommendationItem> newItems;
+            if (libraryOnly || familiarity >= 100)
+            {
+                newItems = new List<RecommendationItem>();
+            }
+            else
+            {
+                var options = new RequestOptions(
+                    tracksPerMix,
+                    Math.Clamp(request.Adventure, 0.0, 1.0),
+                    request.GenreFilter,
+                    true,
+                    library,
+                    recent,
+                    new HashSet<long>(),
+                    0,
+                    request.UsePersonalization,
+                    request.AllowRecentPlayed);
+                var newCandidates = GatherCandidates(
                     snapshot,
-                    GatherCandidates(
+                    new[] { centroid },
+                    options,
+                    useMaximumScore: true,
+                    extraExcluded: historyIds);
+                foreach (var candidate in newCandidates)
+                {
+                    candidate.Reason = "new";
+                }
+                newCandidates = ApplyPersonalization(snapshot, newCandidates, options);
+                newItems = SelectWithFallback(
+                    newCandidates,
+                    () => ApplyPersonalization(
                         snapshot,
-                        new[] { centroid },
-                        options,
-                        useMaximumScore: true,
-                        extraExcluded: historyIds,
-                        minPerVector: 350),
-                    options),
-                tracksPerMix,
-                warnings);
+                        GatherCandidates(
+                            snapshot,
+                            new[] { centroid },
+                            options,
+                            useMaximumScore: true,
+                            extraExcluded: historyIds,
+                            minPerVector: 350),
+                        options),
+                    tracksPerMix,
+                    warnings);
+            }
 
             var merged = MergeDiverse(knownItems, newItems, tracksPerMix);
             ScoreCalibration.ApplyDisplaySpread(merged);
@@ -618,6 +634,8 @@ public sealed class RecommendationService
     {
         var result = new List<HistoryTrack>();
         var seen = new HashSet<long>();
+        var unresolvedCount = 0;
+        string? firstUnresolved = null;
         foreach (var item in history)
         {
             var seed = new SeedInput
@@ -635,7 +653,8 @@ public sealed class RecommendationService
                     || !string.IsNullOrWhiteSpace(item.Mbid)
                     || !string.IsNullOrWhiteSpace(item.Artist))
                 {
-                    warnings.Add($"Could not resolve history item: {DescribeHistory(item)}");
+                    unresolvedCount++;
+                    firstUnresolved ??= DescribeHistory(item);
                 }
                 continue;
             }
@@ -643,6 +662,16 @@ public sealed class RecommendationService
             {
                 result.Add(new HistoryTrack(match.Track, match.Vector, item.PlayedAt));
             }
+        }
+        if (unresolvedCount > 0 && result.Count == 0)
+        {
+            warnings.Add(unresolvedCount == 1
+                ? $"Could not resolve history item: {firstUnresolved}"
+                : $"Could not resolve {unresolvedCount} history items against the model catalog.");
+        }
+        else if (unresolvedCount > result.Count && result.Count < 10)
+        {
+            warnings.Add($"{unresolvedCount} recent history tracks were not found in the model catalog.");
         }
         return result;
     }

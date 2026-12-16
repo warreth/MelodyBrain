@@ -75,6 +75,7 @@ public sealed class DailyMixesRequest
     public List<long> LibraryTrackIds { get; set; } = new();
     public List<long> RecentTrackIds { get; set; } = new();
     public int? FamiliarityMix { get; set; }
+    public bool LibraryOnly { get; set; }
     public bool UsePersonalization { get; set; } = true;
     public bool AllowRecentPlayed { get; set; }
 }

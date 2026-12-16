@@ -381,6 +381,7 @@ public sealed class ListeningHistoryService
             .FirstOrDefault();
         var tagCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<long, TrackRecord> feedbackTracks;
+        var feedbackArtists = new Dictionary<long, ArtistRecord>();
         if (snapshot is not null)
         {
             var positiveTrackIds = events
@@ -402,6 +403,17 @@ public sealed class ListeningHistoryService
 
             feedbackTracks = snapshot.GetTracksByIds(
                 feedback.Where(item => item.TrackId is not null).Select(item => item.TrackId!.Value));
+            foreach (var artistId in feedback
+                         .Where(item => item.TrackId is null && item.ArtistId is not null)
+                         .Select(item => item.ArtistId!.Value)
+                         .Distinct())
+            {
+                var artist = snapshot.GetArtist(artistId);
+                if (artist is not null)
+                {
+                    feedbackArtists[artistId] = artist;
+                }
+            }
         }
         else
         {
@@ -410,18 +422,48 @@ public sealed class ListeningHistoryService
         var feedbackResponses = feedback.Select(item =>
         {
             var track = item.TrackId is { } id && feedbackTracks.TryGetValue(id, out var value) ? value : null;
+            var mutedArtist = track is null && item.ArtistId is { } aid && feedbackArtists.TryGetValue(aid, out var artist)
+                ? artist
+                : null;
             return new FeedbackResponse
             {
                 Id = item.Id,
                 TrackId = item.TrackId,
-                ArtistId = item.ArtistId,
+                ArtistId = item.ArtistId ?? track?.ArtistId,
                 RecordingMbid = item.RecordingMbid,
                 Action = item.Action,
-                ArtistName = track?.ArtistName ?? string.Empty,
+                ArtistName = track?.ArtistName ?? mutedArtist?.Name ?? string.Empty,
                 Title = track?.Title ?? string.Empty,
                 CreatedAt = item.CreatedAt,
             };
         }).ToList();
+
+        var topArtists = _config.GetTopListeningArtists(8)
+            .Select(artist =>
+            {
+                if (artist.ArtistId is not null || snapshot is null || string.IsNullOrWhiteSpace(artist.Name))
+                {
+                    return artist;
+                }
+                var resolvedArtist = snapshot.FindArtist(artist.Name);
+                if (resolvedArtist is null)
+                {
+                    var primary = TextNormalizer.PrimaryArtistKey(artist.Name);
+                    if (primary.Length > 0)
+                    {
+                        resolvedArtist = snapshot.FindArtist(primary);
+                    }
+                }
+                return resolvedArtist is null
+                    ? artist
+                    : new TasteArtist
+                    {
+                        ArtistId = resolvedArtist.ArtistId,
+                        Name = artist.Name,
+                        Plays = artist.Plays,
+                    };
+            })
+            .ToList();
 
         return new TasteSummary
         {
@@ -434,7 +476,7 @@ public sealed class ListeningHistoryService
             LivePlays = listeningCounts.Live,
             ActiveTimeSlot = hourCounts?.Key ?? "unknown",
             ActiveDayPart = hourCounts?.Key ?? "unknown",
-            TopArtists = _config.GetTopListeningArtists(8),
+            TopArtists = topArtists,
             TopTags = tagCounts.OrderByDescending(item => item.Value)
                 .ThenBy(item => item.Key, StringComparer.Ordinal)
                 .Take(8)

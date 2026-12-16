@@ -38,7 +38,10 @@ Requires the .NET 10 SDK. MelodyBrain itself stays on .NET 8.
 
 ```bash
 dotnet test MelodyBrain.JellyfinPlugin.sln -c Release
-./build.sh 0.2.0.0 v1.0.0-beta3
+./build.sh v1.0.0-beta9
+./build.sh --print-assembly-version v1.0.0-beta9
 ```
 
-The build writes the zip and a repository manifest to `dist/`. The manifest uses the Jellyfin MD5 checksum and the release asset URL, so it can be attached to a GitHub release or copied to the website plugin repository path.
+Pass a release tag such as `v1.0.0-beta9` and the build derives the strict four part Jellyfin plugin version from it (`0.9.0.9` for that tag; see the mapping table at the top of `build.sh`). The zip file name keeps the exact tag. An explicit four part version plus tag (`./build.sh 0.9.0.9 v1.0.0-beta9`) also works for local builds.
+
+The build writes the zip and a repository manifest to `dist/`. The manifest uses the MD5 checksum of the built zip and the release asset URL. On release tags, the `Plugins` workflow attaches the zip and manifest to the GitHub release, then updates both repository manifest copies (`manifest.json` here and `site/plugins/jellyfin/manifest.json`) from the built zip and redeploys the site, so the live plugin repository at `https://brain.melodybridge.app/plugins/jellyfin/manifest.json` stays current without a manual copy step. `update-manifest.py` is the shared implementation used by `build.sh` locally and by the workflow in CI.

@@ -946,6 +946,36 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         Assert.Equal(0, zeroFam!.InLibraryCount);
         Assert.All(zeroFam.Items, item => Assert.False(item.InLibrary));
 
+        // 1b. LibraryOnly = true that fulfills requested Limit must not leak oversampled MixNote
+        var extraLib = zeroFam.Items.Take(5).Select(item => new HubLibraryItemInput
+        {
+            ServerItemId = $"jf-extra-{item.TrackId}",
+            Artist = item.ArtistName,
+            Title = item.Title,
+            Mbid = item.RecordingMbid,
+        }).ToList();
+        await _client.PostAsJsonAsync("/api/v1/library/items", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            Items = extraLib,
+        });
+
+        var libOnlyRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            SeedTrackId = 94,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            Limit = 3,
+        });
+        libOnlyRes.EnsureSuccessStatusCode();
+        var libOnly = await libOnlyRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(libOnly);
+        Assert.Equal(3, libOnly!.Items.Count);
+        Assert.Equal(3, libOnly.InLibraryCount);
+        Assert.Equal(0, libOnly.DiscoveryCount);
+        Assert.Null(libOnly.MixNote);
+
         // 2. Mix unresolved + resolved history: should not emit 30+ individual unresolved warnings
         var now = DateTimeOffset.UtcNow;
         for (var i = 0; i < 30; i++)

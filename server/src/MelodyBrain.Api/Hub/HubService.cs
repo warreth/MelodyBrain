@@ -526,7 +526,7 @@ public sealed class HubService
             FamiliarityMix = Math.Clamp(appliedMix, 0, 100),
             InLibraryCount = inLibCount,
             DiscoveryCount = freshCount,
-            MixNote = mixNote ?? result.MixNote,
+            MixNote = mixNote,
             PrefetchQueued = prefetchQueued,
             Items = itemsDto,
             Warnings = result.Warnings,

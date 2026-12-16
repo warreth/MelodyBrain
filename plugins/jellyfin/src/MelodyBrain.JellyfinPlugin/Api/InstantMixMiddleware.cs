@@ -14,7 +14,7 @@ namespace MelodyBrain.JellyfinPlugin.Api;
 public sealed class InstantMixMiddleware
 {
     private static readonly Regex InstantMixRouteRegex = new(
-        @"^(?:/emby)?(?:/Users/[^/]+)?/(?:Items|Songs|Audio|Artists|Albums|Playlists)/([^/]+)/InstantMix/?$",
+        @"^(?:/emby)?(?:/Users/(?<userId>[^/]+))?/(?:Items|Songs|Audio|Artists|Albums|Playlists)/(?<itemId>[^/]+)/InstantMix/?$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly RequestDelegate _next;
@@ -40,11 +40,12 @@ public sealed class InstantMixMiddleware
 
         var path = context.Request.Path.Value ?? string.Empty;
         var match = InstantMixRouteRegex.Match(path);
-        if (!match.Success || !Guid.TryParse(match.Groups[1].Value, out var itemId) || itemId == Guid.Empty)
+        if (!match.Success || !Guid.TryParse(match.Groups["itemId"].Value, out var itemId) || itemId == Guid.Empty)
         {
             await _next(context).ConfigureAwait(false);
             return;
         }
+        var routeUserId = match.Groups["userId"].Value;
 
         var cfg = getConfig();
         if (!cfg.EnableInstantMix)
@@ -87,7 +88,7 @@ public sealed class InstantMixMiddleware
 
         try
         {
-            var userId = ResolveUserId(context, principal);
+            var userId = ResolveUserId(context, principal, routeUserId);
             var seeds = resolver.ResolveMixSeeds(itemId, userId);
             if (seeds.Count == 0)
             {
@@ -158,12 +159,16 @@ public sealed class InstantMixMiddleware
         return 50;
     }
 
-    private static Guid ResolveUserId(HttpContext context, ClaimsPrincipal principal)
+    private static Guid ResolveUserId(HttpContext context, ClaimsPrincipal principal, string? routeUserId = null)
     {
         var queryUser = context.Request.Query["userId"].FirstOrDefault();
         if (Guid.TryParse(queryUser, out var qid) && qid != Guid.Empty)
         {
             return qid;
+        }
+        if (Guid.TryParse(routeUserId, out var rid) && rid != Guid.Empty)
+        {
+            return rid;
         }
         var rawClaim = principal.FindFirst("Jellyfin-UserId")?.Value
                        ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;

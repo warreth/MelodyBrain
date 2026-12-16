@@ -362,22 +362,14 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         audio.ProviderIds?.TryGetValue(nameof(MetadataProvider.MusicBrainzTrack), out mbid);
         var queue = session.NowPlayingQueue;
         var queueIds = new List<Guid>(queue?.Count ?? 0);
-        var queueIndex = -1;
         if (queue is not null)
         {
             for (var i = 0; i < queue.Count; i++)
             {
-                var qItem = queue[i];
-                queueIds.Add(qItem.Id);
-                if (queueIndex < 0
-                    && ((!string.IsNullOrWhiteSpace(session.PlaylistItemId)
-                         && string.Equals(qItem.PlaylistItemId, session.PlaylistItemId, StringComparison.Ordinal))
-                        || qItem.Id == audio.Id))
-                {
-                    queueIndex = i;
-                }
+                queueIds.Add(queue[i].Id);
             }
         }
+        var queueIndex = ResolveQueueIndex(queue, audio.Id, session.PlaylistItemId);
         var isShuffled = session.PlayState?.PlaybackOrder == PlaybackOrder.Shuffle;
         return new SessionPlaybackSnapshot(
             session.Id,
@@ -393,6 +385,37 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             isShuffled,
             queueIds,
             queueIndex);
+    }
+
+    public static int ResolveQueueIndex(
+        IReadOnlyList<QueueItem>? queue,
+        Guid audioId,
+        string? sessionPlaylistItemId)
+    {
+        if (queue is null || queue.Count == 0)
+        {
+            return -1;
+        }
+
+        var fallbackIndex = -1;
+        for (var i = 0; i < queue.Count; i++)
+        {
+            var qItem = queue[i];
+            if (qItem.Id != audioId)
+            {
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(sessionPlaylistItemId)
+                && string.Equals(qItem.PlaylistItemId, sessionPlaylistItemId, StringComparison.Ordinal))
+            {
+                return i;
+            }
+            if (fallbackIndex < 0)
+            {
+                fallbackIndex = i;
+            }
+        }
+        return fallbackIndex;
     }
 
     private static TrackSnapshot ToSnapshot(Audio audio, Guid userId)

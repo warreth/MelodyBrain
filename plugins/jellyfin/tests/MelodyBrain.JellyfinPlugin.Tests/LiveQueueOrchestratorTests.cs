@@ -1,3 +1,4 @@
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
@@ -235,5 +236,33 @@ public sealed class LiveQueueOrchestratorTests
         Assert.Equal(2, control.Commands.Count);
         Assert.Equal(PlayCommand.PlayLast, control.Commands[1].Command);
         Assert.Equal(currentQueue.ToString("N"), client.SimilarRequests[1].Seed!.ServerItemId);
+    }
+
+    [Fact]
+    public void ResolveQueueIndex_IgnoresSharedPlaylistItemId_AndPrefersExactDuplicateMatch()
+    {
+        var trackA = Guid.NewGuid();
+        var trackB = Guid.NewGuid();
+        var playingNow = Guid.NewGuid();
+
+        // Finamp omits the active track from NowPlayingQueue and labels queued items "queue".
+        IReadOnlyList<QueueItem> sharedQueue =
+        [
+            new QueueItem { Id = trackA, PlaylistItemId = "queue" },
+            new QueueItem { Id = trackB, PlaylistItemId = "queue" },
+        ];
+        Assert.Equal(-1, MelodyBrainEventHostedService.ResolveQueueIndex(sharedQueue, playingNow, "queue"));
+
+        // Duplicate tracks with distinct PlaylistItemIds select the active entry.
+        IReadOnlyList<QueueItem> duplicatedQueue =
+        [
+            new QueueItem { Id = trackA, PlaylistItemId = "entry-1" },
+            new QueueItem { Id = trackB, PlaylistItemId = "entry-2" },
+            new QueueItem { Id = trackA, PlaylistItemId = "entry-3" },
+        ];
+        Assert.Equal(2, MelodyBrainEventHostedService.ResolveQueueIndex(duplicatedQueue, trackA, "entry-3"));
+
+        // Falls back to matching Audio.Id when PlaylistItemId differs from queued entries.
+        Assert.Equal(0, MelodyBrainEventHostedService.ResolveQueueIndex(duplicatedQueue, trackA, "unmatched"));
     }
 }

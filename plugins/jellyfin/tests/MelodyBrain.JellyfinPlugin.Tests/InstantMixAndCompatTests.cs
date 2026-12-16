@@ -19,9 +19,12 @@ public sealed class InstantMixAndCompatTests
         public Dictionary<Guid, JellyfinAudioTrack> Tracks { get; } = new();
         public Dictionary<Guid, IReadOnlyList<HubSeedInput>> ContainerSeeds { get; } = new();
         public HashSet<Guid> DeniedForUser { get; } = new();
+        public Guid LastSeedsUserId { get; private set; }
+        public Guid LastResultUserId { get; private set; }
 
         public IReadOnlyList<HubSeedInput> ResolveMixSeeds(Guid itemId, Guid userId)
         {
+            LastSeedsUserId = userId;
             if (DeniedForUser.Contains(itemId)) return Array.Empty<HubSeedInput>();
             if (ContainerSeeds.TryGetValue(itemId, out var seeds)) return seeds;
             var track = GetAuthorizedTrack(itemId, userId);
@@ -51,6 +54,7 @@ public sealed class InstantMixAndCompatTests
 
         public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId)
         {
+            LastResultUserId = userId;
             var items = ResolveTracksByIds(trackIds, userId)
                 .Select(t => new BaseItemDto
                 {
@@ -270,5 +274,53 @@ public sealed class InstantMixAndCompatTests
         Assert.IsType<NotFoundResult>(await controller.Health(CancellationToken.None));
         Assert.IsType<NotFoundResult>((await controller.SimilarTracks(s1.ToString("N"), 10, true)).Result);
         Assert.IsType<NotFoundResult>((await controller.FindPath(s1.ToString("N"), s4.ToString("N"), 15)).Result);
+    }
+
+    [Fact]
+    public async Task InstantMix_LegacyUsersRoute_ResolvesRouteUserId_WithoutUserClaim()
+    {
+        var userId = Guid.NewGuid();
+        var seedId = Guid.NewGuid();
+        var rec1 = Guid.NewGuid();
+
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[seedId] = new JellyfinAudioTrack(seedId, "One More Time", "Daft Punk", "Discovery", 2001, 320, null);
+        resolver.Tracks[rec1] = new JellyfinAudioTrack(rec1, "Nightcall", "Kavinsky", "OutRun", 2010, 258, null);
+
+        var client = new StubCompatClient
+        {
+            SimilarToReturn = new HubSimilarResponse
+            {
+                Items =
+                [
+                    new HubRecommendItem { ServerItemId = rec1.ToString("N"), ArtistName = "Kavinsky", Title = "Nightcall", Score = 0.91 },
+                ],
+            },
+        };
+
+        var cfg = new PluginConfiguration { EnableInstantMix = true, ServerId = "jf-test" };
+        var nextCalled = false;
+        var middleware = new InstantMixMiddleware(
+            _ =>
+            {
+                nextCalled = true;
+                return Task.CompletedTask;
+            },
+            NullLogger<InstantMixMiddleware>.Instance);
+
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = $"/Users/{userId:N}/Items/{seedId:N}/InstantMix";
+        ctx.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("Jellyfin-IsApiKey", "true")], "CustomAuthentication"));
+        ctx.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(ctx, client, resolver, () => cfg);
+
+        Assert.False(nextCalled);
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal(userId, resolver.LastSeedsUserId);
+        Assert.Equal(userId, resolver.LastResultUserId);
+        Assert.Single(client.SimilarCalls);
+        Assert.Equal(userId.ToString("N"), client.SimilarCalls[0].UserId);
     }
 }

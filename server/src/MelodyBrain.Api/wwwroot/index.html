@@ -491,6 +491,7 @@
               <div class="segmented" role="group" aria-label="Playlist action">
                 <button type="button" id="pl-action-shuffle" class="seg-btn is-active" data-pl-action="smart_shuffle">Smart Shuffle</button>
                 <button type="button" id="pl-action-extend" class="seg-btn" data-pl-action="extend">Extend Playlist</button>
+                <button type="button" id="pl-action-running" class="seg-btn" data-pl-action="running">Running / BPM</button>
               </div>
               <span id="pl-mode-hint" class="muted small-text">Weaves recommended tracks between your original songs.</span>
             </div>
@@ -514,8 +515,70 @@
               </div>
             </div>
 
+            <div id="pl-bpm-toggle-wrap" class="bpm-toggle-row">
+              <label class="toggle-line compact-toggle">
+                <input type="checkbox" role="switch" id="pl-bpm-enabled" class="switch-input">
+                <span>Filter additions by BPM</span>
+              </label>
+            </div>
+
+            <div id="pl-bpm-panel" class="bpm-panel" hidden>
+              <div class="bpm-panel-head">
+                <div class="bpm-presets" id="pl-bpm-presets" role="group" aria-label="Running cadence presets">
+                  <button type="button" class="bpm-chip" data-bpm-min="155" data-bpm-max="165" data-bpm-mode="range">Easy 155–165</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="165" data-bpm-max="170" data-bpm-mode="range">Tempo 165–170</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="170" data-bpm-max="170" data-bpm-mode="exact">Exact 170</button>
+                  <button type="button" class="bpm-chip is-active" data-bpm-min="170" data-bpm-max="175" data-bpm-mode="range">Run 170–175</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="175" data-bpm-max="185" data-bpm-mode="range">Fast 175–185</button>
+                </div>
+                <button type="button" id="pl-detect-bpm-btn" class="btn btn-secondary btn-sm">Detect playlist BPM</button>
+              </div>
+
+              <div class="bpm-controls-row">
+                <div class="segmented" role="group" aria-label="BPM match mode">
+                  <button type="button" id="pl-bpm-mode-range" class="seg-btn is-active" data-bpm-mode="range">BPM Range</button>
+                  <button type="button" id="pl-bpm-mode-exact" class="seg-btn" data-bpm-mode="exact">Exact BPM</button>
+                </div>
+
+                <div id="pl-bpm-range-inputs" class="bpm-number-pair">
+                  <div class="field-row">
+                    <label class="field-label" for="pl-bpm-min">Min BPM</label>
+                    <input type="number" id="pl-bpm-min" class="input bpm-input" min="40" max="240" step="1" value="170">
+                  </div>
+                  <span class="subtle bpm-dash">–</span>
+                  <div class="field-row">
+                    <label class="field-label" for="pl-bpm-max">Max BPM</label>
+                    <input type="number" id="pl-bpm-max" class="input bpm-input" min="40" max="240" step="1" value="175">
+                  </div>
+                </div>
+
+                <div id="pl-bpm-exact-wrap" class="bpm-number-pair" hidden>
+                  <div class="field-row">
+                    <label class="field-label" for="pl-bpm-exact">Target BPM</label>
+                    <input type="number" id="pl-bpm-exact" class="input bpm-input" min="40" max="240" step="1" value="170">
+                  </div>
+                </div>
+
+                <label class="toggle-line compact-toggle">
+                  <input type="checkbox" role="switch" id="pl-bpm-half-double" class="switch-input">
+                  <span>Allow half/double-time (½× / 2×)</span>
+                </label>
+              </div>
+
+              <div id="pl-bpm-detect-status" class="small-text muted" hidden></div>
+            </div>
+
+            <div class="studio-source-row">
+              <span class="field-label">Music source</span>
+              <div id="pl-music-source" class="segmented" role="group" aria-label="Music source">
+                <button type="button" class="seg-btn" data-pl-source="library_only">Library only</button>
+                <button type="button" class="seg-btn is-active" data-pl-source="mix">Mix</button>
+                <button type="button" class="seg-btn" data-pl-source="new_only">New music only</button>
+              </div>
+            </div>
+
             <div class="studio-slider-row">
-              <div class="fam-slider-wrap grow">
+              <div class="fam-slider-wrap grow" id="pl-familiarity-wrap">
                 <div class="slider-header">
                   <label class="field-label" for="pl-familiarity">Familiarity mix</label>
                   <strong id="pl-familiarity-val" class="accent-text">60% (Balanced mix)</strong>

@@ -89,7 +89,9 @@ public sealed record TrackRecord(
     int? ReleaseYear,
     double Popularity,
     string? Tags,
-    double ArtistPopularity);
+    double ArtistPopularity,
+    double? Bpm = null,
+    double? BpmConf = null);
 
 public sealed record ArtistRecord(
     long ArtistId,

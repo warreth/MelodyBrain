@@ -28,7 +28,11 @@ public class RecommendationRequestBase
     public int Limit { get; set; } = 25;
     public double Adventure { get; set; } = 0.5;
     public string? GenreFilter { get; set; }
+    public bool LibraryOnly { get; set; }
     public bool ExcludeLibrary { get; set; }
+    public double? BpmMin { get; set; }
+    public double? BpmMax { get; set; }
+    public bool IncludeHalfDoubleTime { get; set; }
     public List<long> LibraryTrackIds { get; set; } = new();
     public List<HistoryInput> RecentHistory { get; set; } = new();
     public List<long> RecentTrackIds { get; set; } = new();
@@ -92,6 +96,21 @@ public sealed class RecommendationItem
     internal double RawScore { get; init; }
     public bool InLibrary { get; init; }
     public string Reason { get; init; } = "radio";
+    public double? Bpm { get; set; }
+    public string? BpmSource { get; set; }
+    public string? BpmMatchKind { get; set; }
+}
+
+public sealed class BpmFilterSummaryDto
+{
+    public double MinBpm { get; init; }
+    public double MaxBpm { get; init; }
+    public bool IncludeHalfDoubleTime { get; init; }
+    public int CandidatesScanned { get; init; }
+    public int CandidatesWithBpm { get; init; }
+    public int MatchedCount { get; init; }
+    public int CacheHits { get; init; }
+    public string? Note { get; init; }
 }
 
 public sealed record PathStep
@@ -133,6 +152,7 @@ public sealed class RecommendationResponse
     public string? MixNote { get; init; }
     public List<RecommendationItem> Items { get; init; } = new();
     public List<DailyMixResult> Mixes { get; init; } = new();
+    public BpmFilterSummaryDto? BpmFilter { get; init; }
     public List<string> Warnings { get; init; } = new();
     public long ElapsedMs { get; init; }
 }

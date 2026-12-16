@@ -130,6 +130,267 @@ public sealed class RecommendationService
             "playlist-extend", snapshot, seeds, items, options, stopwatch, warnings, kmeans.Clusters);
     }
 
+    public async Task<RecommendationResponse> PlaylistExtendWithBpmAsync(
+        PlaylistExtendRequest request,
+        BpmLookupService bpmLookup,
+        IReadOnlyDictionary<long, double>? serverLibraryBpms = null,
+        IReadOnlySet<long>? extraExcluded = null,
+        CancellationToken cancellationToken = default)
+    {
+        var bpmSpec = BpmFilterSpec.Create(request.BpmMin, request.BpmMax, request.IncludeHalfDoubleTime)
+                      ?? throw new RecommendationException("Specify a BPM or BPM range (e.g. 170 or 170-175).");
+
+        var stopwatch = Stopwatch.StartNew();
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var seeds = ResolveSeeds(snapshot, request.Seeds, request.SeedTrackIds, warnings);
+        if (seeds.Count == 0)
+        {
+            throw new RecommendationException("No playlist seed could be resolved.");
+        }
+
+        var history = ResolveHistory(snapshot, request.RecentHistory, warnings);
+        var options = BuildOptions(request, history, request.LibraryTrackIds, request.RecentTrackIds, seeds);
+        if (options.LibraryOnly && options.Library.Count == 0)
+        {
+            warnings.Add("No synced library tracks available for 'library only' mode.");
+        }
+        var poolLimit = Math.Clamp(options.Limit * 20, 240, 600);
+        var poolOptions = new RequestOptions(
+            poolLimit,
+            options.Adventure,
+            options.GenreFilter,
+            options.ExcludeLibrary,
+            options.Library,
+            options.Recent,
+            options.SeedTracks,
+            options.FamiliarityMix,
+            options.UsePersonalization,
+            options.AllowRecent,
+            options.LibraryOnly);
+
+        var clusterCount = Math.Clamp(request.Clusters ?? Math.Min(3, seeds.Count), 1, 3);
+        clusterCount = Math.Min(clusterCount, seeds.Count);
+        var kmeans = KMeans.Fit(seeds.Select(seed => seed.Vector).ToArray(), clusterCount);
+
+        var found = new List<Candidate>();
+        for (var cluster = 0; cluster < kmeans.Clusters; cluster++)
+        {
+            var clusterSeeds = new[] { kmeans.Centroids[cluster] };
+            var clusterCandidates = GatherCandidates(
+                snapshot,
+                clusterSeeds,
+                poolOptions,
+                useMaximumScore: true,
+                extraExcluded: extraExcluded,
+                minPerVector: 400);
+            foreach (var candidate in clusterCandidates)
+            {
+                candidate.Reason = $"cluster {cluster + 1}";
+            }
+            found.AddRange(clusterCandidates);
+        }
+
+        var merged = found
+            .GroupBy(candidate => candidate.Track.TrackId)
+            .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
+            .ToList();
+        merged = ApplyPersonalization(snapshot, merged, poolOptions);
+        if (extraExcluded is { Count: > 0 })
+        {
+            merged = merged.Where(c => !extraExcluded.Contains(c.Track.TrackId)).ToList();
+        }
+
+        var scanQueue = OrderCandidatesForBpmScan(merged, options);
+        var maxScan = Math.Min(
+            scanQueue.Count,
+            Math.Max(bpmLookup.Options.MaxScanCandidates, options.Limit * 8));
+        var headroomTarget = options.Limit + 8;
+
+        var matchedCandidates = new List<Candidate>();
+        var bpmMeta = new Dictionary<long, (double Bpm, string Source, string MatchKind)>();
+        var scanned = 0;
+        var withBpm = 0;
+        var cacheHits = 0;
+
+        foreach (var batch in scanQueue.Take(maxScan).Chunk(25))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            var probes = batch.Select(c => new BpmTrackProbe(
+                c.Track.TrackId.ToString(),
+                c.Track.TrackId,
+                null,
+                c.Track.RecordingMbid,
+                c.Track.Isrc,
+                c.Track.ArtistName,
+                c.Track.Title,
+                c.Track.Bpm,
+                c.Track.BpmConf)).ToList();
+
+            var lookup = await bpmLookup.ResolveBatchAsync(
+                probes,
+                bpmSpec,
+                serverLibraryBpms,
+                null,
+                cancellationToken).ConfigureAwait(false);
+            scanned += batch.Length;
+            cacheHits += lookup.CacheHits;
+
+            foreach (var candidate in batch)
+            {
+                var key = candidate.Track.TrackId.ToString();
+                if (!lookup.Outcomes.TryGetValue(key, out var outcome) || outcome.Bpm is not { } bpm)
+                {
+                    continue;
+                }
+                withBpm++;
+                var match = BpmMatcher.Match(bpm, bpmSpec);
+                if (!match.IsMatch)
+                {
+                    continue;
+                }
+                matchedCandidates.Add(candidate);
+                bpmMeta[candidate.Track.TrackId] = (bpm, outcome.Source, match.MatchKind ?? "exact");
+            }
+
+            if (HasEnoughBpmMatches(matchedCandidates, options, headroomTarget))
+            {
+                break;
+            }
+        }
+
+        var selectionWarnings = new List<string>();
+        var items = SelectWithFallback(
+            matchedCandidates,
+            () => matchedCandidates,
+            options,
+            selectionWarnings);
+        ScoreCalibration.ApplyDisplaySpread(items);
+        foreach (var item in items)
+        {
+            if (bpmMeta.TryGetValue(item.TrackId, out var meta))
+            {
+                item.Bpm = Math.Round(meta.Bpm, 1);
+                item.BpmSource = meta.Source;
+                item.BpmMatchKind = meta.MatchKind;
+            }
+        }
+
+        string note;
+        if (items.Count == 0)
+        {
+            note = $"No tracks matched {bpmSpec.RangeLabel} after checking {scanned} similar candidates.";
+            warnings.Add(note);
+        }
+        else if (items.Count < options.Limit)
+        {
+            note = $"Found {items.Count} of {options.Limit} tracks in {bpmSpec.RangeLabel} (checked {scanned} candidates).";
+            warnings.Add(note);
+        }
+        else
+        {
+            note = $"All {items.Count} tracks verified in {bpmSpec.RangeLabel}.";
+        }
+
+        var response = BuildResponse(
+            "playlist-extend", snapshot, seeds, items, options, stopwatch, warnings, kmeans.Clusters);
+        return new RecommendationResponse
+        {
+            Mode = response.Mode,
+            Model = response.Model,
+            SeedMethod = response.SeedMethod,
+            SeedTrackId = response.SeedTrackId,
+            Count = response.Count,
+            Clusters = response.Clusters,
+            FamiliarityMix = response.FamiliarityMix,
+            InLibraryCount = response.InLibraryCount,
+            DiscoveryCount = response.DiscoveryCount,
+            MixNote = response.MixNote,
+            Items = response.Items,
+            Mixes = response.Mixes,
+            BpmFilter = new BpmFilterSummaryDto
+            {
+                MinBpm = bpmSpec.MinBpm,
+                MaxBpm = bpmSpec.MaxBpm,
+                IncludeHalfDoubleTime = bpmSpec.IncludeHalfDoubleTime,
+                CandidatesScanned = scanned,
+                CandidatesWithBpm = withBpm,
+                MatchedCount = items.Count,
+                CacheHits = cacheHits,
+                Note = note,
+            },
+            Warnings = response.Warnings,
+            ElapsedMs = response.ElapsedMs,
+        };
+    }
+
+    private static List<Candidate> OrderCandidatesForBpmScan(
+        IReadOnlyList<Candidate> candidates,
+        RequestOptions options)
+    {
+        if (options.LibraryOnly
+            || options.ExcludeLibrary
+            || options.Library.Count == 0
+            || options.FamiliarityMix is <= 0 or >= 100)
+        {
+            return candidates.ToList();
+        }
+
+        var fam = candidates.Where(c => c.InLibrary).ToList();
+        var fresh = candidates.Where(c => !c.InLibrary).ToList();
+        var ordered = new List<Candidate>(candidates.Count);
+        var famIdx = 0;
+        var freshIdx = 0;
+        var acc = 0;
+        while (famIdx < fam.Count || freshIdx < fresh.Count)
+        {
+            acc += options.FamiliarityMix;
+            var wantFam = acc >= 100;
+            if (wantFam)
+            {
+                acc -= 100;
+            }
+            if (wantFam && famIdx < fam.Count)
+            {
+                ordered.Add(fam[famIdx++]);
+            }
+            else if (freshIdx < fresh.Count)
+            {
+                ordered.Add(fresh[freshIdx++]);
+            }
+            else if (famIdx < fam.Count)
+            {
+                ordered.Add(fam[famIdx++]);
+            }
+        }
+        return ordered;
+    }
+
+    private static bool HasEnoughBpmMatches(
+        IReadOnlyList<Candidate> matched,
+        RequestOptions options,
+        int headroomTarget)
+    {
+        if (matched.Count < headroomTarget)
+        {
+            return false;
+        }
+        if (options.LibraryOnly || options.ExcludeLibrary || options.Library.Count == 0 || options.FamiliarityMix is <= 0 or >= 100)
+        {
+            return true;
+        }
+        var famQuota = (int)Math.Round(options.Limit * options.FamiliarityMix / 100.0, MidpointRounding.AwayFromZero);
+        var freshQuota = options.Limit - famQuota;
+        var famCount = matched.Count(c => c.InLibrary);
+        var freshCount = matched.Count - famCount;
+        return famCount >= famQuota && freshCount >= freshQuota;
+    }
+
     public RecommendationResponse DiscoverWeekly(DiscoverWeeklyRequest request)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -410,7 +671,14 @@ public sealed class RecommendationService
         IEnumerable<long> recentTrackIds,
         IReadOnlyList<ResolvedSeed> seeds)
     {
+        if (request.LibraryOnly && request.ExcludeLibrary)
+        {
+            throw new RecommendationException("Cannot combine libraryOnly and excludeLibrary.");
+        }
         var warnings = new List<string>();
+        var familiarity = request.LibraryOnly
+            ? 100
+            : (request.ExcludeLibrary ? 0 : (request.FamiliarityMix ?? 60));
         return new RequestOptions(
             Math.Clamp(request.Limit, 1, 500),
             Math.Clamp(request.Adventure, 0.0, 1.0),
@@ -419,9 +687,10 @@ public sealed class RecommendationService
             new HashSet<long>(libraryTrackIds.Where(id => id >= 0)),
             BuildRecentIds(history, recentTrackIds, warnings),
             seeds.Where(seed => seed.Track is not null).Select(seed => seed.Track!.TrackId).ToHashSet(),
-            request.FamiliarityMix ?? 60,
+            familiarity,
             request.UsePersonalization,
-            request.AllowRecentPlayed);
+            request.AllowRecentPlayed,
+            request.LibraryOnly);
     }
 
     private List<Candidate> GatherCandidates(
@@ -432,41 +701,49 @@ public sealed class RecommendationService
         IReadOnlySet<long>? extraExcluded = null,
         int minPerVector = 0)
     {
+        if (options.LibraryOnly && options.Library.Count == 0)
+        {
+            return new List<Candidate>();
+        }
+
         var perVector = Math.Clamp(Math.Max(options.Limit * 10, minPerVector), 100, 500);
         var accumulator = new Dictionary<long, Accumulator>();
-        foreach (var vector in vectors)
+        if (!options.LibraryOnly)
         {
-            foreach (var hit in snapshot.SearchTracks(vector, perVector))
+            foreach (var vector in vectors)
             {
-                var trackId = (long)hit.Key;
-                if (options.SeedTracks.Contains(trackId)
-                    || options.Recent.Contains(trackId)
-                    || (extraExcluded?.Contains(trackId) ?? false))
+                foreach (var hit in snapshot.SearchTracks(vector, perVector))
                 {
-                    continue;
-                }
-                var similarity = Math.Clamp(1.0 - hit.Distance, -1.0, 1.0);
-                if (!accumulator.TryGetValue(trackId, out var value))
-                {
-                    value = new Accumulator();
-                    accumulator[trackId] = value;
-                }
-                if (useMaximumScore)
-                {
-                    value.Score = Math.Max(value.Score, similarity);
-                }
-                else
-                {
-                    value.Score += similarity;
-                    value.Count++;
+                    var trackId = (long)hit.Key;
+                    if (options.SeedTracks.Contains(trackId)
+                        || options.Recent.Contains(trackId)
+                        || (extraExcluded?.Contains(trackId) ?? false))
+                    {
+                        continue;
+                    }
+                    var similarity = Math.Clamp(1.0 - hit.Distance, -1.0, 1.0);
+                    if (!accumulator.TryGetValue(trackId, out var value))
+                    {
+                        value = new Accumulator();
+                        accumulator[trackId] = value;
+                    }
+                    if (useMaximumScore)
+                    {
+                        value.Score = Math.Max(value.Score, similarity);
+                    }
+                    else
+                    {
+                        value.Score += similarity;
+                        value.Count++;
+                    }
                 }
             }
         }
 
-        // When FamiliarityMix > 0 and a library is synced, also score synced
+        // When LibraryOnly or FamiliarityMix > 0 and a library is synced, also score synced
         // library tracks directly against the seed vector(s) so relevant
         // in-library matches are available even if outside top global ANN hits.
-        if (options.FamiliarityMix > 0 && !options.ExcludeLibrary && options.Library.Count > 0)
+        if ((options.LibraryOnly || (options.FamiliarityMix > 0 && !options.ExcludeLibrary)) && options.Library.Count > 0)
         {
             var extraLibIds = options.Library
                 .Where(id => !accumulator.ContainsKey(id)
@@ -512,20 +789,27 @@ public sealed class RecommendationService
                         scoredLib.Add((libId, Math.Clamp(sim, -1.0, 1.0)));
                     }
                 }
+                var libCap = options.LibraryOnly
+                    ? Math.Max(options.Limit * 8, 240)
+                    : Math.Max(options.Limit * 4, 80);
                 foreach (var (libId, sim) in scoredLib
                              .OrderByDescending(x => x.Score)
-                             .Take(Math.Max(options.Limit * 4, 80)))
+                             .Take(libCap))
                 {
                     accumulator[libId] = new Accumulator { Score = sim, Count = 1 };
                 }
             }
         }
 
-        var metadata = snapshot.GetTracksByIds(accumulator.Keys);
+        var metadata = LoadTracks(snapshot, accumulator.Keys);
         var candidates = new List<Candidate>(metadata.Count);
         foreach (var (trackId, value) in accumulator)
         {
             if (!metadata.TryGetValue(trackId, out var track))
+            {
+                continue;
+            }
+            if (options.LibraryOnly && !options.Library.Contains(track.TrackId))
             {
                 continue;
             }
@@ -1185,6 +1469,7 @@ public sealed class RecommendationService
         public int FamiliarityMix { get; }
         public bool UsePersonalization { get; }
         public bool AllowRecent { get; }
+        public bool LibraryOnly { get; }
 
         public RequestOptions(
             int limit,
@@ -1196,7 +1481,8 @@ public sealed class RecommendationService
             HashSet<long> seedTracks,
             int familiarityMix = 60,
             bool usePersonalization = true,
-            bool allowRecent = false)
+            bool allowRecent = false,
+            bool libraryOnly = false)
         {
             Limit = limit;
             Adventure = adventure;
@@ -1208,6 +1494,7 @@ public sealed class RecommendationService
             FamiliarityMix = Math.Clamp(familiarityMix, 0, 100);
             UsePersonalization = usePersonalization;
             AllowRecent = allowRecent;
+            LibraryOnly = libraryOnly;
         }
     }
 

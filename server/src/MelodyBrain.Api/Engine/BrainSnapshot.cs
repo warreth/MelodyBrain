@@ -8,6 +8,7 @@ namespace MelodyBrain.Api.Engine;
 public sealed class BrainSnapshot : IDisposable
 {
     private readonly string _connectionString;
+    private readonly string _trackSelect;
     private int _disposed;
 
     public string RootPath { get; }
@@ -23,7 +24,9 @@ public sealed class BrainSnapshot : IDisposable
         string rootPath,
         BundleMeta meta,
         USearchIndex tracksIndex,
-        USearchIndex artistsIndex)
+        USearchIndex artistsIndex,
+        bool hasBpm,
+        bool hasBpmConf)
     {
         RootPath = rootPath;
         Meta = meta;
@@ -34,6 +37,15 @@ public sealed class BrainSnapshot : IDisposable
             .Sum();
         _connectionString =
             $"Data Source={Path.Combine(rootPath, "brain.sqlite")};Mode=ReadOnly;Pooling=False;Default Timeout=5";
+        var bpmExpr = hasBpm ? "t.bpm" : "NULL AS bpm";
+        var bpmConfExpr = hasBpmConf ? "t.bpm_conf" : "NULL AS bpm_conf";
+        _trackSelect = $"""
+            SELECT t.track_id, t.recording_mbid, t.isrc, t.artist_id, t.artist_name,
+                   t.title, t.norm_key, t.release_year, t.popularity, t.tags,
+                   a.popularity AS artist_popularity, {bpmExpr}, {bpmConfExpr}
+            FROM tracks t
+            JOIN artists a ON a.artist_id = t.artist_id
+            """;
     }
 
     public static BrainSnapshot Load(string path)
@@ -74,7 +86,8 @@ public sealed class BrainSnapshot : IDisposable
                 throw new InvalidDataException(
                     $"artists.usearch has {artists.Size()} keys, bundle_meta says {meta.Artists}.");
             }
-            return new BrainSnapshot(root, meta, tracks, artists);
+            var (hasBpm, hasBpmConf) = InspectTrackColumns(brainPath);
+            return new BrainSnapshot(root, meta, tracks, artists, hasBpm, hasBpmConf);
         }
         catch
         {
@@ -136,7 +149,7 @@ public sealed class BrainSnapshot : IDisposable
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + " WHERE t.track_id = $trackId LIMIT 1";
+        command.CommandText = _trackSelect + " WHERE t.track_id = $trackId LIMIT 1";
         command.Parameters.AddWithValue("$trackId", trackId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
@@ -146,7 +159,7 @@ public sealed class BrainSnapshot : IDisposable
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + " WHERE t.recording_mbid = $mbid LIMIT 1";
+        command.CommandText = _trackSelect + " WHERE t.recording_mbid = $mbid LIMIT 1";
         command.Parameters.AddWithValue("$mbid", mbid);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
@@ -156,7 +169,7 @@ public sealed class BrainSnapshot : IDisposable
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + " WHERE t.isrc = $isrc LIMIT 1";
+        command.CommandText = _trackSelect + " WHERE t.isrc = $isrc LIMIT 1";
         command.Parameters.AddWithValue("$isrc", isrc);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
@@ -166,7 +179,7 @@ public sealed class BrainSnapshot : IDisposable
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + " WHERE t.norm_key = $norm LIMIT 1";
+        command.CommandText = _trackSelect + " WHERE t.norm_key = $norm LIMIT 1";
         command.Parameters.AddWithValue("$norm", normKey);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
@@ -182,7 +195,7 @@ public sealed class BrainSnapshot : IDisposable
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = $"""
-            {TrackSelect}
+            {_trackSelect}
             JOIN tracks_fts f ON f.rowid = t.track_id
             WHERE tracks_fts MATCH $match
             ORDER BY bm25(tracks_fts) ASC, t.popularity DESC
@@ -261,7 +274,7 @@ public sealed class BrainSnapshot : IDisposable
 
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + """
+        command.CommandText = _trackSelect + """
              WHERE a.norm_name = $norm
              ORDER BY t.popularity DESC
              LIMIT $limit
@@ -293,7 +306,7 @@ public sealed class BrainSnapshot : IDisposable
             placeholders[i] = "$id" + i;
             command.Parameters.AddWithValue(placeholders[i], ids[i]);
         }
-        command.CommandText = $"{TrackSelect} WHERE t.track_id IN ({string.Join(',', placeholders)})";
+        command.CommandText = $"{_trackSelect} WHERE t.track_id IN ({string.Join(',', placeholders)})";
         using var reader = command.ExecuteReader();
         var result = new Dictionary<long, TrackRecord>(ids.Length);
         while (reader.Read())
@@ -308,7 +321,7 @@ public sealed class BrainSnapshot : IDisposable
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = TrackSelect + """
+        command.CommandText = _trackSelect + """
              ORDER BY t.popularity DESC LIMIT $limit
             """;
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 10_000));
@@ -368,13 +381,30 @@ public sealed class BrainSnapshot : IDisposable
         return connection;
     }
 
-    private const string TrackSelect = """
-        SELECT t.track_id, t.recording_mbid, t.isrc, t.artist_id, t.artist_name,
-               t.title, t.norm_key, t.release_year, t.popularity, t.tags,
-               a.popularity AS artist_popularity
-        FROM tracks t
-        JOIN artists a ON a.artist_id = t.artist_id
-        """;
+    private static (bool HasBpm, bool HasBpmConf) InspectTrackColumns(string brainPath)
+    {
+        using var connection = new SqliteConnection(
+            $"Data Source={brainPath};Mode=ReadOnly;Pooling=False;Default Timeout=5");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA table_info(tracks)";
+        using var reader = command.ExecuteReader();
+        var hasBpm = false;
+        var hasBpmConf = false;
+        while (reader.Read())
+        {
+            var name = reader.GetString(1);
+            if (string.Equals(name, "bpm", StringComparison.OrdinalIgnoreCase))
+            {
+                hasBpm = true;
+            }
+            else if (string.Equals(name, "bpm_conf", StringComparison.OrdinalIgnoreCase))
+            {
+                hasBpmConf = true;
+            }
+        }
+        return (hasBpm, hasBpmConf);
+    }
 
     private static TrackRecord ReadTrack(SqliteDataReader reader) =>
         new(
@@ -388,7 +418,9 @@ public sealed class BrainSnapshot : IDisposable
             reader.IsDBNull(7) ? null : reader.GetInt32(7),
             reader.GetDouble(8),
             reader.IsDBNull(9) ? null : reader.GetString(9),
-            reader.GetDouble(10));
+            reader.GetDouble(10),
+            reader.IsDBNull(11) ? null : reader.GetDouble(11),
+            reader.IsDBNull(12) ? null : reader.GetDouble(12));
 
     private static ArtistRecord ReadArtist(SqliteDataReader reader) =>
         new(

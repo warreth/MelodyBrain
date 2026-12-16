@@ -13,11 +13,16 @@ public sealed class RecommendationsController : ControllerBase
 {
     private readonly RecommendationService _recommendations;
     private readonly AppConfigStore _config;
+    private readonly BpmLookupService _bpmLookup;
 
-    public RecommendationsController(RecommendationService recommendations, AppConfigStore config)
+    public RecommendationsController(
+        RecommendationService recommendations,
+        AppConfigStore config,
+        BpmLookupService bpmLookup)
     {
         _recommendations = recommendations;
         _config = config;
+        _bpmLookup = bpmLookup;
     }
 
     /// <summary>Generate a radio from one or more seed tracks or artists.</summary>
@@ -34,9 +39,20 @@ public sealed class RecommendationsController : ControllerBase
     [HttpPost("playlist-extend")]
     [ProducesResponseType(typeof(RecommendationResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<RecommendationResponse> PlaylistExtend([FromBody] PlaylistExtendRequest request)
+    public async Task<ActionResult<RecommendationResponse>> PlaylistExtend(
+        [FromBody] PlaylistExtendRequest request,
+        CancellationToken cancellationToken = default)
     {
         FillLibrary(request);
+        if (request.BpmMin is not null || request.BpmMax is not null)
+        {
+            return Ok(await _recommendations.PlaylistExtendWithBpmAsync(
+                request,
+                _bpmLookup,
+                _config.GetServerLibraryBpms(),
+                null,
+                cancellationToken));
+        }
         return Ok(_recommendations.PlaylistExtend(request));
     }
 

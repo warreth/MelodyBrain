@@ -41,6 +41,10 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("Song radio", html);
         Assert.Contains("Search artist or title, then press /", html);
         Assert.Contains("Smart Shuffle", html);
+        Assert.Contains("pl-action-running", html);
+        Assert.Contains("pl-bpm-panel", html);
+        Assert.Contains("pl-music-source", html);
+        Assert.Contains("pl-detect-bpm-btn", html);
         Assert.Contains("Personalization &amp; taste rules", html);
         Assert.Contains("onboarding-modal", html);
         Assert.DoesNotContain("Live Jellyfin autoplay", html);

@@ -59,6 +59,16 @@ public sealed class DownloadRequestRecord
     public DateTimeOffset? AppearedInLibraryAt { get; set; }
 }
 
+public sealed record BpmCacheEntry(
+    string CacheKey,
+    long? TrackId,
+    string? RecordingMbid,
+    string? Isrc,
+    double? Bpm,
+    string Source,
+    double? Confidence,
+    DateTimeOffset CheckedAt);
+
 public sealed partial class AppConfigStore
 {
     private static void InitializeHubTables(SqliteConnection connection)
@@ -84,6 +94,7 @@ public sealed partial class AppConfigStore
                 title TEXT NOT NULL,
                 album TEXT,
                 year INTEGER,
+                bpm REAL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (server_id, server_item_id)
             );
@@ -171,6 +182,18 @@ public sealed partial class AppConfigStore
                 ON download_requests(requested_at DESC);
             CREATE INDEX IF NOT EXISTS idx_download_requests_status
                 ON download_requests(bridge_status, appeared_in_library_at);
+            CREATE TABLE IF NOT EXISTS track_bpm_cache (
+                cache_key TEXT PRIMARY KEY,
+                track_id INTEGER,
+                recording_mbid TEXT,
+                isrc TEXT,
+                bpm REAL,
+                source TEXT NOT NULL,
+                confidence REAL,
+                checked_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_track_bpm_cache_track_id
+                ON track_bpm_cache(track_id);
             """;
         command.ExecuteNonQuery();
 
@@ -178,6 +201,12 @@ public sealed partial class AppConfigStore
         {
             using var alter = connection.CreateCommand();
             alter.CommandText = "ALTER TABLE plugin_pending_actions ADD COLUMN claimed_at TEXT";
+            alter.ExecuteNonQuery();
+        }
+        if (!HasColumn(connection, "server_library_map", "bpm"))
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE server_library_map ADD COLUMN bpm REAL";
             alter.ExecuteNonQuery();
         }
     }
@@ -360,8 +389,8 @@ public sealed partial class AppConfigStore
         command.CommandText = """
             INSERT INTO server_library_map(
                 server_id, server_item_id, track_id, recording_mbid, isrc,
-                artist, title, album, year, updated_at)
-            VALUES ($serverId, $itemId, $trackId, $mbid, $isrc, $artist, $title, $album, $year, $now)
+                artist, title, album, year, bpm, updated_at)
+            VALUES ($serverId, $itemId, $trackId, $mbid, $isrc, $artist, $title, $album, $year, $bpm, $now)
             ON CONFLICT(server_id, server_item_id) DO UPDATE SET
                 track_id = excluded.track_id,
                 recording_mbid = excluded.recording_mbid,
@@ -370,6 +399,7 @@ public sealed partial class AppConfigStore
                 title = excluded.title,
                 album = excluded.album,
                 year = excluded.year,
+                bpm = COALESCE(excluded.bpm, server_library_map.bpm),
                 updated_at = excluded.updated_at
             """;
         var pServerId = command.Parameters.Add("$serverId", SqliteType.Text);
@@ -381,6 +411,7 @@ public sealed partial class AppConfigStore
         var pTitle = command.Parameters.Add("$title", SqliteType.Text);
         var pAlbum = command.Parameters.Add("$album", SqliteType.Text);
         var pYear = command.Parameters.Add("$year", SqliteType.Integer);
+        var pBpm = command.Parameters.Add("$bpm", SqliteType.Real);
         var pNow = command.Parameters.Add("$now", SqliteType.Text);
         pServerId.Value = serverId;
         pNow.Value = now;
@@ -395,6 +426,7 @@ public sealed partial class AppConfigStore
             pTitle.Value = row.Item.Title ?? string.Empty;
             pAlbum.Value = (object?)row.Item.Album ?? DBNull.Value;
             pYear.Value = (object?)row.Item.Year ?? DBNull.Value;
+            pBpm.Value = BpmMatcher.IsValidBpm(row.Item.Bpm) ? row.Item.Bpm!.Value : DBNull.Value;
             command.ExecuteNonQuery();
         }
     }
@@ -1547,5 +1579,171 @@ public sealed partial class AppConfigStore
             }
         }
         return updated;
+    }
+
+    public IReadOnlyDictionary<long, double> GetServerLibraryBpms(string? serverId = null)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = string.IsNullOrWhiteSpace(serverId)
+            ? """
+              SELECT track_id, bpm
+              FROM server_library_map
+              WHERE track_id IS NOT NULL AND bpm IS NOT NULL
+              """
+            : """
+              SELECT track_id, bpm
+              FROM server_library_map
+              WHERE server_id = $serverId AND track_id IS NOT NULL AND bpm IS NOT NULL
+              """;
+        if (!string.IsNullOrWhiteSpace(serverId))
+        {
+            command.Parameters.AddWithValue("$serverId", serverId);
+        }
+        using var reader = command.ExecuteReader();
+        var map = new Dictionary<long, double>();
+        while (reader.Read())
+        {
+            var trackId = reader.GetInt64(0);
+            var bpm = reader.GetDouble(1);
+            if (!map.ContainsKey(trackId) && BpmMatcher.IsValidBpm(bpm))
+            {
+                map[trackId] = bpm;
+            }
+        }
+        return map;
+    }
+
+    public IReadOnlyDictionary<string, double> GetServerLibraryBpmsByItemId(string serverId)
+    {
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            return new Dictionary<string, double>(StringComparer.Ordinal);
+        }
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT server_item_id, bpm
+            FROM server_library_map
+            WHERE server_id = $serverId AND bpm IS NOT NULL
+            """;
+        command.Parameters.AddWithValue("$serverId", serverId);
+        using var reader = command.ExecuteReader();
+        var map = new Dictionary<string, double>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            var itemId = reader.GetString(0);
+            var bpm = reader.GetDouble(1);
+            if (BpmMatcher.IsValidBpm(bpm))
+            {
+                map[itemId] = bpm;
+            }
+        }
+        return map;
+    }
+
+    public IReadOnlyDictionary<string, BpmCacheEntry> GetCachedBpms(
+        IEnumerable<string> cacheKeys,
+        DateTimeOffset? now = null)
+    {
+        var keys = cacheKeys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var result = new Dictionary<string, BpmCacheEntry>(StringComparer.Ordinal);
+        if (keys.Length == 0)
+        {
+            return result;
+        }
+
+        var cutoff = (now ?? DateTimeOffset.UtcNow).AddDays(-7);
+        using var connection = Open();
+        foreach (var chunk in keys.Chunk(400))
+        {
+            using var command = connection.CreateCommand();
+            var placeholders = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                placeholders[i] = "$k" + i;
+                command.Parameters.AddWithValue(placeholders[i], chunk[i]);
+            }
+            command.CommandText = $"""
+                SELECT cache_key, track_id, recording_mbid, isrc, bpm, source, confidence, checked_at
+                FROM track_bpm_cache
+                WHERE cache_key IN ({string.Join(',', placeholders)})
+                """;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var key = reader.GetString(0);
+                var bpm = reader.IsDBNull(4) ? (double?)null : reader.GetDouble(4);
+                var checkedAt = ParseTime(reader.GetString(7));
+                if (bpm is null && checkedAt < cutoff)
+                {
+                    continue;
+                }
+                result[key] = new BpmCacheEntry(
+                    key,
+                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    bpm,
+                    reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetDouble(6),
+                    checkedAt);
+            }
+        }
+        return result;
+    }
+
+    public void UpsertCachedBpms(IEnumerable<BpmCacheEntry> entries)
+    {
+        var list = entries.Where(e => !string.IsNullOrWhiteSpace(e.CacheKey)).ToList();
+        if (list.Count == 0)
+        {
+            return;
+        }
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            using var command = connection.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = """
+                INSERT INTO track_bpm_cache(
+                    cache_key, track_id, recording_mbid, isrc, bpm, source, confidence, checked_at)
+                VALUES ($key, $trackId, $mbid, $isrc, $bpm, $source, $conf, $checkedAt)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    track_id = COALESCE(excluded.track_id, track_bpm_cache.track_id),
+                    recording_mbid = COALESCE(excluded.recording_mbid, track_bpm_cache.recording_mbid),
+                    isrc = COALESCE(excluded.isrc, track_bpm_cache.isrc),
+                    bpm = excluded.bpm,
+                    source = excluded.source,
+                    confidence = excluded.confidence,
+                    checked_at = excluded.checked_at
+                """;
+            var pKey = command.Parameters.Add("$key", SqliteType.Text);
+            var pTrackId = command.Parameters.Add("$trackId", SqliteType.Integer);
+            var pMbid = command.Parameters.Add("$mbid", SqliteType.Text);
+            var pIsrc = command.Parameters.Add("$isrc", SqliteType.Text);
+            var pBpm = command.Parameters.Add("$bpm", SqliteType.Real);
+            var pSource = command.Parameters.Add("$source", SqliteType.Text);
+            var pConf = command.Parameters.Add("$conf", SqliteType.Real);
+            var pAt = command.Parameters.Add("$checkedAt", SqliteType.Text);
+
+            foreach (var entry in list)
+            {
+                pKey.Value = entry.CacheKey;
+                pTrackId.Value = (object?)entry.TrackId ?? DBNull.Value;
+                pMbid.Value = (object?)entry.RecordingMbid ?? DBNull.Value;
+                pIsrc.Value = (object?)entry.Isrc ?? DBNull.Value;
+                pBpm.Value = entry.Bpm is { } b && BpmMatcher.IsValidBpm(b) ? b : DBNull.Value;
+                pSource.Value = entry.Source;
+                pConf.Value = (object?)entry.Confidence ?? DBNull.Value;
+                pAt.Value = entry.CheckedAt.ToString("O", CultureInfo.InvariantCulture);
+                command.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
     }
 }

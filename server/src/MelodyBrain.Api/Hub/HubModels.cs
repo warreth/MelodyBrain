@@ -117,6 +117,7 @@ public sealed class HubLibraryItemInput
     public string Title { get; set; } = string.Empty;
     public string? Album { get; set; }
     public int? Year { get; set; }
+    public double? Bpm { get; set; }
 }
 
 public sealed class HubLibrarySyncRequest
@@ -297,6 +298,10 @@ public sealed class HubPlaylistActionRequest
     public int? FamiliarityMix { get; set; }
     public double Adventure { get; set; } = 0.5;
     public string? GenreFilter { get; set; }
+    public string? MusicSource { get; set; }
+    public double? BpmMin { get; set; }
+    public double? BpmMax { get; set; }
+    public bool IncludeHalfDoubleTime { get; set; }
     public List<long>? SelectedTrackIds { get; set; }
     public bool PrefetchMissing { get; set; }
 }
@@ -316,6 +321,9 @@ public sealed class HubPlaylistActionTrackDto
     public double? MatchScore { get; init; }
     public int? MatchPercent { get; init; }
     public string? Reason { get; init; }
+    public double? Bpm { get; init; }
+    public string? BpmSource { get; init; }
+    public string? BpmMatchKind { get; init; }
 }
 
 public sealed class HubPlaylistActionResponse
@@ -342,6 +350,32 @@ public sealed class HubPlaylistActionResponse
     public List<HubPlaylistActionTrackDto> MissingTracks { get; init; } = new();
     public List<HubPlaylistActionTrackDto> ProposedNewTracks { get; init; } = new();
     public List<HubPlaylistActionTrackDto> ResultTracks { get; init; } = new();
+    public MelodyBrain.Api.Models.BpmFilterSummaryDto? BpmFilter { get; init; }
+    public List<string> Warnings { get; init; } = new();
+}
+
+public sealed class HubPlaylistTrackBpmDto
+{
+    public string? ServerItemId { get; init; }
+    public long? TrackId { get; init; }
+    public string Artist { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public double? Bpm { get; init; }
+    public string? BpmSource { get; init; }
+}
+
+public sealed class HubPlaylistBpmResponse
+{
+    public string PlaylistId { get; init; } = string.Empty;
+    public string PlaylistName { get; init; } = string.Empty;
+    public int TrackCount { get; init; }
+    public int ResolvedCount { get; init; }
+    public double? MedianBpm { get; init; }
+    public double? MinBpm { get; init; }
+    public double? MaxBpm { get; init; }
+    public double? SuggestedMinBpm { get; init; }
+    public double? SuggestedMaxBpm { get; init; }
+    public List<HubPlaylistTrackBpmDto> Tracks { get; init; } = new();
 }
 
 public sealed class PlaylistSnapshotSummaryDto

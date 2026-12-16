@@ -16,6 +16,7 @@ MelodyBrain is that piece. It runs an offline 1M or 5M track model, ranks the re
 - Local personalization from plays, early skips, favorites, `Less like this` and full ListenBrainz or Spotify history imports (zip upload or background ListenBrainz sync with cancel and progress tracking).
 - Credential-free Hub API (`/api/v1/*`): thin Jellyfin and Navidrome plugins push library items, playlists and playback events directly to MelodyBrain with zero outbound server logins or API keys.
 - Smart Shuffle and playlist extender with explicit copy vs in-place safety and one-click snapshot Undo.
+- Running & BPM playlist generator: extend running or workout playlists with similar tracks verified at an exact BPM or tempo range (e.g. `170` or `170-175` BPM), choosing library-only, mixed, or new music only.
 - Missing tracks can be queued through MelodyBridge over your local network with zero API keys. Favorites and playlist tracks stay; previews are cleaned up. Any downloader that implements the open webhook contract works too.
 - Light and dark themes. The UI follows your system preference and remembers your choice.
 

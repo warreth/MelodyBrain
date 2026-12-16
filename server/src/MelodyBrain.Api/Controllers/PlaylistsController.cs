@@ -28,6 +28,8 @@ public sealed class PlaylistsController : ControllerBase
     [HttpPost("smart-shuffle")]
     [ProducesResponseType(typeof(HubPlaylistActionResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<HubPlaylistActionResponse> SmartShuffle([FromBody] HubPlaylistActionRequest request) =>
-        Ok(_hub.RunPlaylistAction("smart_shuffle", request));
+    public async Task<ActionResult<HubPlaylistActionResponse>> SmartShuffle(
+        [FromBody] HubPlaylistActionRequest request,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _hub.RunPlaylistActionAsync("smart_shuffle", request, cancellationToken));
 }

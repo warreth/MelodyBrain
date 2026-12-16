@@ -80,6 +80,7 @@
           <a href="#channel">Stable or beta</a>
           <a href="#server">Connect a server</a>
           <a href="#shuffle">Smart Shuffle</a>
+          <a href="#running">Running &amp; BPM playlists</a>
           <a href="#bridge">Link MelodyBridge</a>
           <a href="#history">Import history</a>
           <a href="#backups">Backups and ports</a>
@@ -111,7 +112,17 @@
         <section class="guide-section" id="shuffle">
           <h2>Smart Queue, Smart Shuffle &amp; playlist extender</h2>
           <p>Configure <strong>Smart Queue (Autoplay)</strong> and <strong>Smart Shuffle</strong> directly from <strong>Overview</strong> using the inline <strong>Configure</strong> drawers on each feature card. When Smart Queue is enabled, the Jellyfin plugin automatically appends matching tracks when a song passes your configured playback threshold. Smart Shuffle can inject recommendations live into Jellyfin playback every N tracks, or generate a new Smart Shuffle playlist copy under Playlists for any client.</p>
-          <p>Under <strong>Playlists</strong>, pick any synced server playlist in the left rail, choose <strong>Smart Shuffle</strong> or <strong>Extend Playlist</strong>, tune the <strong>Familiarity Mix</strong> slider (0% new discoveries to 100% library favorites), preview every track, remove unwanted picks with the close button, and save either a copy or an in-place update with snapshot <strong>Undo</strong>.</p>
+          <p>Under <strong>Playlists</strong>, pick any synced server playlist in the left rail, choose <strong>Smart Shuffle</strong>, <strong>Extend Playlist</strong>, or <strong>Running / BPM</strong>, tune the <strong>Familiarity Mix</strong> slider (0% new discoveries to 100% library favorites), preview every track, remove unwanted picks with the close button, and save either a copy or an in-place update with snapshot <strong>Undo</strong>.</p>
+        </section>
+
+        <section class="guide-section" id="running">
+          <h2>Running &amp; BPM playlists</h2>
+          <p>Switch to <strong>Running / BPM</strong> in <strong>Playlists</strong> (or enable <strong>Filter additions by BPM</strong> inside Smart Shuffle or Extend Playlist) to extend workout and running playlists with similar music locked to your target cadence.</p>
+          <ul>
+            <li><strong>Cadence presets or auto-detect:</strong> pick presets like <code>Easy 155-165</code>, <code>Exact 170</code>, or <code>Run 170-175</code>, switch between <strong>BPM Range</strong> and <strong>Exact BPM</strong>, or click <strong>Detect playlist BPM</strong> to measure your existing playlist and set a matching tempo range automatically.</li>
+            <li><strong>Music source &amp; track count:</strong> choose <strong>Library only</strong> (stays strictly inside your synced collection), <strong>Mix</strong> (blends library tracks and discoveries using Familiarity Mix), or <strong>New music only</strong> (discoveries outside your library, optionally queued to MelodyBridge), and set the exact number of tracks to add.</li>
+            <li><strong>Accurate verification &amp; caching:</strong> candidate tracks are checked against bundle metadata, synced library tags, AcousticBrainz, and Deezer (including half-time octave cross-checks and optional <strong>Allow half/double-time (½× / 2×)</strong>). Verified BPMs are cached locally in SQLite so repeat runs are instant.</li>
+          </ul>
         </section>
 
         <section class="guide-section" id="bridge">

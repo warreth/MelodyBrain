@@ -27,6 +27,8 @@ const state = {
   selectedPlaylist: null,
   activePlaylistDetail: null,
   plAction: 'smart_shuffle',
+  plBpmMode: 'range',
+  plMusicSource: 'mix',
   playlistPreview: null,
   plPreviewFilter: 'all',
   droppedTrackIds: new Set(),
@@ -1074,12 +1076,47 @@ async function refreshPlaylistsView() {
   await refreshPlaylistHistory();
 }
 
+function getActiveBpmFilter() {
+  const bpmActive = state.plAction === 'running' || Boolean($('pl-bpm-enabled')?.checked);
+  if (!bpmActive) return null;
+  if (state.plBpmMode === 'exact') {
+    const val = Number($('pl-bpm-exact')?.value);
+    return { min: val, max: val, exact: true };
+  }
+  const min = Number($('pl-bpm-min')?.value);
+  const max = Number($('pl-bpm-max')?.value);
+  return { min, max, exact: Math.abs(max - min) < 0.05 };
+}
+
+function formatBpmRangeSuffix(bpm) {
+  if (!bpm || !Number.isFinite(bpm.min) || !Number.isFinite(bpm.max)) return 'Running BPM';
+  return Math.abs(bpm.max - bpm.min) < 0.05
+    ? `${bpm.min} BPM`
+    : `${bpm.min}-${bpm.max} BPM`;
+}
+
+function formatBpmPill(tr) {
+  if (typeof tr?.bpm !== 'number' || !Number.isFinite(tr.bpm)) return null;
+  const rounded = Math.round(tr.bpm * 10) / 10;
+  if (tr.bpmMatchKind === 'half_time') return `${rounded} BPM · 2×`;
+  if (tr.bpmMatchKind === 'double_time') return `${rounded} BPM · ½×`;
+  return `${rounded} BPM`;
+}
+
 function updatePlaylistApplyButtonLabel() {
   const applyBtn = $('pl-apply-btn');
   if (!applyBtn) return;
   const copyChecked = $('pl-copy-toggle')?.checked ?? true;
   const srcName = state.activePlaylistDetail?.name || state.selectedPlaylist?.name || 'Playlist';
-  const suffix = state.plAction === 'smart_shuffle' ? 'Smart Shuffle' : 'Extended';
+  const bpm = getActiveBpmFilter();
+  let suffix = 'Extended';
+  if (state.plAction === 'running') {
+    suffix = formatBpmRangeSuffix(bpm);
+  } else if (state.plAction === 'smart_shuffle') {
+    suffix = bpm ? `Smart Shuffle · ${formatBpmRangeSuffix(bpm)}` : 'Smart Shuffle';
+  } else if (bpm) {
+    suffix = `Extended · ${formatBpmRangeSuffix(bpm)}`;
+  }
   const customName = $('pl-target-name')?.value?.trim();
   const targetName = customName || `${srcName} (${suffix})`;
 
@@ -1090,26 +1127,103 @@ function updatePlaylistApplyButtonLabel() {
 
 function updatePlaylistActionModeUi() {
   const isShuffle = state.plAction === 'smart_shuffle';
+  const isExtend = state.plAction === 'extend';
+  const isRunning = state.plAction === 'running';
   $('pl-action-shuffle')?.classList.toggle('is-active', isShuffle);
-  $('pl-action-extend')?.classList.toggle('is-active', !isShuffle);
+  $('pl-action-extend')?.classList.toggle('is-active', isExtend);
+  $('pl-action-running')?.classList.toggle('is-active', isRunning);
 
   const insertWrap = $('pl-insert-every-wrap');
   if (insertWrap) insertWrap.hidden = !isShuffle;
 
+  const bpmToggleWrap = $('pl-bpm-toggle-wrap');
+  if (bpmToggleWrap) bpmToggleWrap.hidden = isRunning;
+
+  const bpmPanel = $('pl-bpm-panel');
+  const bpmEnabled = isRunning || Boolean($('pl-bpm-enabled')?.checked);
+  if (bpmPanel) bpmPanel.hidden = !bpmEnabled;
+
+  const isExact = state.plBpmMode === 'exact';
+  $('pl-bpm-mode-range')?.classList.toggle('is-active', !isExact);
+  $('pl-bpm-mode-exact')?.classList.toggle('is-active', isExact);
+  if ($('pl-bpm-range-inputs')) $('pl-bpm-range-inputs').hidden = isExact;
+  if ($('pl-bpm-exact-wrap')) $('pl-bpm-exact-wrap').hidden = !isExact;
+
+  for (const btn of document.querySelectorAll('[data-pl-source]')) {
+    btn.classList.toggle('is-active', btn.dataset.plSource === state.plMusicSource);
+  }
+  if ($('pl-familiarity-wrap')) $('pl-familiarity-wrap').hidden = state.plMusicSource !== 'mix';
+  if ($('pl-prefetch-wrap')) $('pl-prefetch-wrap').hidden = state.plMusicSource === 'library_only';
+
   const hint = $('pl-mode-hint');
   if (hint) {
-    hint.textContent = isShuffle
-      ? 'Weaves recommended tracks between your original songs.'
-      : 'Keeps your track order and appends matching tracks at the end.';
+    if (isShuffle) {
+      hint.textContent = 'Weaves recommended tracks between your original songs.';
+    } else if (isRunning) {
+      hint.textContent = 'Extends your running playlist with similar tracks verified within your exact BPM range.';
+    } else {
+      hint.textContent = 'Keeps your track order and appends matching tracks at the end.';
+    }
   }
 
   const targetInput = $('pl-target-name');
   if (targetInput && state.activePlaylistDetail) {
-    targetInput.placeholder = isShuffle
-      ? `${state.activePlaylistDetail.name} (Smart Shuffle)`
-      : `${state.activePlaylistDetail.name} (Extended)`;
+    const bpm = getActiveBpmFilter();
+    const suffix = isRunning
+      ? formatBpmRangeSuffix(bpm)
+      : (isShuffle ? 'Smart Shuffle' : 'Extended');
+    targetInput.placeholder = `${state.activePlaylistDetail.name} (${suffix})`;
   }
   updatePlaylistApplyButtonLabel();
+}
+
+async function detectSelectedPlaylistBpm() {
+  const picked = state.selectedPlaylist;
+  if (!picked) {
+    showToast('Select a synced server playlist first.', 'warn');
+    return;
+  }
+  const btn = $('pl-detect-bpm-btn');
+  const status = $('pl-bpm-detect-status');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Detecting...';
+  }
+  if (status) {
+    status.hidden = false;
+    status.textContent = 'Checking BPM for tracks in this playlist...';
+  }
+  try {
+    const res = await api.detectPlaylistBpm(picked.playlistId, picked.serverId);
+    if (res.resolvedCount > 0 && res.suggestedMinBpm != null && res.suggestedMaxBpm != null) {
+      state.plBpmMode = 'range';
+      if ($('pl-bpm-min')) $('pl-bpm-min').value = Math.round(res.suggestedMinBpm);
+      if ($('pl-bpm-max')) $('pl-bpm-max').value = Math.round(res.suggestedMaxBpm);
+      if ($('pl-bpm-exact') && res.medianBpm != null) $('pl-bpm-exact').value = Math.round(res.medianBpm);
+      if (state.plAction !== 'running' && $('pl-bpm-enabled')) {
+        $('pl-bpm-enabled').checked = true;
+      }
+      for (const chip of document.querySelectorAll('.bpm-chip')) {
+        chip.classList.remove('is-active');
+      }
+      updatePlaylistActionModeUi();
+      if (status) {
+        status.textContent = `Detected ${res.medianBpm} BPM median (${res.minBpm}–${res.maxBpm} across ${res.resolvedCount}/${res.trackCount} tracks) — set range to ${Math.round(res.suggestedMinBpm)}–${Math.round(res.suggestedMaxBpm)} BPM.`;
+      }
+    } else if (status) {
+      status.textContent = 'Could not detect BPM for tracks in this playlist yet. Pick a preset or enter a target BPM.';
+    }
+  } catch (err) {
+    if (status) {
+      status.hidden = false;
+      status.textContent = err.message || 'BPM detection failed.';
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Detect playlist BPM';
+    }
+  }
 }
 
 async function loadSelectedPlaylist() {
@@ -1140,12 +1254,23 @@ async function runPlaylistAction(previewOnly) {
     showToast('Select a synced server playlist first.', 'warn');
     return;
   }
+  const bpm = getActiveBpmFilter();
+  if (bpm) {
+    if (!Number.isFinite(bpm.min) || !Number.isFinite(bpm.max) || bpm.min < 40 || bpm.max > 240 || bpm.min > bpm.max) {
+      showToast('Enter a valid BPM between 40 and 240 (min <= max).', 'warn');
+      return;
+    }
+  }
   const copyMode = ($('pl-copy-toggle')?.checked ?? true) ? 'create_copy' : 'update_existing';
   const keptNewIds = state.playlistPreview && state.droppedTrackIds.size > 0
     ? (state.playlistPreview.proposedNewTracks || [])
         .filter((t) => t.trackId != null && !state.droppedTrackIds.has(t.trackId))
         .map((t) => t.trackId)
     : null;
+
+  const famMix = state.plMusicSource === 'library_only'
+    ? 100
+    : (state.plMusicSource === 'new_only' ? 0 : Number($('pl-familiarity')?.value ?? 60));
 
   const payload = {
     serverId: picked.serverId,
@@ -1155,19 +1280,29 @@ async function runPlaylistAction(previewOnly) {
     targetName: $('pl-target-name')?.value?.trim() || null,
     limit: Number($('pl-limit')?.value || 12),
     insertEvery: Number($('pl-insert-every')?.value || 3),
-    familiarityMix: Number($('pl-familiarity')?.value ?? 60),
+    musicSource: state.plMusicSource,
+    familiarityMix: famMix,
     genreFilter: $('pl-genre')?.value?.trim() || null,
-    prefetchMissing: isMelodyBridgeConfigured() && Boolean($('pl-prefetch-missing')?.checked),
+    bpmMin: bpm ? bpm.min : null,
+    bpmMax: bpm ? bpm.max : null,
+    includeHalfDoubleTime: bpm ? Boolean($('pl-bpm-half-double')?.checked) : false,
+    prefetchMissing: state.plMusicSource !== 'library_only' && isMelodyBridgeConfigured() && Boolean($('pl-prefetch-missing')?.checked),
     selectedTrackIds: !previewOnly && keptNewIds && keptNewIds.length > 0 ? keptNewIds : null,
   };
 
   const btn = previewOnly ? $('pl-preview-btn') : $('pl-apply-btn');
-  if (btn) btn.disabled = true;
+  const prevText = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    if (previewOnly && bpm) btn.textContent = 'Checking BPM...';
+  }
 
   try {
     const res = state.plAction === 'smart_shuffle'
       ? await api.smartShufflePlaylist(payload)
-      : await api.extendPlaylist(payload);
+      : (state.plAction === 'running'
+        ? await api.runningPlaylist(payload)
+        : await api.extendPlaylist(payload));
 
     if (previewOnly) {
       state.playlistPreview = res;
@@ -1177,16 +1312,20 @@ async function runPlaylistAction(previewOnly) {
     } else {
       state.playlistPreview = res;
       renderPlaylistPreview();
-      showToast(
-        `${state.plAction === 'smart_shuffle' ? 'Smart Shuffle' : 'Extended playlist'} queued (${res.newCount} new tracks).`,
-        'ok',
-      );
+      const actionLabel = state.plAction === 'smart_shuffle'
+        ? 'Smart Shuffle'
+        : (state.plAction === 'running' ? 'Running BPM playlist' : 'Extended playlist');
+      showToast(`${actionLabel} queued (${res.newCount} new tracks).`, 'ok');
       await refreshPlaylistHistory();
     }
   } catch (err) {
     showToast(err.message || 'Playlist action failed.', 'err');
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      if (previewOnly && prevText) btn.textContent = prevText;
+      else if (!previewOnly) updatePlaylistApplyButtonLabel();
+    }
   }
 }
 
@@ -1257,7 +1396,19 @@ function renderPlaylistPreview() {
   }
   filterBar.appendChild(el('span', 'pill pill-muted', `Original: ${res.originalCount ?? (res.existingTracks || []).length}`));
   filterBar.appendChild(el('span', 'pill pill-ok', `In library new: ${inLibNew.length}`));
+  if (res.bpmFilter) {
+    const bf = res.bpmFilter;
+    const rangeTxt = Math.abs(bf.maxBpm - bf.minBpm) < 0.05
+      ? `${bf.minBpm} BPM`
+      : `${bf.minBpm}-${bf.maxBpm} BPM`;
+    filterBar.appendChild(el('span', 'pill pill-bpm', `${rangeTxt} · ${bf.matchedCount}/${bf.candidatesScanned} checked`));
+  }
   host.appendChild(filterBar);
+
+  if (res.warnings && res.warnings.length > 0) {
+    const warn = el('div', 'status-banner is-warn', res.warnings.join(' '));
+    host.appendChild(warn);
+  }
 
   let visible = keptFull;
   if (state.plPreviewFilter === 'only_new') visible = keptNew;
@@ -1269,7 +1420,7 @@ function renderPlaylistPreview() {
   } else {
     let dividerInserted = false;
     visible.forEach((tr, idx) => {
-      if (state.plPreviewFilter === 'all' && state.plAction === 'extend' && tr.isNew && !dividerInserted) {
+      if (state.plPreviewFilter === 'all' && (state.plAction === 'extend' || state.plAction === 'running') && tr.isNew && !dividerInserted) {
         dividerInserted = true;
         list.appendChild(el('div', 'preview-divider', `Proposed additions (${keptNew.length})`));
       }
@@ -1280,6 +1431,12 @@ function renderPlaylistPreview() {
       line.appendChild(el('strong', '', `${tr.artist || 'Unknown'} - ${tr.title || 'Untitled'}`));
       if (tr.isNew) {
         line.appendChild(el('span', 'pill pill-accent', 'NEW'));
+        const bpmText = formatBpmPill(tr);
+        if (bpmText) {
+          const bpmPill = el('span', 'pill pill-bpm', bpmText);
+          if (tr.bpmSource) bpmPill.title = `BPM source: ${tr.bpmSource}`;
+          line.appendChild(bpmPill);
+        }
         line.appendChild(
           el('span', `pill ${tr.inLibrary ? 'pill-ok' : 'pill-warn'}`, tr.inLibrary ? 'In library' : (tr.willDownload ? 'Will download' : 'Missing')),
         );
@@ -2079,20 +2236,54 @@ function wireEvents() {
 
   // Playlist Studio
   $('playlist-refresh-btn')?.addEventListener('click', refreshPlaylistsView);
-  $('pl-action-shuffle')?.addEventListener('click', () => {
-    state.plAction = 'smart_shuffle';
-    state.playlistPreview = null;
-    state.droppedTrackIds.clear();
+  for (const btn of document.querySelectorAll('[data-pl-action]')) {
+    btn.addEventListener('click', () => {
+      state.plAction = btn.dataset.plAction;
+      state.playlistPreview = null;
+      state.droppedTrackIds.clear();
+      updatePlaylistActionModeUi();
+      renderPlaylistPreview();
+    });
+  }
+  $('pl-bpm-enabled')?.addEventListener('change', () => {
     updatePlaylistActionModeUi();
-    renderPlaylistPreview();
   });
-  $('pl-action-extend')?.addEventListener('click', () => {
-    state.plAction = 'extend';
-    state.playlistPreview = null;
-    state.droppedTrackIds.clear();
-    updatePlaylistActionModeUi();
-    renderPlaylistPreview();
-  });
+  for (const btn of [ $('pl-bpm-mode-range'), $('pl-bpm-mode-exact') ]) {
+    btn?.addEventListener('click', () => {
+      state.plBpmMode = btn.dataset.bpmMode === 'exact' ? 'exact' : 'range';
+      updatePlaylistActionModeUi();
+    });
+  }
+  for (const chip of document.querySelectorAll('.bpm-chip')) {
+    chip.addEventListener('click', () => {
+      const min = Number(chip.dataset.bpmMin);
+      const max = Number(chip.dataset.bpmMax);
+      const mode = chip.dataset.bpmMode === 'exact' ? 'exact' : 'range';
+      state.plBpmMode = mode;
+      if ($('pl-bpm-min')) $('pl-bpm-min').value = min;
+      if ($('pl-bpm-max')) $('pl-bpm-max').value = max;
+      if ($('pl-bpm-exact')) $('pl-bpm-exact').value = min;
+      for (const c of document.querySelectorAll('.bpm-chip')) {
+        c.classList.toggle('is-active', c === chip);
+      }
+      updatePlaylistActionModeUi();
+    });
+  }
+  for (const id of ['pl-bpm-min', 'pl-bpm-max', 'pl-bpm-exact']) {
+    $(id)?.addEventListener('input', () => {
+      for (const c of document.querySelectorAll('.bpm-chip')) {
+        c.classList.remove('is-active');
+      }
+      updatePlaylistApplyButtonLabel();
+    });
+  }
+  $('pl-detect-bpm-btn')?.addEventListener('click', detectSelectedPlaylistBpm);
+  for (const btn of document.querySelectorAll('[data-pl-source]')) {
+    btn.addEventListener('click', () => {
+      state.plMusicSource = btn.dataset.plSource || 'mix';
+      updatePlaylistActionModeUi();
+    });
+  }
   $('pl-target-name')?.addEventListener('input', updatePlaylistApplyButtonLabel);
   $('pl-copy-toggle')?.addEventListener('change', updatePlaylistApplyButtonLabel);
   $('pl-familiarity')?.addEventListener('input', syncSliderLabels);

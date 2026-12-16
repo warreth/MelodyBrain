@@ -242,17 +242,38 @@ public sealed class HubController : ControllerBase
     public ActionResult<HubMixResponse> RecommendMix([FromBody] HubMixRequest request) =>
         Ok(_hub.RecommendMix(request));
 
+    [HttpGet("playlists/{playlistId}/bpm")]
+    [ProducesResponseType(typeof(HubPlaylistBpmResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<HubPlaylistBpmResponse>> DetectPlaylistBpm(
+        string playlistId,
+        [FromQuery] string? serverId = null,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _hub.DetectPlaylistBpmAsync(playlistId, serverId, cancellationToken));
+
     [HttpPost("playlists/extend")]
     [ProducesResponseType(typeof(HubPlaylistActionResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<HubPlaylistActionResponse> ExtendPlaylist([FromBody] HubPlaylistActionRequest request) =>
-        Ok(_hub.RunPlaylistAction("extend", request));
+    public async Task<ActionResult<HubPlaylistActionResponse>> ExtendPlaylist(
+        [FromBody] HubPlaylistActionRequest request,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _hub.RunPlaylistActionAsync("extend", request, cancellationToken));
+
+    [HttpPost("playlists/running")]
+    [ProducesResponseType(typeof(HubPlaylistActionResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<HubPlaylistActionResponse>> RunningPlaylist(
+        [FromBody] HubPlaylistActionRequest request,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _hub.RunPlaylistActionAsync("running", request, cancellationToken));
 
     [HttpPost("playlists/smart-shuffle")]
     [ProducesResponseType(typeof(HubPlaylistActionResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<HubPlaylistActionResponse> SmartShufflePlaylist([FromBody] HubPlaylistActionRequest request) =>
-        Ok(_hub.RunPlaylistAction("smart_shuffle", request));
+    public async Task<ActionResult<HubPlaylistActionResponse>> SmartShufflePlaylist(
+        [FromBody] HubPlaylistActionRequest request,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _hub.RunPlaylistActionAsync("smart_shuffle", request, cancellationToken));
 
     [HttpGet("playlists/actions")]
     [ProducesResponseType(typeof(IReadOnlyList<PlaylistSnapshotSummaryDto>), StatusCodes.Status200OK)]

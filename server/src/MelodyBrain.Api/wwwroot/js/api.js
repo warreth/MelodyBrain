@@ -98,10 +98,15 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(body),
   }),
+  runningPlaylist: (body) => request('/api/v1/playlists/running', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
   smartShufflePlaylist: (body) => request('/api/v1/playlists/smart-shuffle', {
     method: 'POST',
     body: JSON.stringify(body),
   }),
+  detectPlaylistBpm: (id, serverId = '') => request(`/api/v1/playlists/${encodeURIComponent(id)}/bpm${buildQuery({ serverId })}`),
   playlistActions: (limit = 25) => request(`/api/v1/playlists/actions${buildQuery({ limit })}`),
   undoPlaylistAction: (snapshotId) => request(`/api/v1/playlists/actions/${encodeURIComponent(snapshotId)}/undo`, {
     method: 'POST',

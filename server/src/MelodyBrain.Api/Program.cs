@@ -61,6 +61,11 @@ builder.Services.AddHttpClient("ListenBrainz", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddHttpClient("BpmLookup", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(12);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MelodyBrain/1.0 (+https://brain.melodybridge.app)");
+});
 builder.Services.Configure<UpdaterOptions>(builder.Configuration.GetSection("Updater"));
 
 builder.Services.AddSingleton<BrainStore>(services =>
@@ -110,6 +115,8 @@ builder.Services.AddSingleton<BrainStore>(services =>
     return new BrainStore(path, services.GetService<ILogger<BrainStore>>());
 });
 builder.Services.AddSingleton<TrackResolver>();
+builder.Services.AddSingleton<BpmLookupOptions>();
+builder.Services.AddSingleton<BpmLookupService>();
 builder.Services.AddSingleton<RecommendationService>();
 builder.Services.AddSingleton<ModelUpdater>();
 builder.Services.AddSingleton<AppConfigStore>(services =>

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Jellyfin.Extensions.Json;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
 using Microsoft.AspNetCore.Authentication;
@@ -13,7 +14,7 @@ namespace MelodyBrain.JellyfinPlugin.Api;
 public sealed class InstantMixMiddleware
 {
     private static readonly Regex InstantMixRouteRegex = new(
-        @"^(?:/emby)?/(?:Items|Songs|Artists|Albums|Playlists)/([^/]+)/InstantMix/?$",
+        @"^(?:/emby)?(?:/Users/[^/]+)?/(?:Items|Songs|Audio|Artists|Albums|Playlists)/([^/]+)/InstantMix/?$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly RequestDelegate _next;
@@ -59,6 +60,17 @@ public sealed class InstantMixMiddleware
             if (authService is not null)
             {
                 var authResult = await authService.AuthenticateAsync(context, scheme: null).ConfigureAwait(false);
+                if (!authResult.Succeeded)
+                {
+                    try
+                    {
+                        authResult = await authService.AuthenticateAsync(context, "CustomAuthentication").ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Scheme not registered in host; allow native Jellyfin middleware fallback.
+                    }
+                }
                 if (authResult.Succeeded && authResult.Principal is not null)
                 {
                     principal = authResult.Principal;
@@ -116,7 +128,11 @@ public sealed class InstantMixMiddleware
 
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json; charset=utf-8";
-            await JsonSerializer.SerializeAsync(context.Response.Body, payload, cancellationToken: context.RequestAborted)
+            await JsonSerializer.SerializeAsync(
+                    context.Response.Body,
+                    payload,
+                    JsonDefaults.Options,
+                    cancellationToken: context.RequestAborted)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)

@@ -181,6 +181,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
             UserId = effectiveUserId != Guid.Empty ? effectiveUserId.ToString("N") : null,
             Seed = new HubSeedInput
             {
+                ServerItemId = track.Id.ToString("N"),
                 Mbid = track.Mbid,
                 Artist = track.Artist,
                 Title = track.Name,

@@ -1,5 +1,8 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Jellyfin.Data.Enums;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Querying;
 using MelodyBrain.JellyfinPlugin.Api;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
@@ -49,11 +52,17 @@ public sealed class InstantMixAndCompatTests
         public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId)
         {
             var items = ResolveTracksByIds(trackIds, userId)
-                .Select(t => new { Id = t.Id.ToString("N"), t.Name, Artists = new[] { t.Artist } })
+                .Select(t => new BaseItemDto
+                {
+                    Id = t.Id,
+                    Name = t.Name,
+                    Artists = [t.Artist],
+                    Type = BaseItemKind.Audio,
+                })
                 .ToList();
             return items.Count == 0
                 ? null
-                : new { Items = items, TotalRecordCount = items.Count, StartIndex = 0 };
+                : new QueryResult<BaseItemDto>(items);
         }
     }
 
@@ -142,7 +151,20 @@ public sealed class InstantMixAndCompatTests
         ctx.Response.Body.Position = 0;
         using var doc = await JsonDocument.ParseAsync(ctx.Response.Body);
         Assert.Equal(2, doc.RootElement.GetProperty("TotalRecordCount").GetInt32());
+        Assert.Equal("Audio", doc.RootElement.GetProperty("Items")[0].GetProperty("Type").GetString());
+        Assert.Equal(rec1.ToString("N"), doc.RootElement.GetProperty("Items")[0].GetProperty("Id").GetString());
         Assert.True(client.SimilarCalls[0].LibraryOnly);
+
+        // Legacy /Users/{userId}/Items/{itemId}/InstantMix route is also intercepted.
+        nextCalled = false;
+        var ctxLegacy = new DefaultHttpContext();
+        ctxLegacy.Request.Method = "GET";
+        ctxLegacy.Request.Path = $"/Users/{userId:N}/Items/{seedId:N}/InstantMix";
+        ctxLegacy.User = AuthUser(userId);
+        ctxLegacy.Response.Body = new MemoryStream();
+        await middleware.InvokeAsync(ctxLegacy, client, resolver, () => cfg);
+        Assert.False(nextCalled);
+        Assert.Equal(200, ctxLegacy.Response.StatusCode);
 
         // Disabled toggle falls back to native Jellyfin
         cfg.EnableInstantMix = false;

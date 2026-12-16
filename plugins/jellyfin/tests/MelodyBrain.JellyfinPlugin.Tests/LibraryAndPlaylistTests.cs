@@ -63,6 +63,7 @@ public sealed class LibraryAndPlaylistTests
 
     private sealed class FakeHubClient : IMelodyBrainClient
     {
+        public List<HubServerRegisterRequest> RegisteredServers { get; } = new();
         public List<HubLibrarySyncRequest> LibraryBatches { get; } = new();
         public List<HubPendingAction> ActionsToReturn { get; } = new();
         public List<(string ActionId, HubActionCompleteRequest Req)> Completions { get; } = new();
@@ -73,7 +74,10 @@ public sealed class LibraryAndPlaylistTests
             => Task.FromResult<HubHealthResponse?>(new HubHealthResponse { Status = "ok", ModelReady = true });
 
         public Task<bool> RegisterServerAsync(HubServerRegisterRequest request, CancellationToken cancellationToken)
-            => Task.FromResult(true);
+        {
+            RegisteredServers.Add(request);
+            return Task.FromResult(true);
+        }
 
         public Task<bool> SendHeartbeatAsync(HubServerRegisterRequest request, CancellationToken cancellationToken)
             => Task.FromResult(true);
@@ -162,6 +166,9 @@ public sealed class LibraryAndPlaylistTests
         Assert.Equal(2, client.LibraryBatches.Count);
         Assert.True(client.LibraryBatches[0].ReplaceAll);
         Assert.False(client.LibraryBatches[1].ReplaceAll);
+        var registered = Assert.Single(client.RegisteredServers);
+        Assert.Contains("smart_queue", registered.Capabilities);
+        Assert.Contains("smart_shuffle_live", registered.Capabilities);
     }
 
     [Fact]

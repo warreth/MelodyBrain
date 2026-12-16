@@ -46,6 +46,8 @@ public sealed class LibrarySyncCoordinator
                 "playlists_sync",
                 "favorites_sync",
                 "pending_playlist_actions",
+                "smart_queue",
+                "smart_shuffle_live",
             ],
         }, cancellationToken).ConfigureAwait(false);
 

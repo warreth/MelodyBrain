@@ -178,4 +178,62 @@ public sealed class LiveQueueOrchestratorTests
         Assert.Equal(8, read);
         Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, header);
     }
+
+    [Fact]
+    public async Task FinampUpcomingOnlyQueue_UsesPlayNext_AndSendsServerItemId()
+    {
+        var userId = Guid.NewGuid();
+        var currentShuffle = Guid.NewGuid();
+        var currentQueue = Guid.NewGuid();
+        var upcoming1 = Guid.NewGuid();
+        var upcoming2 = Guid.NewGuid();
+        var injected = Guid.NewGuid();
+        var queued = Guid.NewGuid();
+
+        var client = new StubHubClient
+        {
+            ConfigToReturn = new HubPluginConfig
+            {
+                ServerId = "jellyfin",
+                SmartQueueEnabled = true,
+                SmartQueueTriggerPercent = 10,
+                SmartQueueBatchSize = 2,
+                SmartQueueFamiliarityMix = 50,
+                SmartShuffleLiveEnabled = true,
+                SmartShuffleInsertInterval = 1,
+                SmartShuffleFamiliarityMix = 50,
+            },
+            ItemsToReturn =
+            [
+                new HubRecommendItem { ServerItemId = injected.ToString("N"), ArtistName = "A", Title = "Injected" },
+                new HubRecommendItem { ServerItemId = queued.ToString("N"), ArtistName = "B", Title = "Queued" },
+            ],
+        };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        // Finamp omits the current track from NowPlayingQueue, so QueueIndex is -1 while upcoming items remain.
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("finamp-1", userId, currentShuffle, null, "Artist", "Track", 0, 100, false, true, true, [upcoming1, upcoming2], -1),
+            CancellationToken.None,
+            t0);
+
+        Assert.Single(control.Commands);
+        Assert.Equal(PlayCommand.PlayNext, control.Commands[0].Command);
+        Assert.Equal(currentShuffle.ToString("N"), client.SimilarRequests[0].Seed!.ServerItemId);
+
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("finamp-2", userId, currentQueue, null, "Artist", "FinalTrack", 50, 100, false, true, false, Array.Empty<Guid>(), -1),
+            CancellationToken.None,
+            t0.AddSeconds(30));
+
+        Assert.Equal(2, control.Commands.Count);
+        Assert.Equal(PlayCommand.PlayLast, control.Commands[1].Command);
+        Assert.Equal(currentQueue.ToString("N"), client.SimilarRequests[1].Seed!.ServerItemId);
+    }
 }

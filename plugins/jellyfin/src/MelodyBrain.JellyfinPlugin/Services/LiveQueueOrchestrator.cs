@@ -138,6 +138,7 @@ public sealed class LiveQueueOrchestrator
             UserId = snapshot.UserId == Guid.Empty ? "default" : snapshot.UserId.ToString("N"),
             Seed = new HubSeedInput
             {
+                ServerItemId = snapshot.ItemId.ToString("N"),
                 Mbid = snapshot.Mbid,
                 Artist = snapshot.Artist,
                 Title = snapshot.Title,
@@ -173,7 +174,8 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
-        var command = snapshot.QueueIndex >= 0 && snapshot.QueueIndex < snapshot.QueueItemIds.Count - 1
+        var command = (snapshot.QueueIndex >= 0 && snapshot.QueueIndex < snapshot.QueueItemIds.Count - 1)
+            || (snapshot.QueueIndex < 0 && snapshot.QueueItemIds.Count > 0)
             ? PlayCommand.PlayNext
             : PlayCommand.PlayLast;
 
@@ -266,6 +268,7 @@ public sealed class LiveQueueOrchestrator
             UserId = snapshot.UserId == Guid.Empty ? "default" : snapshot.UserId.ToString("N"),
             Seed = new HubSeedInput
             {
+                ServerItemId = snapshot.ItemId.ToString("N"),
                 Mbid = snapshot.Mbid,
                 Artist = snapshot.Artist,
                 Title = snapshot.Title,

@@ -157,6 +157,11 @@ function setView(viewName, settingsCat = null) {
     refreshPlaylistsView();
   } else if (valid === 'taste') {
     refreshTaste();
+    api.importStatus().then((st) => {
+      if (st && (st.state || '').toLowerCase() === 'running') {
+        pollListenBrainzStatus($('lb-progress-box'));
+      }
+    }).catch(() => {});
   } else if (valid === 'settings') {
     setSettingsCategory(settingsCat || state.settingsCategory);
   } else if (valid === 'overview') {
@@ -234,8 +239,10 @@ function renderTopStatusPill() {
   const servers = status.servers || [];
   const connected = servers.filter((s) => s.isConnected);
   const labelServers = connected.length > 0
-    ? `${connected.length} server${connected.length === 1 ? '' : 's'} connected`
-    : 'Ready (no server yet)';
+    ? `${connected.length} server${connected.length === 1 ? '' : 's'} live`
+    : (servers.length > 0
+      ? `${servers.length} server${servers.length === 1 ? '' : 's'} synced`
+      : 'No server synced');
   pill.textContent = `${(status.activeTier || 'lite').toUpperCase()} ready · ${labelServers}`;
   pill.className = `status-pill ${connected.length > 0 ? 'is-ok' : 'is-ready'}`;
 }
@@ -267,7 +274,7 @@ function renderOverviewStatusCards() {
   const anyConnected = servers.some((s) => s.isConnected);
   if ($('ov-plugins-badge')) {
     $('ov-plugins-badge').textContent = servers.length > 0
-      ? `${servers.length} connected`
+      ? (anyConnected ? `${servers.length} live` : `${servers.length} synced`)
       : 'Waiting';
     $('ov-plugins-badge').className = `pill ${servers.length > 0 ? (anyConnected ? 'pill-ok' : 'pill-warn') : 'pill-muted'}`;
   }
@@ -793,7 +800,7 @@ function renderPersonalMixCards() {
 
   for (const card of PERSONAL_MIX_CARDS) {
     const box = el('article', `mix-card${state.activeMixType === card.id ? ' is-active' : ''}`);
-    const head = el('div', 'card-head');
+    const head = el('div', 'card-header');
     head.appendChild(el('h3', '', card.title));
 
     const runInfo = auto?.[card.scheduleKey];
@@ -934,7 +941,7 @@ async function refreshTaste() {
       topHost.appendChild(el('p', 'empty-state', 'No top artists yet.'));
     } else {
       for (const a of artists.slice(0, 10)) {
-        const chip = el('div', 'compact-row');
+        const chip = el('div', 'artist-chip');
         chip.appendChild(el('strong', '', a.name));
         chip.appendChild(el('span', 'pill pill-muted', `${a.plays} plays`));
         topHost.appendChild(chip);
@@ -1005,12 +1012,21 @@ async function refreshPlaylistsView() {
   }
 
   const rail = $('playlist-rail');
+  const mobileSelect = $('playlist-mobile-select');
   if (rail) {
     rail.innerHTML = '';
+    if (mobileSelect) mobileSelect.innerHTML = '';
     if (state.playlists.length === 0) {
       state.selectedPlaylist = null;
       rail.appendChild(el('p', 'empty-state', 'No server playlists synced yet.'));
+      if (mobileSelect) {
+        const emptyOpt = el('option', '', 'No server playlists synced yet');
+        emptyOpt.value = '';
+        mobileSelect.appendChild(emptyOpt);
+        mobileSelect.disabled = true;
+      }
     } else {
+      if (mobileSelect) mobileSelect.disabled = false;
       const stillValid = state.selectedPlaylist && state.playlists.some(
         (p) => (p.id || p.playlistId) === state.selectedPlaylist.playlistId
           && (p.serverId || '') === (state.selectedPlaylist.serverId || ''),
@@ -1032,6 +1048,12 @@ async function refreshPlaylistsView() {
         const isActive = state.selectedPlaylist
           && state.selectedPlaylist.playlistId === plId
           && state.selectedPlaylist.serverId === (pl.serverId || '');
+        if (mobileSelect) {
+          const opt = el('option', '', `${pl.name} (${pl.trackCount} tracks)`);
+          opt.value = `${pl.serverId || ''}::${plId}`;
+          mobileSelect.appendChild(opt);
+          if (isActive) mobileSelect.value = opt.value;
+        }
         const btn = el('button', `playlist-rail-item${isActive ? ' is-active' : ''}`);
         btn.type = 'button';
         btn.setAttribute('role', 'option');
@@ -1054,6 +1076,7 @@ async function refreshPlaylistsView() {
           }
           btn.classList.add('is-active');
           btn.setAttribute('aria-selected', 'true');
+          if (mobileSelect) mobileSelect.value = `${pl.serverId || ''}::${plId}`;
           loadSelectedPlaylist();
         });
         rail.appendChild(btn);
@@ -1208,7 +1231,7 @@ async function detectSelectedPlaylistBpm() {
       }
       updatePlaylistActionModeUi();
       if (status) {
-        status.textContent = `Detected ${res.medianBpm} BPM median (${res.minBpm}–${res.maxBpm} across ${res.resolvedCount}/${res.trackCount} tracks) — set range to ${Math.round(res.suggestedMinBpm)}–${Math.round(res.suggestedMaxBpm)} BPM.`;
+        status.textContent = `Detected ${res.medianBpm} BPM median (${res.minBpm}-${res.maxBpm} across ${res.resolvedCount}/${res.trackCount} tracks); set range to ${Math.round(res.suggestedMinBpm)}-${Math.round(res.suggestedMaxBpm)} BPM.`;
       }
     } else if (status) {
       status.textContent = 'Could not detect BPM for tracks in this playlist yet. Pick a preset or enter a target BPM.';
@@ -2036,6 +2059,18 @@ function wireEvents() {
     updateOnboardingUi();
   });
   $('ob-finish-btn')?.addEventListener('click', () => closeOnboarding(true));
+  $('onboarding-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('onboarding-modal')) closeOnboarding(true);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.onboardingOpen) closeOnboarding(true);
+  });
+  for (const pill of document.querySelectorAll('[data-ob-step]')) {
+    pill.addEventListener('click', () => {
+      state.onboardingStep = Number(pill.dataset.obStep || 1);
+      updateOnboardingUi();
+    });
+  }
 
   for (const btn of document.querySelectorAll('[data-ob-tier]')) {
     btn.addEventListener('click', () => {
@@ -2231,7 +2266,25 @@ function wireEvents() {
   }
   wireSearchBox('radio-search', 'radio-suggestions', (track) => selectRadioSeed(track));
   $('radio-run-btn')?.addEventListener('click', runRadio);
-  $('radio-familiarity')?.addEventListener('input', syncSliderLabels);
+  const syncRadioPresetChips = () => {
+    const val = Number($('radio-familiarity')?.value ?? 50);
+    for (const chip of document.querySelectorAll('[data-radio-fam]')) {
+      chip.classList.toggle('is-active', Number(chip.dataset.radioFam) === val);
+    }
+  };
+  $('radio-familiarity')?.addEventListener('input', () => {
+    syncSliderLabels();
+    syncRadioPresetChips();
+  });
+  for (const chip of document.querySelectorAll('[data-radio-fam]')) {
+    chip.addEventListener('click', () => {
+      const targetVal = Number(chip.dataset.radioFam ?? 50);
+      if ($('radio-familiarity')) $('radio-familiarity').value = targetVal;
+      if ($('radio-include-missing')) $('radio-include-missing').checked = targetVal < 100;
+      syncSliderLabels();
+      syncRadioPresetChips();
+    });
+  }
   $('mix-refresh-btn')?.addEventListener('click', () => loadPersonalMix(state.activeMixType));
   $('mix-save-playlist-btn')?.addEventListener('click', sendCurrentMixToServer);
 
@@ -2259,6 +2312,37 @@ function wireEvents() {
 
   // Playlist Studio
   $('playlist-refresh-btn')?.addEventListener('click', refreshPlaylistsView);
+  $('playlist-mobile-select')?.addEventListener('change', (e) => {
+    const raw = e.target.value || '';
+    const idx = raw.indexOf('::');
+    if (idx < 0) return;
+    const srvId = raw.slice(0, idx);
+    const plId = raw.slice(idx + 2);
+    const matched = state.playlists.find(
+      (p) => (p.id || p.playlistId) === plId && (p.serverId || '') === srvId,
+    );
+    if (!matched) return;
+    state.selectedPlaylist = {
+      serverId: matched.serverId || '',
+      playlistId: plId,
+      name: matched.name,
+      provider: matched.provider || matched.serverType || 'plugin',
+      trackCount: matched.trackCount,
+    };
+    state.playlistPreview = null;
+    state.droppedTrackIds.clear();
+    const rail = $('playlist-rail');
+    if (rail) {
+      const items = [...rail.querySelectorAll('.playlist-rail-item')];
+      const matchIdx = state.playlists.indexOf(matched);
+      items.forEach((child, i) => {
+        const active = i === matchIdx;
+        child.classList.toggle('is-active', active);
+        child.setAttribute('aria-selected', String(active));
+      });
+    }
+    loadSelectedPlaylist();
+  });
   for (const btn of document.querySelectorAll('[data-pl-action]')) {
     btn.addEventListener('click', () => {
       state.plAction = btn.dataset.plAction;

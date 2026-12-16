@@ -129,7 +129,7 @@
               <div>
                 <span class="eyebrow">Playback</span>
                 <h2 class="feature-title">Smart Queue (Autoplay)</h2>
-                <p class="feature-desc">When you play a song in Jellyfin Web or Desktop, automatically add matching songs to the end of your queue.</p>
+                <p class="feature-desc">When playback nears the end of a queue in Finamp or Jellyfin Web or Desktop, add matching songs automatically.</p>
               </div>
               <input type="checkbox" role="switch" id="ov-toggle-smart-queue" class="switch-input" aria-label="Toggle Smart Queue">
             </div>
@@ -421,6 +421,11 @@
                   <strong id="radio-familiarity-val" class="accent-text">50% (Balanced mix)</strong>
                 </div>
                 <input type="range" id="radio-familiarity" class="slider" min="0" max="100" step="5" value="50">
+                <div class="fam-presets" role="group" aria-label="Familiarity presets">
+                  <button type="button" class="bpm-chip" data-radio-fam="0">0% New only</button>
+                  <button type="button" class="bpm-chip is-active" data-radio-fam="50">50% Balanced</button>
+                  <button type="button" class="bpm-chip" data-radio-fam="100">100% Library only</button>
+                </div>
                 <div class="slider-ticks">
                   <span>0% All new</span>
                   <span>50% Balanced</span>
@@ -487,6 +492,10 @@
           </aside>
 
           <section class="card" id="playlist-builder-card">
+            <div class="mobile-playlist-select-wrap">
+              <label class="field-label" for="playlist-mobile-select">Selected playlist</label>
+              <select id="playlist-mobile-select" class="select" aria-label="Selected synced playlist"></select>
+            </div>
             <div class="studio-top-bar">
               <div class="segmented" role="group" aria-label="Playlist action">
                 <button type="button" id="pl-action-shuffle" class="seg-btn is-active" data-pl-action="smart_shuffle">Smart Shuffle</button>
@@ -525,11 +534,11 @@
             <div id="pl-bpm-panel" class="bpm-panel" hidden>
               <div class="bpm-panel-head">
                 <div class="bpm-presets" id="pl-bpm-presets" role="group" aria-label="Running cadence presets">
-                  <button type="button" class="bpm-chip" data-bpm-min="155" data-bpm-max="165" data-bpm-mode="range">Easy 155–165</button>
-                  <button type="button" class="bpm-chip" data-bpm-min="165" data-bpm-max="170" data-bpm-mode="range">Tempo 165–170</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="155" data-bpm-max="165" data-bpm-mode="range">Easy 155-165</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="165" data-bpm-max="170" data-bpm-mode="range">Tempo 165-170</button>
                   <button type="button" class="bpm-chip" data-bpm-min="170" data-bpm-max="170" data-bpm-mode="exact">Exact 170</button>
-                  <button type="button" class="bpm-chip is-active" data-bpm-min="170" data-bpm-max="175" data-bpm-mode="range">Run 170–175</button>
-                  <button type="button" class="bpm-chip" data-bpm-min="175" data-bpm-max="185" data-bpm-mode="range">Fast 175–185</button>
+                  <button type="button" class="bpm-chip is-active" data-bpm-min="170" data-bpm-max="175" data-bpm-mode="range">Run 170-175</button>
+                  <button type="button" class="bpm-chip" data-bpm-min="175" data-bpm-max="185" data-bpm-mode="range">Fast 175-185</button>
                 </div>
                 <button type="button" id="pl-detect-bpm-btn" class="btn btn-secondary btn-sm">Detect playlist BPM</button>
               </div>
@@ -545,7 +554,7 @@
                     <label class="field-label" for="pl-bpm-min">Min BPM</label>
                     <input type="number" id="pl-bpm-min" class="input bpm-input" min="40" max="240" step="1" value="170">
                   </div>
-                  <span class="subtle bpm-dash">–</span>
+                  <span class="subtle bpm-dash">-</span>
                   <div class="field-row">
                     <label class="field-label" for="pl-bpm-max">Max BPM</label>
                     <input type="number" id="pl-bpm-max" class="input bpm-input" min="40" max="240" step="1" value="175">

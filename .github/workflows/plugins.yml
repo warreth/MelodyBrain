@@ -98,17 +98,27 @@ jobs:
           VSTEST_ARTIFACTS_DIRECTORY: ${{ runner.temp }}
         run: dotnet test MelodyBrain.JellyfinPlugin.sln --configuration Release --no-build
 
+      # The git tag to plugin version mapping lives in build.sh (see the
+      # table at the top of that file) so local and CI builds cannot
+      # drift. Example: tag v1.0.0-beta9 maps to plugin version 0.9.0.9.
+      # Tag builds call build.sh with the tag; branch and PR builds fall
+      # back to the project AssemblyVersion and are artifacts only.
       - name: Package Jellyfin plugin zip and manifest
         working-directory: plugins/jellyfin
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.2.0}"
-          ASSEMBLY_VER="$(sed -n 's:.*<AssemblyVersion>\(.*\)</AssemblyVersion>.*:\1:p' \
-            src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj | head -n 1)"
-          if [[ ! "$ASSEMBLY_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Could not read a four-part plugin version from the project." >&2
-            exit 1
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            ASSEMBLY_VER="$(bash build.sh --print-assembly-version "$GITHUB_REF_NAME")"
+            echo "Tag $GITHUB_REF_NAME maps to Jellyfin plugin version $ASSEMBLY_VER"
+            bash build.sh "$GITHUB_REF_NAME"
+          else
+            ASSEMBLY_VER="$(sed -n 's:.*<AssemblyVersion>\(.*\)</AssemblyVersion>.*:\1:p' \
+              src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj | head -n 1)"
+            if [[ ! "$ASSEMBLY_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Could not read a four-part plugin version from the project." >&2
+              exit 1
+            fi
+            bash build.sh "$ASSEMBLY_VER" "$GITHUB_REF_NAME"
           fi
-          bash build.sh "$ASSEMBLY_VER" "$TAG"
 
       - name: Upload Jellyfin plugin artifacts
         uses: actions/upload-artifact@v4
@@ -140,3 +150,62 @@ jobs:
             dist-release/navidrome-plugin/melodybrain.ndp
             dist-release/jellyfin-plugin/melodybrain-jellyfin-*.zip
             dist-release/jellyfin-plugin/manifest.json
+
+  # Keeps both repository manifest copies and the live site manifest
+  # current for every release, with no manual copy step. Runs only on
+  # tags and only after the release assets exist. It recomputes the
+  # entry (MD5 included) from the actual built zip artifact with the
+  # same update-manifest.py that build.sh uses, commits both copies to
+  # main, and then dispatches pages.yml. The commit carries [skip ci]
+  # and this job is tag-gated, so the commit cannot retrigger this
+  # workflow; pages.yml runs because workflow_dispatch is explicitly
+  # requested here (pushes made with GITHUB_TOKEN do not start new
+  # workflow runs on their own).
+  update-site-manifest:
+    name: Update Jellyfin site manifest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release]
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download Jellyfin plugin artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: jellyfin-plugin
+          path: jellyfin-artifact
+
+      - name: Update both repository manifests from the built zip
+        run: |
+          ASSEMBLY_VER="$(bash plugins/jellyfin/build.sh --print-assembly-version "${{ github.ref_name }}")"
+          ZIP="$(ls jellyfin-artifact/melodybrain-jellyfin-*.zip)"
+          echo "Updating manifests for ${{ github.ref_name }} (plugin version $ASSEMBLY_VER) from $ZIP"
+          python3 plugins/jellyfin/update-manifest.py \
+            --zip "$ZIP" \
+            --tag "${{ github.ref_name }}" \
+            --version "$ASSEMBLY_VER" \
+            --manifest site/plugins/jellyfin/manifest.json \
+            --manifest plugins/jellyfin/manifest.json
+          git diff --stat
+
+      - name: Commit manifests and deploy the site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/plugins/jellyfin/manifest.json plugins/jellyfin/manifest.json
+          if git diff --cached --quiet; then
+            echo "Manifests already match the built zip; redeploying the site anyway."
+          else
+            git commit -m "chore(plugins): update Jellyfin manifest for ${{ github.ref_name }} [skip ci]"
+            git push origin HEAD:main
+          fi
+          gh workflow run pages.yml --ref main

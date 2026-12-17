@@ -26,7 +26,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         });
         serviceCollection.AddHttpClient(MelodyBrainClient.SyncClientName, client =>
         {
-            client.Timeout = TimeSpan.FromSeconds(30);
+            client.Timeout = TimeSpan.FromSeconds(120);
         });
         serviceCollection.AddSingleton<IMelodyBrainClient>(sp =>
             new MelodyBrainClient(

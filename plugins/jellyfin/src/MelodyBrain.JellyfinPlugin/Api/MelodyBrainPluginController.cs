@@ -112,10 +112,25 @@ public sealed class MelodyBrainPluginController : ControllerBase
 
     [HttpPost("sync-now")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<object>> SyncNow(CancellationToken cancellationToken)
+    public async Task<ActionResult<object>> SyncNow(
+        CancellationToken cancellationToken = default,
+        [FromQuery] bool background = false)
     {
-        var summary = await _syncCoordinator.SyncAllAsync(cancellationToken).ConfigureAwait(false);
-        var applied = await _actionApplier.ProcessPendingActionsAsync(cancellationToken).ConfigureAwait(false);
+        if (background)
+        {
+            var started = _syncCoordinator.TryStartBackgroundSync(
+                ct => _actionApplier.ProcessPendingActionsAsync(ct));
+            return Accepted(new
+            {
+                ok = true,
+                started,
+                status = _syncCoordinator.GetStatus(),
+            });
+        }
+
+        var (summary, applied) = await _syncCoordinator.SyncAndApplyAsync(
+            ct => _actionApplier.ProcessPendingActionsAsync(ct),
+            cancellationToken).ConfigureAwait(false);
         return Ok(new
         {
             ok = true,
@@ -125,6 +140,10 @@ public sealed class MelodyBrainPluginController : ControllerBase
             pendingActionsApplied = applied,
         });
     }
+
+    [HttpGet("sync-status")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<object> GetSyncStatus() => Ok(_syncCoordinator.GetStatus());
 
     [HttpGet("playlists")]
     public ActionResult<object> ListPlaylists()

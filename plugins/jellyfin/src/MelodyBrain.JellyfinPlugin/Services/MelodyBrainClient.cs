@@ -57,7 +57,7 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
         if (_httpFactory is not null)
         {
             var client = _httpFactory.CreateClient(isSync ? SyncClientName : FastClientName);
-            var fallback = isSync ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(4);
+            var fallback = isSync ? TimeSpan.FromSeconds(120) : TimeSpan.FromSeconds(4);
             var timeout = client.Timeout == Timeout.InfiniteTimeSpan ? fallback : client.Timeout;
             return (client, timeout);
         }

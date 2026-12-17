@@ -213,12 +213,39 @@
 
         document.querySelector('#mbSyncBtn').addEventListener('click', function () {
           var page = document.querySelector('#melodybrainConfigPage');
+          var btn = page.querySelector('#mbSyncBtn');
           var statusEl = page.querySelector('#mbStatusText');
+          btn.disabled = true;
           statusEl.textContent = 'Syncing audio library and playlists...';
-          apiFetch('MelodyBrain/sync-now', 'POST', {}).then(function (res) {
-            statusEl.textContent = 'Synced ' + res.tracksSynced + ' tracks and ' + res.playlistsSynced + ' playlists.';
-            loadPlaylists(page);
+
+          function pollSync() {
+            apiFetch('MelodyBrain/sync-status', 'GET').then(function (st) {
+              if (st && st.isRunning) {
+                window.setTimeout(pollSync, 1500);
+                return;
+              }
+              btn.disabled = false;
+              if (st && st.lastError) {
+                statusEl.textContent = 'Sync failed: ' + st.lastError;
+                return;
+              }
+              var sum = st && st.lastSummary;
+              if (sum) {
+                statusEl.textContent = 'Synced ' + sum.tracksSynced + ' tracks and ' + sum.playlistsSynced + ' playlists.';
+              } else {
+                statusEl.textContent = 'Sync complete.';
+              }
+              loadPlaylists(page);
+            }).catch(function () {
+              btn.disabled = false;
+              statusEl.textContent = 'Sync status check failed.';
+            });
+          }
+
+          apiFetch('MelodyBrain/sync-now?background=true', 'POST', {}).then(function () {
+            window.setTimeout(pollSync, 1000);
           }).catch(function () {
+            btn.disabled = false;
             statusEl.textContent = 'Sync failed. Check MelodyBrain URL.';
           });
         });

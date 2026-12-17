@@ -360,7 +360,7 @@ public sealed class LibraryAndPlaylistTests
         };
 
         // Elevation policies declared on admin routes
-        foreach (var methodName in new[] { "GetStatus", "TestConnection", "SyncNow" })
+        foreach (var methodName in new[] { "GetStatus", "TestConnection", "SyncNow", "GetSyncStatus" })
         {
             var attr = typeof(MelodyBrainPluginController).GetMethod(methodName)!
                 .GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
@@ -396,5 +396,34 @@ public sealed class LibraryAndPlaylistTests
         await controller.GetSimilar(trackId, bridge.OtherUserId, 10, CancellationToken.None);
         var simReq = Assert.Single(client.SimilarRequests);
         Assert.Equal(bridge.UserId.ToString("N"), simReq.UserId);
+    }
+
+    [Fact]
+    public async Task SyncNow_BackgroundMode_ReturnsAcceptedAndRecordsSyncStatus()
+    {
+        var bridge = new FakeJellyfinBridge();
+        bridge.Tracks.Add(new JellyfinAudioTrack(Guid.NewGuid(), "Track A", "Artist A", "Album A", 2024, 180, null));
+        var client = new FakeHubClient();
+        var sync = new LibrarySyncCoordinator(bridge, client, () => new PluginConfiguration(), NullLogger<LibrarySyncCoordinator>.Instance);
+        var applier = new PlaylistActionApplier(bridge, client, () => new PluginConfiguration(), NullLogger<PlaylistActionApplier>.Instance);
+        var controller = new MelodyBrainPluginController(client, bridge, sync, applier, () => new PluginConfiguration());
+
+        var res = await controller.SyncNow(CancellationToken.None, background: true);
+        Assert.IsType<AcceptedResult>(res.Result);
+
+        SyncStatusSnapshot snap = sync.GetStatus();
+        for (var i = 0; i < 40 && snap.IsRunning; i++)
+        {
+            await Task.Delay(25);
+            snap = sync.GetStatus();
+        }
+        Assert.False(snap.IsRunning);
+        Assert.NotNull(snap.LastSummary);
+        Assert.Equal(1, snap.LastSummary!.TracksSynced);
+        Assert.Null(snap.LastError);
+
+        var statusResult = Assert.IsType<OkObjectResult>(controller.GetSyncStatus().Result);
+        var returnedStatus = Assert.IsType<SyncStatusSnapshot>(statusResult.Value);
+        Assert.Equal(1, returnedStatus.LastSummary!.TracksSynced);
     }
 }

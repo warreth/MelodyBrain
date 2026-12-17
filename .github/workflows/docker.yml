@@ -7,6 +7,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to publish (for example v1.0.0). Leave empty for an edge build."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -41,18 +47,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve version
+        id: version
+        run: |
+          ref="${{ inputs.version || github.ref_name }}"
+          echo "ref_name=$ref" >> "$GITHUB_OUTPUT"
+          is_tag=false
+          stable=false
+          prerelease=false
+          if [[ "$ref" == v* ]]; then is_tag=true; fi
+          if [[ "$ref" == v* && "$ref" != *-* ]]; then stable=true; fi
+          if [[ "$ref" == v*-* ]]; then prerelease=true; fi
+          echo "is_tag=$is_tag" >> "$GITHUB_OUTPUT"
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       - name: Read image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
+            # Edge follows the default branch. Stable tags publish version,
+            # major.minor, major, latest, and beta. Prerelease tags publish
+            # version and beta only, so latest stays on the stable line.
             type=raw,value=edge,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=raw,value=beta,enable=${{ startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') }}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
-            type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.ref_name }},enable=${{ steps.version.outputs.is_tag == 'true' }}
+            type=raw,value=beta,enable=${{ steps.version.outputs.is_tag == 'true' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.ref_name }},enable=${{ steps.version.outputs.stable == 'true' }}
+            type=semver,pattern={{major}},value=${{ steps.version.outputs.ref_name }},enable=${{ steps.version.outputs.stable == 'true' }}
+            type=raw,value=latest,enable=${{ steps.version.outputs.stable == 'true' }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=AGPL-3.0

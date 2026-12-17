@@ -48,6 +48,10 @@ public static class TextNormalizer
         @"(?:\s+-\s*(?:(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|club\s+mix|extended\s+(?:mix|version)|original\s+mix|vip\s+(?:mix|remix)|single\s+version|album\s+version|acoustic(?:\s+version)?|live(?:\s+version)?|explicit|clean|edit|mono|stereo))\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex SoundtrackSuffixRegex = new(
+        @"\s+-\s*from\s+.+$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static readonly Regex ApostropheRegex = new(
         @"[\u2018\u2019\u02bc`´]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -92,6 +96,7 @@ public static class TextNormalizer
         text = DashRegex.Replace(text, "-");
         text = BracketRegex.Replace(text, " ");
         text = FeaturingRegex.Replace(text, " ");
+        text = SoundtrackSuffixRegex.Replace(text, " ");
         for (var i = 0; i < 2; i++)
         {
             var stripped = RemasterRegex.Replace(text, " ");

@@ -1,5 +1,6 @@
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
 using Microsoft.AspNetCore.Mvc;
 
@@ -66,6 +67,10 @@ public sealed class RecommendationsController : ControllerBase
         {
             request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
         }
+        if (request.History.Count == 0)
+        {
+            request.History = LoadDefaultHistory(request.LibraryTrackIds, 80);
+        }
         return Ok(_recommendations.DiscoverWeekly(request));
     }
 
@@ -79,6 +84,10 @@ public sealed class RecommendationsController : ControllerBase
         {
             request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
         }
+        if (request.History.Count == 0)
+        {
+            request.History = LoadDefaultHistory(request.LibraryTrackIds, 80);
+        }
         return Ok(_recommendations.DailyMixes(request));
     }
 
@@ -88,5 +97,41 @@ public sealed class RecommendationsController : ControllerBase
         {
             request.LibraryTrackIds = _config.GetLibraryTrackIds().ToList();
         }
+    }
+
+    private List<HistoryInput> LoadDefaultHistory(IReadOnlyList<long> libraryTrackIds, int limit)
+    {
+        var eligible = _config.ListListeningEvents(limit * 4)
+            .Where(item => item.EventType is not ListeningEventTypes.EarlySkip)
+            .ToList();
+        var history = eligible
+            .Where(item => item.TrackId is not null)
+            .Concat(eligible.Where(item => item.TrackId is null))
+            .Take(limit)
+            .Select(item => new HistoryInput
+            {
+                TrackId = item.TrackId,
+                Mbid = item.TrackMbid,
+                Artist = item.Artist,
+                Title = item.Title,
+                PlayedAt = item.StartedAt,
+            })
+            .ToList();
+
+        if (history.Count == 0)
+        {
+            foreach (var favId in _config.GetFavoriteTrackIds().Take(limit))
+            {
+                history.Add(new HistoryInput { TrackId = favId });
+            }
+        }
+        if (history.Count == 0 && libraryTrackIds.Count > 0)
+        {
+            foreach (var libId in libraryTrackIds.Take(12))
+            {
+                history.Add(new HistoryInput { TrackId = libId });
+            }
+        }
+        return history;
     }
 }

@@ -125,28 +125,39 @@ public sealed class HubService
         {
             using var lease = _store.Acquire();
             var snapshot = lease.Snapshot;
+            using var readScope = snapshot.BeginReadScope();
+            var batchCache = new Dictionary<(string Mbid, string Isrc, string Artist, string Title), TrackRecord?>();
             foreach (var item in request.Items)
             {
                 if (string.IsNullOrWhiteSpace(item.ServerItemId))
                 {
                     continue;
                 }
-                var resolved = _resolver.Resolve(snapshot, new SeedInput
+                var key = (
+                    item.Mbid?.Trim() ?? string.Empty,
+                    item.Isrc?.Trim() ?? string.Empty,
+                    item.Artist?.Trim() ?? string.Empty,
+                    item.Title?.Trim() ?? string.Empty);
+                if (!batchCache.TryGetValue(key, out var resolvedTrack))
                 {
-                    Mbid = item.Mbid,
-                    Isrc = item.Isrc,
-                    Artist = item.Artist,
-                    Title = item.Title,
-                });
-                if (resolved?.Track is not null)
+                    resolvedTrack = _resolver.Resolve(snapshot, new SeedInput
+                    {
+                        Mbid = item.Mbid,
+                        Isrc = item.Isrc,
+                        Artist = item.Artist,
+                        Title = item.Title,
+                    }, allowArtistFallback: false)?.Track;
+                    batchCache[key] = resolvedTrack;
+                }
+                if (resolvedTrack is not null)
                 {
                     matched++;
                 }
                 rows.Add((
                     item,
-                    resolved?.Track?.TrackId,
-                    resolved?.Track?.RecordingMbid ?? item.Mbid,
-                    resolved?.Track?.Isrc ?? item.Isrc));
+                    resolvedTrack?.TrackId,
+                    resolvedTrack?.RecordingMbid ?? item.Mbid,
+                    resolvedTrack?.Isrc ?? item.Isrc));
             }
         }
         else
@@ -194,10 +205,9 @@ public sealed class HubService
     public int SyncPlaylists(HubPlaylistsSyncRequest request)
     {
         var serverId = request.ServerId.Trim();
-        var itemToTrack = _store.HasModel
-            ? null
-            : new Dictionary<string, long>();
+        var itemMap = _config.GetServerLibraryItemMap(serverId);
         BrainLease? lease = _store.HasModel ? _store.Acquire() : null;
+        using var readScope = lease?.Snapshot.BeginReadScope();
         try
         {
             var stored = new List<StoredPlaylistDetail>(request.Playlists.Count);
@@ -214,8 +224,9 @@ public sealed class HubService
                     {
                         continue;
                     }
-                    long? trackId = t.TrackId ?? _config.FindTrackIdByServerItemId(serverId, t.ServerItemId);
-                    if (trackId is null && lease is not null)
+                    long? trackId = t.TrackId;
+                    var knownInLibrary = trackId is null && itemMap.TryGetValue(t.ServerItemId, out trackId);
+                    if (!knownInLibrary && trackId is null && lease is not null)
                     {
                         var resolved = _resolver.Resolve(lease.Snapshot, new SeedInput
                         {
@@ -223,7 +234,7 @@ public sealed class HubService
                             Isrc = t.Isrc,
                             Artist = t.Artist,
                             Title = t.Title,
-                        });
+                        }, allowArtistFallback: false);
                         trackId = resolved?.Track?.TrackId;
                     }
                     tracks.Add(new StoredPlaylistTrack(
@@ -239,7 +250,6 @@ public sealed class HubService
             }
             _config.SaveServerPlaylists(serverId, request.ReplaceAll, stored);
             _config.TouchServerLastSeen(serverId);
-            _ = itemToTrack;
             return stored.Count;
         }
         finally
@@ -381,7 +391,9 @@ public sealed class HubService
         var mapped = new List<(string ServerItemId, long? TrackId, string Artist, string Title)>(request.Items.Count);
         var matched = 0;
 
+        var itemMap = _config.GetServerLibraryItemMap(serverId);
         BrainLease? lease = _store.HasModel ? _store.Acquire() : null;
+        using var readScope = lease?.Snapshot.BeginReadScope();
         try
         {
             foreach (var item in request.Items)
@@ -390,8 +402,9 @@ public sealed class HubService
                 {
                     continue;
                 }
-                long? trackId = item.TrackId ?? _config.FindTrackIdByServerItemId(serverId, item.ServerItemId);
-                if (trackId is null && lease is not null)
+                long? trackId = item.TrackId;
+                var knownInLibrary = trackId is null && itemMap.TryGetValue(item.ServerItemId, out trackId);
+                if (!knownInLibrary && trackId is null && lease is not null)
                 {
                     trackId = _resolver.Resolve(lease.Snapshot, new SeedInput
                     {
@@ -399,7 +412,7 @@ public sealed class HubService
                         Isrc = item.Isrc,
                         Artist = item.Artist,
                         Title = item.Title,
-                    })?.Track?.TrackId;
+                    }, allowArtistFallback: false)?.Track?.TrackId;
                 }
                 if (trackId is not null)
                 {
@@ -575,11 +588,26 @@ public sealed class HubService
             request.MaxSteps,
             allowedIds);
 
+        var startItemId = string.IsNullOrWhiteSpace(request.StartTrack.ServerItemId)
+            ? null
+            : request.StartTrack.ServerItemId.Trim();
+        var endItemId = string.IsNullOrWhiteSpace(request.EndTrack.ServerItemId)
+            ? null
+            : request.EndTrack.ServerItemId.Trim();
+
         return new HubPathResponse
         {
-            Path = result.Path.Select(step =>
+            Path = result.Path.Select((step, idx) =>
             {
                 serverItemMap.TryGetValue(step.TrackId, out var serverItemId);
+                if (idx == 0 && startItemId is not null)
+                {
+                    serverItemId = startItemId;
+                }
+                else if (idx == result.Path.Count - 1 && endItemId is not null)
+                {
+                    serverItemId = endItemId;
+                }
                 return new HubPathStepDto
                 {
                     TrackId = step.TrackId,

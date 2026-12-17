@@ -513,6 +513,29 @@ public sealed partial class AppConfigStore
         return map;
     }
 
+    public Dictionary<string, long?> GetServerLibraryItemMap(string serverId)
+    {
+        var map = new Dictionary<string, long?>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            return map;
+        }
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT server_item_id, track_id
+            FROM server_library_map
+            WHERE server_id = $serverId
+            """;
+        command.Parameters.AddWithValue("$serverId", serverId.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            map[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+        }
+        return map;
+    }
+
     public long? FindTrackIdByServerItemId(string? serverId, string? serverItemId)
     {
         if (string.IsNullOrWhiteSpace(serverItemId))
@@ -1568,7 +1591,9 @@ public sealed partial class AppConfigStore
                     && ((req.TrackId is not null && lib.TrackId == req.TrackId)
                         || (!string.IsNullOrWhiteSpace(req.TrackMbid) && string.Equals(lib.Mbid, req.TrackMbid, StringComparison.OrdinalIgnoreCase))
                         || (!string.IsNullOrWhiteSpace(req.Isrc) && string.Equals(lib.Isrc, req.Isrc, StringComparison.OrdinalIgnoreCase))
-                        || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist && lib.TitleKey == reqTitle)));
+                        || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist
+                            && (lib.TitleKey == reqTitle
+                                || (reqTitle.Length >= 5 && lib.TitleKey.StartsWith(reqTitle + " ", StringComparison.Ordinal))))));
                 if (found)
                 {
                     pAt.Value = nowText;

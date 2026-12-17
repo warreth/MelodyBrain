@@ -1030,4 +1030,129 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         Assert.All(dailyLib.Items, item => Assert.True(item.InLibrary));
         Assert.DoesNotContain(dailyLib.Warnings, w => w.StartsWith("Could not resolve history item:", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task RecommendPath_PreservesRequestedStartAndEndServerItemIds()
+    {
+        var serverId = $"jf-path-{Guid.NewGuid():N}";
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Path QA",
+            PluginVersion = "1.0.0",
+            Capabilities = ["library_sync"],
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "jf-start-alt", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "jf-end-edition", Artist = "Massive Attack", Title = "Teardrop" },
+            ],
+        });
+
+        var res = await _client.PostAsJsonAsync("/api/v1/recommend/path", new HubPathRequest
+        {
+            ServerId = serverId,
+            StartTrack = new HubPathTrackInput { ServerItemId = "jf-start-requested", Artist = "Daft Punk", Title = "One More Time" },
+            EndTrack = new HubPathTrackInput { ServerItemId = "jf-end-requested", Artist = "Massive Attack", Title = "Teardrop" },
+            MaxSteps = 10,
+            LibraryOnly = false,
+        });
+        res.EnsureSuccessStatusCode();
+        var path = await res.Content.ReadFromJsonAsync<HubPathResponse>();
+        Assert.NotNull(path);
+        Assert.True(path!.Path.Count >= 2);
+        Assert.Equal("jf-start-requested", path.Path[0].ServerItemId);
+        Assert.Equal("jf-end-requested", path.Path[^1].ServerItemId);
+    }
+
+    [Fact]
+    public async Task DirectDiscoverWeeklyAndDailyMixes_AutoFillStoredHistoryWhenOmitted()
+    {
+        var serverId = $"jf-mix-{Guid.NewGuid():N}";
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Mix QA",
+            PluginVersion = "1.0.0",
+            Capabilities = ["events"],
+        });
+
+        await _client.PostAsJsonAsync("/api/v1/events", new HubEventInput
+        {
+            ServerId = serverId,
+            UserId = "qa-user",
+            Artist = "Daft Punk",
+            Title = "One More Time",
+            EventType = "completed",
+            DurationSeconds = 320,
+            ListenedSeconds = 310,
+            PlayedAt = DateTimeOffset.UtcNow,
+        });
+
+        var dwRes = await _client.PostAsJsonAsync("/api/v1/recommend/discover-weekly", new
+        {
+            limit = 5,
+            familiarityMix = 50,
+        });
+        dwRes.EnsureSuccessStatusCode();
+
+        var dmRes = await _client.PostAsJsonAsync("/api/v1/recommend/daily-mixes", new
+        {
+            mixCount = 2,
+            tracksPerMix = 5,
+            familiarityMix = 50,
+        });
+        dmRes.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public void ConfigStore_MarkAppearedDownloadRequests_MatchesSoundtrackSuffixes_AndItemMapIncludesUnmatched()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<AppConfigStore>();
+        var serverId = $"jf-map-{Guid.NewGuid():N}";
+
+        store.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = $"dl-{Guid.NewGuid():N}",
+            ServerId = serverId,
+            TrackId = null,
+            TrackMbid = null,
+            Isrc = null,
+            Artist = "Nothing But Thieves",
+            Title = "Life’s Coming in Slow",
+            TargetPlaylist = "downloads",
+            RemoteJobId = "job-1",
+            BridgeStatus = "completed",
+            BridgeError = null,
+            ProgressPercent = 100,
+            RequestedAt = DateTimeOffset.UtcNow,
+            CompletedAt = DateTimeOffset.UtcNow,
+            AppearedInLibraryAt = null,
+        });
+
+        store.ReplaceServerLibrary(serverId,
+        [
+            (new HubLibraryItemInput
+            {
+                ServerItemId = "jf-soundtrack-1",
+                Artist = "Nothing But Thieves",
+                Title = "Life's Coming in Slow - from GRAN TURISMO 7",
+            }, null, null, null),
+        ]);
+
+        var updated = store.MarkAppearedDownloadRequests(DateTimeOffset.UtcNow);
+        Assert.True(updated >= 1);
+
+        var itemMap = store.GetServerLibraryItemMap(serverId);
+        Assert.True(itemMap.TryGetValue("jf-soundtrack-1", out var mappedId));
+        Assert.Null(mappedId);
+    }
 }

@@ -9,6 +9,7 @@ public sealed class BrainSnapshot : IDisposable
 {
     private readonly string _connectionString;
     private readonly string _trackSelect;
+    private readonly AsyncLocal<SqliteConnection?> _scopedConnection = new();
     private int _disposed;
 
     public string RootPath { get; }
@@ -135,55 +136,81 @@ public sealed class BrainSnapshot : IDisposable
     /// <summary>Warms SQLite, FTS and USearch pages before the first request.</summary>
     public void Prewarm()
     {
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM tracks";
-        command.ExecuteScalar();
+        WithConnection(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT count(*) FROM tracks";
+            command.ExecuteScalar();
+            return 0;
+        });
         if (TracksIndex.Size() > 0 && GetTrackVector(0) is { } vector)
         {
             SearchTracks(vector, 5);
         }
     }
 
-    public TrackRecord? GetTrack(long trackId)
+    /// <summary>Reuses one read-only SQLite connection within the current async flow to avoid per-track connection open overhead.</summary>
+    public IDisposable BeginReadScope()
     {
+        if (_scopedConnection.Value is not null)
+        {
+            return NoopScope.Instance;
+        }
+        var connection = Open();
+        _scopedConnection.Value = connection;
+        return new ReadScope(this, connection);
+    }
+
+    private T WithConnection<T>(Func<SqliteConnection, T> action)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(BrainSnapshot));
+        }
+        var scoped = _scopedConnection.Value;
+        if (scoped is not null)
+        {
+            return action(scoped);
+        }
         using var connection = Open();
+        return action(connection);
+    }
+
+    public TrackRecord? GetTrack(long trackId) => WithConnection(connection =>
+    {
         using var command = connection.CreateCommand();
         command.CommandText = _trackSelect + " WHERE t.track_id = $trackId LIMIT 1";
         command.Parameters.AddWithValue("$trackId", trackId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
-    }
+    });
 
-    public TrackRecord? GetTrackByMbid(string mbid)
+    public TrackRecord? GetTrackByMbid(string mbid) => WithConnection(connection =>
     {
-        using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = _trackSelect + " WHERE t.recording_mbid = $mbid LIMIT 1";
         command.Parameters.AddWithValue("$mbid", mbid);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
-    }
+    });
 
-    public TrackRecord? GetTrackByIsrc(string isrc)
+    public TrackRecord? GetTrackByIsrc(string isrc) => WithConnection(connection =>
     {
-        using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = _trackSelect + " WHERE t.isrc = $isrc LIMIT 1";
         command.Parameters.AddWithValue("$isrc", isrc);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
-    }
+    });
 
-    public TrackRecord? FindTrackByNormKey(string normKey)
+    public TrackRecord? FindTrackByNormKey(string normKey) => WithConnection(connection =>
     {
-        using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = _trackSelect + " WHERE t.norm_key = $norm LIMIT 1";
         command.Parameters.AddWithValue("$norm", normKey);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadTrack(reader) : null;
-    }
+    });
 
     public IReadOnlyList<TrackRecord> SearchTracksFts(string match, int limit = 25)
     {
@@ -192,24 +219,26 @@ public sealed class BrainSnapshot : IDisposable
             return Array.Empty<TrackRecord>();
         }
 
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            {_trackSelect}
-            JOIN tracks_fts f ON f.rowid = t.track_id
-            WHERE tracks_fts MATCH $match
-            ORDER BY bm25(tracks_fts) ASC, t.popularity DESC
-            LIMIT $limit
-            """;
-        command.Parameters.AddWithValue("$match", match);
-        command.Parameters.AddWithValue("$limit", limit);
-        using var reader = command.ExecuteReader();
-        var rows = new List<TrackRecord>();
-        while (reader.Read())
+        return WithConnection(connection =>
         {
-            rows.Add(ReadTrack(reader));
-        }
-        return rows;
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                {_trackSelect}
+                JOIN tracks_fts f ON f.rowid = t.track_id
+                WHERE tracks_fts MATCH $match
+                ORDER BY bm25(tracks_fts) ASC, t.popularity DESC
+                LIMIT $limit
+                """;
+            command.Parameters.AddWithValue("$match", match);
+            command.Parameters.AddWithValue("$limit", limit);
+            using var reader = command.ExecuteReader();
+            var rows = new List<TrackRecord>();
+            while (reader.Read())
+            {
+                rows.Add(ReadTrack(reader));
+            }
+            return rows;
+        });
     }
 
     public ArtistRecord? FindArtist(string artistName)
@@ -220,40 +249,41 @@ public sealed class BrainSnapshot : IDisposable
             return null;
         }
 
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT artist_id, artist_mbid, name, norm_name, popularity
-            FROM artists
-            WHERE norm_name = $norm
-            ORDER BY popularity DESC
-            LIMIT 1
-            """;
-        command.Parameters.AddWithValue("$norm", normalized);
-        using (var reader = command.ExecuteReader())
+        return WithConnection(connection =>
         {
-            if (reader.Read())
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT artist_id, artist_mbid, name, norm_name, popularity
+                FROM artists
+                WHERE norm_name = $norm
+                ORDER BY popularity DESC
+                LIMIT 1
+                """;
+            command.Parameters.AddWithValue("$norm", normalized);
+            using (var reader = command.ExecuteReader())
             {
-                return ReadArtist(reader);
+                if (reader.Read())
+                {
+                    return ReadArtist(reader);
+                }
             }
-        }
 
-        command.CommandText = """
-            SELECT artist_id, artist_mbid, name, norm_name, popularity
-            FROM artists
-            WHERE norm_name LIKE $like
-            ORDER BY popularity DESC
-            LIMIT 1
-            """;
-        command.Parameters.Clear();
-        command.Parameters.AddWithValue("$like", $"%{normalized}%");
-        using var fuzzyReader = command.ExecuteReader();
-        return fuzzyReader.Read() ? ReadArtist(fuzzyReader) : null;
+            command.CommandText = """
+                SELECT artist_id, artist_mbid, name, norm_name, popularity
+                FROM artists
+                WHERE norm_name LIKE $like
+                ORDER BY popularity DESC
+                LIMIT 1
+                """;
+            command.Parameters.Clear();
+            command.Parameters.AddWithValue("$like", $"%{normalized}%");
+            using var fuzzyReader = command.ExecuteReader();
+            return fuzzyReader.Read() ? ReadArtist(fuzzyReader) : null;
+        });
     }
 
-    public ArtistRecord? GetArtist(long artistId)
+    public ArtistRecord? GetArtist(long artistId) => WithConnection(connection =>
     {
-        using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT artist_id, artist_mbid, name, norm_name, popularity
@@ -262,7 +292,7 @@ public sealed class BrainSnapshot : IDisposable
         command.Parameters.AddWithValue("$artistId", artistId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadArtist(reader) : null;
-    }
+    });
 
     public IReadOnlyList<TrackRecord> FindTracksByArtist(string artistName, int limit = 400)
     {
@@ -272,22 +302,24 @@ public sealed class BrainSnapshot : IDisposable
             return Array.Empty<TrackRecord>();
         }
 
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = _trackSelect + """
-             WHERE a.norm_name = $norm
-             ORDER BY t.popularity DESC
-             LIMIT $limit
-            """;
-        command.Parameters.AddWithValue("$norm", normalized);
-        command.Parameters.AddWithValue("$limit", limit);
-        using var reader = command.ExecuteReader();
-        var rows = new List<TrackRecord>();
-        while (reader.Read())
+        return WithConnection(connection =>
         {
-            rows.Add(ReadTrack(reader));
-        }
-        return rows;
+            using var command = connection.CreateCommand();
+            command.CommandText = _trackSelect + """
+                 WHERE a.norm_name = $norm
+                 ORDER BY t.popularity DESC
+                 LIMIT $limit
+                """;
+            command.Parameters.AddWithValue("$norm", normalized);
+            command.Parameters.AddWithValue("$limit", limit);
+            using var reader = command.ExecuteReader();
+            var rows = new List<TrackRecord>();
+            while (reader.Read())
+            {
+                rows.Add(ReadTrack(reader));
+            }
+            return rows;
+        });
     }
 
     public IReadOnlyDictionary<long, TrackRecord> GetTracksByIds(IEnumerable<long> trackIds)
@@ -298,28 +330,29 @@ public sealed class BrainSnapshot : IDisposable
             return new Dictionary<long, TrackRecord>();
         }
 
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        var placeholders = new string[ids.Length];
-        for (var i = 0; i < ids.Length; i++)
+        return WithConnection(connection =>
         {
-            placeholders[i] = "$id" + i;
-            command.Parameters.AddWithValue(placeholders[i], ids[i]);
-        }
-        command.CommandText = $"{_trackSelect} WHERE t.track_id IN ({string.Join(',', placeholders)})";
-        using var reader = command.ExecuteReader();
-        var result = new Dictionary<long, TrackRecord>(ids.Length);
-        while (reader.Read())
-        {
-            var track = ReadTrack(reader);
-            result[track.TrackId] = track;
-        }
-        return result;
+            using var command = connection.CreateCommand();
+            var placeholders = new string[ids.Length];
+            for (var i = 0; i < ids.Length; i++)
+            {
+                placeholders[i] = "$id" + i;
+                command.Parameters.AddWithValue(placeholders[i], ids[i]);
+            }
+            command.CommandText = $"{_trackSelect} WHERE t.track_id IN ({string.Join(',', placeholders)})";
+            using var reader = command.ExecuteReader();
+            var result = new Dictionary<long, TrackRecord>(ids.Length);
+            while (reader.Read())
+            {
+                var track = ReadTrack(reader);
+                result[track.TrackId] = track;
+            }
+            return result;
+        });
     }
 
-    public IReadOnlyList<TrackRecord> GetPopularTracks(int limit, string? genreFilter = null)
+    public IReadOnlyList<TrackRecord> GetPopularTracks(int limit, string? genreFilter = null) => WithConnection(connection =>
     {
-        using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = _trackSelect + """
              ORDER BY t.popularity DESC LIMIT $limit
@@ -336,7 +369,7 @@ public sealed class BrainSnapshot : IDisposable
             }
         }
         return rows;
-    }
+    });
 
     public sbyte[]? GetTrackVector(long trackId)
     {
@@ -438,5 +471,37 @@ public sealed class BrainSnapshot : IDisposable
         }
         TracksIndex.Dispose();
         ArtistsIndex.Dispose();
+    }
+
+    private sealed class ReadScope : IDisposable
+    {
+        private readonly BrainSnapshot _owner;
+        private readonly SqliteConnection _connection;
+        private int _closed;
+
+        public ReadScope(BrainSnapshot owner, SqliteConnection connection)
+        {
+            _owner = owner;
+            _connection = connection;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+            {
+                return;
+            }
+            if (ReferenceEquals(_owner._scopedConnection.Value, _connection))
+            {
+                _owner._scopedConnection.Value = null;
+            }
+            _connection.Dispose();
+        }
+    }
+
+    private sealed class NoopScope : IDisposable
+    {
+        public static readonly NoopScope Instance = new();
+        public void Dispose() { }
     }
 }

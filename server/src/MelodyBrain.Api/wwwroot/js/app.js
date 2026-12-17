@@ -137,7 +137,12 @@ function setView(viewName, settingsCat = null) {
   const valid = ['overview', 'explore', 'playlists', 'taste', 'settings'].includes(viewName)
     ? viewName
     : 'overview';
+  const changed = state.view !== valid;
   state.view = valid;
+
+  if (changed && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 
   for (const btn of document.querySelectorAll('.nav-btn[data-nav]')) {
     const active = btn.dataset.nav === valid;
@@ -876,7 +881,13 @@ function renderMixTracklist() {
 
   if ($('mix-results-meta')) {
     const note = res.mixNote ? ` · ${res.mixNote}` : '';
-    $('mix-results-meta').textContent = `${activeItems.length} tracks · Familiarity Mix ${res.familiarityMix ?? 50}% (${res.inLibraryCount ?? 0} in library, ${res.discoveryCount ?? 0} discoveries)${note}`;
+    const inLibCount = isDaily
+      ? activeItems.filter((item) => item.inLibrary).length
+      : (res.inLibraryCount ?? 0);
+    const discoveryCount = isDaily
+      ? Math.max(0, activeItems.length - inLibCount)
+      : (res.discoveryCount ?? 0);
+    $('mix-results-meta').textContent = `${activeItems.length} tracks · Familiarity Mix ${res.familiarityMix ?? 50}% (${inLibCount} in library, ${discoveryCount} discoveries)${note}`;
   }
 
   setBanner(

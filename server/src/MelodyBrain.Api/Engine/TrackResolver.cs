@@ -4,7 +4,7 @@ namespace MelodyBrain.Api.Engine;
 
 public sealed class TrackResolver
 {
-    public ResolvedSeed? Resolve(BrainSnapshot snapshot, SeedInput seed)
+    public ResolvedSeed? Resolve(BrainSnapshot snapshot, SeedInput seed, bool allowArtistFallback = true)
     {
         TrackRecord? track = null;
         string method = "none";
@@ -111,6 +111,11 @@ public sealed class TrackResolver
             {
                 return new ResolvedSeed(track, trackArtist, artistVector, "artist_vector");
             }
+            return null;
+        }
+
+        if (!allowArtistFallback)
+        {
             return null;
         }
 

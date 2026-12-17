@@ -47,6 +47,8 @@ public sealed class TextNormalizerTests
     [InlineData("Days To Come - Extended Mix", "days to come")]
     [InlineData("Amsterdam - Acoustic Version", "amsterdam")]
     [InlineData("Track - Radio Edit - Remastered 2012", "track")]
+    [InlineData("Life's Coming in Slow - from GRAN TURISMO 7", "life s coming in slow")]
+    [InlineData("Life’s Coming in Slow", "life s coming in slow")]
     public void NormalizeStripsTrailingEditionSuffixes(string value, string expected)
     {
         Assert.Equal(expected, TextNormalizer.Normalize(value));
@@ -81,5 +83,31 @@ public sealed class TextNormalizerTests
 
         var ranked = MelodyBrain.Api.Controllers.TracksController.RankSearchResults(candidates, "Nothing But Thieves", 10);
         Assert.Equal(2, ranked[0].TrackId);
+    }
+
+    [Fact]
+    public void BrainSnapshotReadScopeAndResolverSkipArtistFallback()
+    {
+        using var store = new BrainStore(TestPaths.DevBundle);
+        using var lease = store.Acquire();
+        using var scope = lease.Snapshot.BeginReadScope();
+        var resolver = new TrackResolver();
+
+        // Artist exists in bundle ("Daft Punk"), track title does not.
+        var withoutFallback = resolver.Resolve(lease.Snapshot, new SeedInput
+        {
+            Artist = "Daft Punk",
+            Title = "Completely Nonexistent Track Title 99999",
+        }, allowArtistFallback: false);
+        Assert.Null(withoutFallback);
+
+        // Exact track still resolves cleanly inside BeginReadScope.
+        var matched = resolver.Resolve(lease.Snapshot, new SeedInput
+        {
+            Artist = "Daft Punk",
+            Title = "One More Time",
+        }, allowArtistFallback: false);
+        Assert.NotNull(matched);
+        Assert.Equal(94, matched!.Track!.TrackId);
     }
 }

@@ -484,31 +484,169 @@ public sealed class HubService
         var libraryOnly = request.LibraryOnly || !request.IncludeMissing;
         var limit = Math.Clamp(request.Limit, 1, 100);
         var appliedMix = Math.Clamp(request.FamiliarityMix ?? settings.FamiliarityMix, 0, 100);
+        var sourceLabel = string.IsNullOrWhiteSpace(request.RequestSource) ? "hub_similar" : request.RequestSource.Trim();
+
+        var explicitExcludedServerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var explicitExcludedTrackIds = new HashSet<long>();
+        if (request.ExcludeTrackIds is { Count: > 0 })
+        {
+            foreach (var tid in request.ExcludeTrackIds)
+            {
+                if (tid >= 0)
+                {
+                    explicitExcludedTrackIds.Add(tid);
+                }
+            }
+        }
+        if (request.ExcludeServerItemIds is { Count: > 0 })
+        {
+            var trackIdByServerItem = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (tid, sid) in serverItemMap)
+            {
+                if (string.IsNullOrWhiteSpace(sid))
+                {
+                    continue;
+                }
+                trackIdByServerItem.TryAdd(sid.Trim(), tid);
+                if (Guid.TryParse(sid.Trim(), out var parsedMapGuid))
+                {
+                    trackIdByServerItem.TryAdd(parsedMapGuid.ToString("N"), tid);
+                    trackIdByServerItem.TryAdd(parsedMapGuid.ToString("D"), tid);
+                }
+            }
+
+            foreach (var rawSid in request.ExcludeServerItemIds)
+            {
+                if (string.IsNullOrWhiteSpace(rawSid))
+                {
+                    continue;
+                }
+                var trimmed = rawSid.Trim();
+                explicitExcludedServerIds.Add(trimmed);
+                if (Guid.TryParse(trimmed, out var parsedSid))
+                {
+                    explicitExcludedServerIds.Add(parsedSid.ToString("N"));
+                    explicitExcludedServerIds.Add(parsedSid.ToString("D"));
+                }
+
+                if (trackIdByServerItem.TryGetValue(trimmed, out var mappedTid))
+                {
+                    explicitExcludedTrackIds.Add(mappedTid);
+                }
+                else if (Guid.TryParse(trimmed, out var guidSid)
+                         && trackIdByServerItem.TryGetValue(guidSid.ToString("N"), out var mappedByGuid))
+                {
+                    explicitExcludedTrackIds.Add(mappedByGuid);
+                }
+                else if (!string.IsNullOrWhiteSpace(request.ServerId))
+                {
+                    var fromConfig = _config.FindTrackIdByServerItemId(request.ServerId.Trim(), trimmed);
+                    if (fromConfig is not null)
+                    {
+                        explicitExcludedTrackIds.Add(fromConfig.Value);
+                    }
+                }
+            }
+        }
+
+        var excludeRecent = request.ExcludeRecentPlayed
+            ?? (sourceLabel is "smart_shuffle_live" or "smart_queue_live" or "audiomuse_similar_tracks");
+        var recentExcludedTrackIds = new HashSet<long>();
+        if (excludeRecent)
+        {
+            var filterUser = !string.IsNullOrWhiteSpace(request.UserId)
+                && !string.Equals(request.UserId.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+                ? request.UserId.Trim()
+                : null;
+            var recentEvents = _config.ListListeningEvents(limit: 80, since: DateTimeOffset.UtcNow.AddHours(-6));
+            foreach (var ev in recentEvents)
+            {
+                if (!ev.TrackId.HasValue || ev.TrackId.Value < 0)
+                {
+                    continue;
+                }
+                if (filterUser is not null
+                    && !string.IsNullOrWhiteSpace(ev.ServerUserId)
+                    && !string.Equals(ev.ServerUserId.Trim(), filterUser, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                recentExcludedTrackIds.Add(ev.TrackId.Value);
+            }
+        }
+
+        var combinedExcluded = new HashSet<long>(explicitExcludedTrackIds);
+        combinedExcluded.UnionWith(recentExcludedTrackIds);
 
         var recRequest = new RadioRequest
         {
             Seeds = seeds,
-            Limit = libraryOnly ? Math.Min(500, Math.Max(limit * 4, 80)) : limit,
+            Limit = libraryOnly
+                ? Math.Min(500, Math.Max(limit * 4 + combinedExcluded.Count, 100))
+                : limit,
             Adventure = request.Adventure,
             GenreFilter = request.GenreFilter,
             ExcludeLibrary = !libraryOnly && appliedMix == 0,
             LibraryTrackIds = libraryIds,
+            RecentTrackIds = combinedExcluded.ToList(),
             FamiliarityMix = appliedMix,
             UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
-            // Similar and Instant Mix requests are explicit "more like this"
-            // queries, so a recent play does not disqualify a library track
-            // from the familiar share. Skips still count against it.
-            AllowRecentPlayed = true,
+            AllowRecentPlayed = !excludeRecent,
         };
+
+        var librarySet = libraryOnly ? new HashSet<long>(libraryIds) : null;
+        bool IsExplicitlyExcluded(RecommendationItem item)
+        {
+            if (explicitExcludedTrackIds.Contains(item.TrackId))
+            {
+                return true;
+            }
+            if (explicitExcludedServerIds.Count > 0
+                && serverItemMap.TryGetValue(item.TrackId, out var sid)
+                && !string.IsNullOrWhiteSpace(sid)
+                && explicitExcludedServerIds.Contains(sid.Trim()))
+            {
+                return true;
+            }
+            return false;
+        }
 
         var result = _recommendations.Radio(recRequest);
         IEnumerable<RecommendationItem> sequence = result.Items;
-        if (libraryOnly)
+        if (librarySet is not null)
         {
-            var librarySet = new HashSet<long>(libraryIds);
             sequence = sequence.Where(item => librarySet.Contains(item.TrackId));
         }
+        sequence = sequence.Where(item => !IsExplicitlyExcluded(item));
         var picked = sequence.Take(limit).ToList();
+
+        // Fallback for tiny libraries where excluding recent plays leaves zero candidates.
+        if (picked.Count == 0 && recentExcludedTrackIds.Count > 0)
+        {
+            var fallbackRequest = new RadioRequest
+            {
+                Seeds = seeds,
+                Limit = libraryOnly
+                    ? Math.Min(500, Math.Max(limit * 4 + explicitExcludedTrackIds.Count, 100))
+                    : limit,
+                Adventure = request.Adventure,
+                GenreFilter = request.GenreFilter,
+                ExcludeLibrary = !libraryOnly && appliedMix == 0,
+                LibraryTrackIds = libraryIds,
+                RecentTrackIds = explicitExcludedTrackIds.ToList(),
+                FamiliarityMix = appliedMix,
+                UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
+                AllowRecentPlayed = true,
+            };
+            result = _recommendations.Radio(fallbackRequest);
+            sequence = result.Items;
+            if (librarySet is not null)
+            {
+                sequence = sequence.Where(item => librarySet.Contains(item.TrackId));
+            }
+            sequence = sequence.Where(item => !IsExplicitlyExcluded(item));
+            picked = sequence.Take(limit).ToList();
+        }
 
         var prefetchQueued = 0;
         if (request.PrefetchMissingCount > 0)
@@ -555,7 +693,6 @@ public sealed class HubService
         var seedLabel = seeds.FirstOrDefault() is { } firstSeed
             ? (string.IsNullOrWhiteSpace(firstSeed.Artist) ? firstSeed.Title ?? firstSeed.Query ?? $"Track {result.SeedTrackId}" : $"{firstSeed.Artist} - {firstSeed.Title}")
             : $"Track {result.SeedTrackId}";
-        var sourceLabel = string.IsNullOrWhiteSpace(request.RequestSource) ? "hub_similar" : request.RequestSource.Trim();
         _activity?.Record(new ActivityEventInput
         {
             Category = sourceLabel.Contains("queue", StringComparison.OrdinalIgnoreCase) || sourceLabel.Contains("shuffle", StringComparison.OrdinalIgnoreCase)

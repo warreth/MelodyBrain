@@ -265,4 +265,103 @@ public sealed class LiveQueueOrchestratorTests
         // Falls back to matching Audio.Id when PlaylistItemId differs from queued entries.
         Assert.Equal(0, MelodyBrainEventHostedService.ResolveQueueIndex(duplicatedQueue, trackA, "unmatched"));
     }
+
+    [Fact]
+    public async Task SmartShuffleAndQueue_SendExcludedQueueAndRecentIds()
+    {
+        var userId = Guid.NewGuid();
+        var played1 = Guid.NewGuid();
+        var current = Guid.NewGuid();
+        var queued = Guid.NewGuid();
+        var fresh = Guid.NewGuid();
+
+        var client = new StubHubClient
+        {
+            ConfigToReturn = new HubPluginConfig
+            {
+                ServerId = "jellyfin",
+                SmartQueueEnabled = true,
+                SmartQueueTriggerPercent = 50,
+                SmartQueueBatchSize = 2,
+                SmartShuffleLiveEnabled = true,
+                SmartShuffleInsertInterval = 2,
+            },
+            ItemsToReturn =
+            [
+                new HubRecommendItem { ServerItemId = played1.ToString("N"), ArtistName = "A", Title = "Played" },
+                new HubRecommendItem { ServerItemId = queued.ToString("N"), ArtistName = "B", Title = "Queued" },
+                new HubRecommendItem { ServerItemId = fresh.ToString("N"), ArtistName = "C", Title = "Fresh" },
+            ],
+        };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        var queue = new[] { played1, current, queued };
+
+        // Start track 1 (records played1 as recent, counter=1).
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("sess-ex", userId, played1, null, "A", "Played", 0, 100, false, true, true, queue, 0, "Jellyfin Web", "dev-web"),
+            CancellationToken.None,
+            t0);
+        // Start track 2 (counter=2 -> triggers Smart Shuffle).
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("sess-ex", userId, current, null, "B", "Current", 0, 100, false, true, true, queue, 1, "Jellyfin Web", "dev-web"),
+            CancellationToken.None,
+            t0.AddSeconds(5));
+
+        Assert.Single(client.SimilarRequests);
+        Assert.True(client.SimilarRequests[0].ExcludeRecentPlayed);
+        Assert.Contains(played1.ToString("N"), client.SimilarRequests[0].ExcludeServerItemIds!);
+        Assert.Contains(current.ToString("N"), client.SimilarRequests[0].ExcludeServerItemIds!);
+        Assert.Contains(queued.ToString("N"), client.SimilarRequests[0].ExcludeServerItemIds!);
+        Assert.Single(control.Commands);
+        Assert.Equal([fresh], control.Commands[0].ItemIds);
+    }
+
+    [Fact]
+    public async Task ExternalAudioMuseActivity_SuppressesServerSmartQueueForThatDeviceOnly()
+    {
+        var userId = Guid.NewGuid();
+        var finampSeed = Guid.NewGuid();
+        var webSeed = Guid.NewGuid();
+        var rec = Guid.NewGuid();
+
+        var client = new StubHubClient
+        {
+            ItemsToReturn = [new HubRecommendItem { ServerItemId = rec.ToString("N"), ArtistName = "A", Title = "Rec" }],
+        };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        orchestrator.RecordExternalQueueClientActivity(userId, "dev-finamp", "Finamp", "audiomuse_similar_tracks", t0);
+
+        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "dev-finamp", "Finamp", t0.AddMinutes(10)));
+        Assert.False(orchestrator.IsExternalQueueClientActive(userId, "dev-web", "Jellyfin Web", t0.AddMinutes(10)));
+
+        // Finamp session must be suppressed to avoid double Smart Queue.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-finamp", userId, finampSeed, null, "A", "T", 80, 100, false, true, false, [finampSeed], 0, "Finamp", "dev-finamp"),
+            CancellationToken.None,
+            t0.AddMinutes(5));
+        Assert.Empty(control.Commands);
+        Assert.Empty(client.SimilarRequests);
+
+        // Jellyfin Web session still gets server-side Smart Queue.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-web", userId, webSeed, null, "A", "T2", 80, 100, false, true, false, [webSeed], 0, "Jellyfin Web", "dev-web"),
+            CancellationToken.None,
+            t0.AddMinutes(6));
+        Assert.Single(control.Commands);
+        Assert.Equal([rec], control.Commands[0].ItemIds);
+    }
 }

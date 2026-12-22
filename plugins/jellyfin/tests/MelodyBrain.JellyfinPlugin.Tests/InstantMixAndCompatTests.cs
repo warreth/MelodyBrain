@@ -325,4 +325,71 @@ public sealed class InstantMixAndCompatTests
         Assert.Single(client.SimilarCalls);
         Assert.Equal(userId.ToString("N"), client.SimilarCalls[0].UserId);
     }
+
+    [Fact]
+    public async Task AudioMuseSimilarTracks_MarksClientActiveAndExcludesPreviousAndQueuedTracks()
+    {
+        var userId = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var s2 = Guid.NewGuid();
+        var s3 = Guid.NewGuid();
+        var queued = Guid.NewGuid();
+
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[s1] = new JellyfinAudioTrack(s1, "One More Time", "Daft Punk", "Discovery", 2001, 320, null);
+        resolver.Tracks[s2] = new JellyfinAudioTrack(s2, "Nightcall", "Kavinsky", "OutRun", 2010, 258, null);
+        resolver.Tracks[s3] = new JellyfinAudioTrack(s3, "Teardrop", "Massive Attack", "Mezzanine", 1998, 330, null);
+        resolver.Tracks[queued] = new JellyfinAudioTrack(queued, "Windowlicker", "Aphex Twin", "EP", 1999, 360, null);
+
+        var client = new StubCompatClient
+        {
+            SimilarToReturn = new HubSimilarResponse
+            {
+                Items =
+                [
+                    new HubRecommendItem { ServerItemId = s2.ToString("N"), ArtistName = "Kavinsky", Title = "Nightcall", Score = 0.90 },
+                    new HubRecommendItem { ServerItemId = s3.ToString("N"), ArtistName = "Massive Attack", Title = "Teardrop", Score = 0.85 },
+                ],
+            },
+        };
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            new NoopSessionControl(),
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("finamp-s", userId, s1, null, "Daft Punk", "One More Time", 0, 100, false, true, false, [s1, queued], 0, "Finamp", "dev-finamp"));
+
+        var http = new DefaultHttpContext { User = AuthUser(userId) };
+        http.Request.Headers["X-Emby-Client"] = "Finamp";
+        http.Request.Headers["X-Emby-Device-Id"] = "dev-finamp";
+        var cfg = new PluginConfiguration { EnableAudioMuseCompatApi = true };
+        var controller = new AudioMuseCompatController(client, resolver, () => cfg, orchestrator)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http },
+        };
+
+        var first = Assert.IsType<OkObjectResult>((await controller.SimilarTracks(s1.ToString("N"), 5, eliminateDuplicates: false)).Result);
+        var firstList = Assert.IsAssignableFrom<IReadOnlyList<AudioMuseCompatController.CompatSimilarTrackDto>>(first.Value);
+        Assert.Equal(2, firstList.Count);
+        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "dev-finamp", "Finamp"));
+        Assert.Contains(queued.ToString("N"), client.SimilarCalls[0].ExcludeServerItemIds!);
+        Assert.True(client.SimilarCalls[0].ExcludeRecentPlayed);
+
+        var second = Assert.IsType<OkObjectResult>((await controller.SimilarTracks(s1.ToString("N"), 5, eliminateDuplicates: false)).Result);
+        Assert.NotNull(second.Value);
+        Assert.Contains(s2.ToString("N"), client.SimilarCalls[1].ExcludeServerItemIds!);
+        Assert.Contains(s3.ToString("N"), client.SimilarCalls[1].ExcludeServerItemIds!);
+    }
+
+    private sealed class NoopSessionControl : ISessionControlBridge
+    {
+        public Task SendPlayCommandAsync(
+            string sessionId,
+            Guid controllingUserId,
+            IReadOnlyList<Guid> itemIds,
+            MediaBrowser.Model.Session.PlayCommand command,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 }

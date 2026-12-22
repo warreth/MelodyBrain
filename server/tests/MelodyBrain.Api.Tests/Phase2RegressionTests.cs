@@ -136,4 +136,108 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
         Assert.NotNull(filtered);
         Assert.Contains(filtered!, e => e.ClientName == "Finamp" && e.Status == "skipped");
     }
+
+    [Fact]
+    public async Task RecommendSimilar_ExcludesExplicitTrackIdsAndServerItemIds()
+    {
+        var serverId = $"jf-excl-{Guid.NewGuid():N}";
+        var initial = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+        });
+        initial.EnsureSuccessStatusCode();
+        var initialBody = await initial.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(initialBody);
+        Assert.True(initialBody!.Items.Count >= 3);
+
+        var first = initialBody.Items[0];
+        var second = initialBody.Items[1];
+        var secondServerGuid = Guid.NewGuid().ToString("N");
+
+        var sync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput
+                {
+                    ServerItemId = secondServerGuid,
+                    Artist = second.ArtistName,
+                    Title = second.Title,
+                    Mbid = second.RecordingMbid,
+                    Isrc = second.Isrc,
+                },
+            ],
+        });
+        sync.EnsureSuccessStatusCode();
+
+        var filtered = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+            ExcludeTrackIds = [first.TrackId],
+            ExcludeServerItemIds = [secondServerGuid],
+        });
+        filtered.EnsureSuccessStatusCode();
+        var filteredBody = await filtered.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(filteredBody);
+        Assert.DoesNotContain(filteredBody!.Items, i => i.TrackId == first.TrackId);
+        Assert.DoesNotContain(filteredBody.Items, i => i.TrackId == second.TrackId);
+    }
+
+    [Fact]
+    public async Task RecommendSimilar_ExcludesRecentlyPlayedForSmartShuffleAndQueues()
+    {
+        var serverId = $"jf-recent-{Guid.NewGuid():N}";
+        var userId = $"usr-{Guid.NewGuid():N}";
+
+        var baseline = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+            RequestSource = "smart_shuffle_live",
+        });
+        baseline.EnsureSuccessStatusCode();
+        var baselineBody = await baseline.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(baselineBody);
+        Assert.NotEmpty(baselineBody!.Items);
+
+        var playedTrack = baselineBody.Items[0];
+        var ev = await _client.PostAsJsonAsync("/api/v1/events", new
+        {
+            serverId,
+            userId,
+            trackId = playedTrack.TrackId,
+            artist = playedTrack.ArtistName,
+            title = playedTrack.Title,
+            eventType = "completed",
+            durationSeconds = 200,
+            listenedSeconds = 195,
+            playedAt = DateTimeOffset.UtcNow,
+        });
+        ev.EnsureSuccessStatusCode();
+
+        var afterPlay = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+            RequestSource = "smart_shuffle_live",
+        });
+        afterPlay.EnsureSuccessStatusCode();
+        var afterBody = await afterPlay.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(afterBody);
+        Assert.NotEmpty(afterBody!.Items);
+        Assert.DoesNotContain(afterBody.Items, i => i.TrackId == playedTrack.TrackId);
+    }
 }

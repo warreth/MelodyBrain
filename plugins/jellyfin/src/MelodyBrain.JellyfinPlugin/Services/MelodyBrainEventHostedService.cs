@@ -391,7 +391,8 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             isShuffled,
             queueIds,
             queueIndex,
-            session.Client);
+            session.Client,
+            session.DeviceId);
     }
 
     public static int ResolveQueueIndex(

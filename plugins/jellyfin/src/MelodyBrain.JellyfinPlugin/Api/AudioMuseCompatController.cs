@@ -26,15 +26,18 @@ public sealed class AudioMuseCompatController : ControllerBase
     private readonly IMelodyBrainClient _client;
     private readonly IInstantMixResolver _resolver;
     private readonly Func<PluginConfiguration> _getConfig;
+    private readonly LiveQueueOrchestrator? _queueOrchestrator;
 
     public AudioMuseCompatController(
         IMelodyBrainClient client,
         IInstantMixResolver resolver,
-        Func<PluginConfiguration> getConfig)
+        Func<PluginConfiguration> getConfig,
+        LiveQueueOrchestrator? queueOrchestrator = null)
     {
         _client = client;
         _resolver = resolver;
         _getConfig = getConfig;
+        _queueOrchestrator = queueOrchestrator;
     }
 
     public sealed class CompatInfoResponse
@@ -133,6 +136,19 @@ public sealed class AudioMuseCompatController : ControllerBase
             return NotFound(new { message = "Audio track not found." });
         }
 
+        var clientName = ResolveClientName();
+        var deviceId = ResolveDeviceId();
+        _queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "audiomuse_similar_tracks");
+
+        var excludedSet = new HashSet<Guid> { itemId };
+        if (_queueOrchestrator is not null)
+        {
+            foreach (var excludedId in _queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
+            {
+                excludedSet.Add(excludedId);
+            }
+        }
+
         var clamped = Math.Clamp(count, 1, 100);
         var hubLimit = eliminateDuplicates ? Math.Min(100, clamped * 3) : clamped;
         var res = await _client.RecommendSimilarAsync(new HubSimilarRequest
@@ -152,7 +168,9 @@ public sealed class AudioMuseCompatController : ControllerBase
             Limit = hubLimit,
             PrefetchMissingCount = cfg.AutoPrefetchMissing ? 3 : 0,
             RequestSource = "audiomuse_similar_tracks",
-            ClientName = ResolveClientName(),
+            ClientName = clientName,
+            ExcludeServerItemIds = excludedSet.Take(500).Select(g => g.ToString("N")).ToList(),
+            ExcludeRecentPlayed = true,
         }, cancellationToken).ConfigureAwait(false);
 
         var candidateGuids = new List<Guid>();
@@ -171,9 +189,12 @@ public sealed class AudioMuseCompatController : ControllerBase
         }
 
         var authorizedTracks = _resolver.ResolveTracksByIds(candidateGuids, userId);
+        var freshTracks = authorizedTracks.Where(tr => !excludedSet.Contains(tr.Id)).ToList();
+        var pool = freshTracks.Count > 0 ? freshTracks : authorizedTracks;
         var seenArtists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var output = new List<CompatSimilarTrackDto>(clamped);
-        foreach (var tr in authorizedTracks)
+        var outputGuids = new List<Guid>(clamped);
+        foreach (var tr in pool)
         {
             if (output.Count >= clamped)
             {
@@ -184,6 +205,7 @@ public sealed class AudioMuseCompatController : ControllerBase
             {
                 continue;
             }
+            outputGuids.Add(tr.Id);
             output.Add(new CompatSimilarTrackDto
             {
                 Author = tr.Artist,
@@ -193,6 +215,7 @@ public sealed class AudioMuseCompatController : ControllerBase
             });
         }
 
+        _queueOrchestrator?.RecordExternalRecommendations(userId, deviceId, clientName, outputGuids);
         return Ok(output);
     }
 
@@ -410,6 +433,25 @@ public sealed class AudioMuseCompatController : ControllerBase
         }
         var ua = Request?.Headers["User-Agent"].FirstOrDefault();
         return string.IsNullOrWhiteSpace(ua) ? null : ua.Split(' ')[0].Trim();
+    }
+
+    private string? ResolveDeviceId()
+    {
+        var embyDevice = Request?.Headers["X-Emby-Device-Id"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(embyDevice)) return embyDevice.Trim();
+        var auth = Request?.Headers["X-Emby-Authorization"].FirstOrDefault()
+                   ?? Request?.Headers["Authorization"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(auth))
+        {
+            var idx = auth.IndexOf("DeviceId=\"", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                var start = idx + 10;
+                var end = auth.IndexOf('"', start);
+                if (end > start) return auth[start..end].Trim();
+            }
+        }
+        return null;
     }
 
     private Guid ResolveUserId()

@@ -216,6 +216,9 @@ public sealed class HubSimilarRequest
     public int PrefetchMissingCount { get; set; }
     public string? RequestSource { get; set; }
     public string? ClientName { get; set; }
+    public List<string>? ExcludeServerItemIds { get; set; }
+    public List<long>? ExcludeTrackIds { get; set; }
+    public bool? ExcludeRecentPlayed { get; set; }
 }
 
 public sealed class HubRecommendItemDto

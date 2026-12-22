@@ -19,7 +19,8 @@ public sealed record SessionPlaybackSnapshot(
     bool IsShuffled,
     IReadOnlyList<Guid> QueueItemIds,
     int QueueIndex,
-    string? ClientName = null);
+    string? ClientName = null,
+    string? DeviceId = null);
 
 /// <summary>
 /// Drives Live Smart Queue (Autoplay via PlayLast) and Live Smart Shuffle (PlayNext/PlayLast)
@@ -27,10 +28,19 @@ public sealed record SessionPlaybackSnapshot(
 /// </summary>
 public sealed class LiveQueueOrchestrator
 {
+    private static readonly TimeSpan ExternalQueueSuppressionWindow = TimeSpan.FromMinutes(45);
+    private const int MaxRecentItems = 150;
+
     private sealed class SessionQueueState
     {
         public object Sync { get; } = new();
+        public Guid UserId { get; set; }
+        public string? DeviceId { get; set; }
+        public string? ClientName { get; set; }
         public HashSet<Guid> InjectedItemIds { get; } = new();
+        public Queue<Guid> RecentPlayedOrder { get; } = new();
+        public HashSet<Guid> RecentPlayedItemIds { get; } = new();
+        public HashSet<Guid> LastKnownQueueItemIds { get; } = new();
         public Guid LastAutoplaySeedId { get; set; }
         public Guid LastShuffleSeedId { get; set; }
         public DateTimeOffset LastInjectedAtUtc { get; set; } = DateTimeOffset.MinValue;
@@ -40,12 +50,21 @@ public sealed class LiveQueueOrchestrator
         public DateTimeOffset LastTouchedUtc { get; set; } = DateTimeOffset.UtcNow;
     }
 
+    private sealed class ExternalRecHistory
+    {
+        public object Sync { get; } = new();
+        public Queue<Guid> Order { get; } = new();
+        public HashSet<Guid> Set { get; } = new();
+    }
+
     private readonly IMelodyBrainClient _client;
     private readonly ISessionControlBridge _sessionControl;
     private readonly Func<PluginConfiguration> _getConfig;
     private readonly ILogger<LiveQueueOrchestrator> _logger;
 
     private readonly ConcurrentDictionary<string, SessionQueueState> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _externalQueueClients = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ExternalRecHistory> _externalRecommendations = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _configGate = new(1, 1);
     private HubPluginConfig? _cachedConfig;
     private DateTimeOffset _configExpiresAtUtc = DateTimeOffset.MinValue;
@@ -77,6 +96,193 @@ public sealed class LiveQueueOrchestrator
         }
     }
 
+    public void RecordExternalQueueClientActivity(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        string source,
+        DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            _externalQueueClients[key] = now;
+        }
+        _logger.LogDebug("Recorded external queue client activity from {Source} for client={Client} device={Device}",
+            source, clientName, deviceId);
+    }
+
+    public bool IsExternalQueueClientActive(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            if (_externalQueueClients.TryGetValue(key, out var seenAt)
+                && now - seenAt < ExternalQueueSuppressionWindow)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public IReadOnlyList<Guid> GetExcludedItemIdsForClient(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        int maxItems = 500)
+    {
+        var excluded = new HashSet<Guid>();
+        var trimmedDevice = deviceId?.Trim();
+        var trimmedClient = clientName?.Trim();
+
+        foreach (var state in _sessions.Values)
+        {
+            var matched = false;
+            lock (state.Sync)
+            {
+                if (!string.IsNullOrWhiteSpace(trimmedDevice)
+                    && !string.IsNullOrWhiteSpace(state.DeviceId)
+                    && string.Equals(state.DeviceId, trimmedDevice, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = true;
+                }
+                else if (userId != Guid.Empty
+                         && state.UserId == userId
+                         && !string.IsNullOrWhiteSpace(trimmedClient)
+                         && !string.IsNullOrWhiteSpace(state.ClientName)
+                         && string.Equals(state.ClientName, trimmedClient, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = true;
+                }
+
+                if (!matched)
+                {
+                    continue;
+                }
+                foreach (var id in state.LastKnownQueueItemIds)
+                {
+                    excluded.Add(id);
+                }
+                foreach (var id in state.RecentPlayedItemIds)
+                {
+                    excluded.Add(id);
+                }
+                foreach (var id in state.InjectedItemIds)
+                {
+                    excluded.Add(id);
+                }
+            }
+        }
+
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            if (_externalRecommendations.TryGetValue(key, out var history))
+            {
+                lock (history.Sync)
+                {
+                    foreach (var id in history.Set)
+                    {
+                        excluded.Add(id);
+                    }
+                }
+            }
+        }
+
+        return excluded.Count <= maxItems
+            ? excluded.ToList()
+            : excluded.Take(maxItems).ToList();
+    }
+
+    public void RecordExternalRecommendations(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        IEnumerable<Guid> itemIds)
+    {
+        var ids = itemIds.Where(id => id != Guid.Empty).ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            var history = _externalRecommendations.GetOrAdd(key, _ => new ExternalRecHistory());
+            lock (history.Sync)
+            {
+                foreach (var id in ids)
+                {
+                    AddBounded(history.Order, history.Set, id, MaxRecentItems);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> BuildClientKeys(Guid userId, string? deviceId, string? clientName)
+    {
+        if (!string.IsNullOrWhiteSpace(deviceId))
+        {
+            yield return $"device:{deviceId.Trim()}";
+        }
+        if (!string.IsNullOrWhiteSpace(clientName))
+        {
+            yield return $"userclient:{userId:N}:{clientName.Trim().ToLowerInvariant()}";
+        }
+    }
+
+    private static void RecordSessionContext(SessionQueueState state, SessionPlaybackSnapshot snapshot, DateTimeOffset now, bool recordItemAsPlayed)
+    {
+        lock (state.Sync)
+        {
+            state.LastTouchedUtc = now;
+            if (snapshot.UserId != Guid.Empty)
+            {
+                state.UserId = snapshot.UserId;
+            }
+            if (!string.IsNullOrWhiteSpace(snapshot.DeviceId))
+            {
+                state.DeviceId = snapshot.DeviceId.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(snapshot.ClientName))
+            {
+                state.ClientName = snapshot.ClientName.Trim();
+            }
+            if (snapshot.QueueItemIds.Count > 0)
+            {
+                state.LastKnownQueueItemIds.Clear();
+                foreach (var id in snapshot.QueueItemIds)
+                {
+                    if (id != Guid.Empty)
+                    {
+                        state.LastKnownQueueItemIds.Add(id);
+                    }
+                }
+            }
+            if (recordItemAsPlayed && snapshot.ItemId != Guid.Empty)
+            {
+                AddBounded(state.RecentPlayedOrder, state.RecentPlayedItemIds, snapshot.ItemId, MaxRecentItems);
+            }
+        }
+    }
+
+    private static void AddBounded(Queue<Guid> order, HashSet<Guid> set, Guid id, int limit)
+    {
+        if (!set.Add(id))
+        {
+            return;
+        }
+        order.Enqueue(id);
+        while (order.Count > limit)
+        {
+            var oldest = order.Dequeue();
+            set.Remove(oldest);
+        }
+    }
+
     public async Task OnPlaybackStartAsync(
         SessionPlaybackSnapshot snapshot,
         CancellationToken cancellationToken = default,
@@ -89,6 +295,8 @@ public sealed class LiveQueueOrchestrator
 
         var now = nowUtc ?? DateTimeOffset.UtcNow;
         var state = GetOrCreateState(snapshot.SessionId, now);
+        RecordSessionContext(state, snapshot, now, recordItemAsPlayed: true);
+
         var cfg = await GetConfigAsync(now, cancellationToken).ConfigureAwait(false);
         if (cfg is null || !cfg.SmartShuffleLiveEnabled)
         {
@@ -111,7 +319,7 @@ public sealed class LiveQueueOrchestrator
 
         var interval = Math.Clamp(cfg.SmartShuffleInsertInterval, 1, 20);
         var shouldInject = false;
-        HashSet<Guid> injectedSnapshot;
+        HashSet<Guid> excludedSnapshot;
         lock (state.Sync)
         {
             state.LastTouchedUtc = now;
@@ -131,7 +339,9 @@ public sealed class LiveQueueOrchestrator
             }
             state.LastShuffleSeedId = snapshot.ItemId;
             shouldInject = true;
-            injectedSnapshot = new HashSet<Guid>(state.InjectedItemIds);
+            excludedSnapshot = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
+            excludedSnapshot.UnionWith(state.RecentPlayedItemIds);
+            excludedSnapshot.UnionWith(state.InjectedItemIds);
         }
 
         if (!shouldInject)
@@ -158,6 +368,8 @@ public sealed class LiveQueueOrchestrator
             PrefetchMissingCount = cfg.AutoDownloadMissingEnabled ? 2 : 0,
             RequestSource = "smart_shuffle_live",
             ClientName = snapshot.ClientName,
+            ExcludeServerItemIds = excludedSnapshot.Take(500).Select(id => id.ToString("N")).ToList(),
+            ExcludeRecentPlayed = true,
         }, cancellationToken).ConfigureAwait(false);
 
         if (similar?.Items is not { Count: > 0 })
@@ -169,17 +381,11 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
-        var excluded = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
-        foreach (var id in injectedSnapshot)
-        {
-            excluded.Add(id);
-        }
-
         HubRecommendItem? pickItem = null;
         Guid? pick = null;
         foreach (var item in similar.Items)
         {
-            if (Guid.TryParse(item.ServerItemId, out var parsed) && !excluded.Contains(parsed))
+            if (Guid.TryParse(item.ServerItemId, out var parsed) && !excludedSnapshot.Contains(parsed))
             {
                 pick = parsed;
                 pickItem = item;
@@ -251,9 +457,22 @@ public sealed class LiveQueueOrchestrator
         }
 
         var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var state = GetOrCreateState(snapshot.SessionId, now);
+        RecordSessionContext(state, snapshot, now, recordItemAsPlayed: false);
+
         var cfg = await GetConfigAsync(now, cancellationToken).ConfigureAwait(false);
         if (cfg is null || !cfg.SmartQueueEnabled)
         {
+            return;
+        }
+
+        if (IsExternalQueueClientActive(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, now))
+        {
+            var clientLabel = string.IsNullOrWhiteSpace(snapshot.ClientName) ? "client" : snapshot.ClientName;
+            ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
+                $"Smart Queue deferred for {clientLabel}: client is using AudioMuseAI directly",
+                "Skipped server-side queue injection because this client requested AudioMuseAI recommendations within the last 45 minutes.",
+                cancellationToken);
             return;
         }
 
@@ -272,8 +491,7 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
-        var state = GetOrCreateState(snapshot.SessionId, now);
-        HashSet<Guid> injectedSnapshot;
+        HashSet<Guid> excludedSnapshot;
         lock (state.Sync)
         {
             state.LastTouchedUtc = now;
@@ -290,7 +508,9 @@ public sealed class LiveQueueOrchestrator
                 return;
             }
             state.LastAutoplaySeedId = snapshot.ItemId;
-            injectedSnapshot = new HashSet<Guid>(state.InjectedItemIds);
+            excludedSnapshot = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
+            excludedSnapshot.UnionWith(state.RecentPlayedItemIds);
+            excludedSnapshot.UnionWith(state.InjectedItemIds);
         }
 
         var pluginCfg = _getConfig();
@@ -317,17 +537,13 @@ public sealed class LiveQueueOrchestrator
             PrefetchMissingCount = prefetch,
             RequestSource = "smart_queue_live",
             ClientName = snapshot.ClientName,
+            ExcludeServerItemIds = excludedSnapshot.Take(500).Select(id => id.ToString("N")).ToList(),
+            ExcludeRecentPlayed = true,
         }, cancellationToken).ConfigureAwait(false);
 
         if (similar?.Items is not { Count: > 0 })
         {
             return;
-        }
-
-        var excluded = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
-        foreach (var id in injectedSnapshot)
-        {
-            excluded.Add(id);
         }
 
         var toQueue = new List<Guid>(batchSize);
@@ -337,7 +553,7 @@ public sealed class LiveQueueOrchestrator
             {
                 break;
             }
-            if (Guid.TryParse(item.ServerItemId, out var parsed) && excluded.Add(parsed))
+            if (Guid.TryParse(item.ServerItemId, out var parsed) && excludedSnapshot.Add(parsed))
             {
                 toQueue.Add(parsed);
             }

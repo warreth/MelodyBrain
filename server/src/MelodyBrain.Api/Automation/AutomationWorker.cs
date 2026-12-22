@@ -10,6 +10,7 @@ public sealed class AutomationWorker : BackgroundService
     private readonly AppConfigStore _config;
     private readonly BrainStore _store;
     private readonly ListeningHistoryService _history;
+    private readonly HistoryImportJobService? _historyJobs;
     private readonly ILogger<AutomationWorker> _logger;
     private DateTimeOffset _lastPruneAt = DateTimeOffset.MinValue;
 
@@ -18,13 +19,15 @@ public sealed class AutomationWorker : BackgroundService
         AppConfigStore config,
         BrainStore store,
         ListeningHistoryService history,
-        ILogger<AutomationWorker> logger)
+        ILogger<AutomationWorker> logger,
+        HistoryImportJobService? historyJobs = null)
     {
         _automation = automation;
         _config = config;
         _store = store;
         _history = history;
         _logger = logger;
+        _historyJobs = historyJobs;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -72,6 +75,7 @@ public sealed class AutomationWorker : BackgroundService
                     {
                         continue;
                     }
+                    TryStartScheduledListenBrainzSync(now);
                     var config = _config.GetAutomationConfig();
                     foreach (var task in new[]
                              {
@@ -111,6 +115,42 @@ public sealed class AutomationWorker : BackgroundService
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             // Normal host shutdown.
+        }
+    }
+
+    private void TryStartScheduledListenBrainzSync(DateTimeOffset now)
+    {
+        if (_historyJobs is null) return;
+        try
+        {
+            var settings = _config.GetSettings();
+            if (!settings.ListenBrainzAutoSyncEnabled
+                || string.IsNullOrWhiteSpace(settings.ListenBrainzUsername))
+            {
+                return;
+            }
+            var intervalHours = Math.Clamp(
+                settings.ListenBrainzSyncIntervalHours <= 0 ? 24 : settings.ListenBrainzSyncIntervalHours, 1, 168);
+            var last = settings.ListenBrainzLastSyncedAt;
+            if (last is not null && now - last.Value < TimeSpan.FromHours(intervalHours))
+            {
+                return;
+            }
+            if (_historyJobs.TryStartListenBrainzImport(
+                    settings.ListenBrainzUsername,
+                    settings.ListenBrainzToken,
+                    incremental: true,
+                    maxListens: 0,
+                    out _, out _, out _))
+            {
+                _logger.LogInformation(
+                    "Started scheduled ListenBrainz incremental sync for {User}",
+                    settings.ListenBrainzUsername);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Scheduled ListenBrainz sync check failed");
         }
     }
 }

@@ -26,7 +26,10 @@ public sealed record HistoryImportProgress(
     int PagesFetched,
     DateTimeOffset? OldestDate,
     DateTimeOffset? NewestDate,
-    string Message);
+    string Message,
+    int AlreadyImported = 0,
+    long? TotalListens = null,
+    int? ProgressPercent = null);
 
 public sealed class ListenBrainzHistoryImporter
 {
@@ -64,6 +67,129 @@ public sealed class ListenBrainzHistoryImporter
         CancellationToken cancellationToken = default) =>
         ImportListenBrainzAsync(username, maxListens, null, false, null, cancellationToken);
 
+    public static string? NormalizeToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = raw.Trim();
+        if (clean.StartsWith("Token ", StringComparison.OrdinalIgnoreCase))
+            clean = clean[6..].Trim();
+        return clean.Length > 0 ? clean : null;
+    }
+
+    public async Task<ListenBrainzTestResult> TestConnectionAsync(
+        string username,
+        string? userToken,
+        CancellationToken cancellationToken = default)
+    {
+        var user = (username ?? string.Empty).Trim();
+        if (!UsernamePattern.IsMatch(user))
+        {
+            return new ListenBrainzTestResult
+            {
+                Ok = false,
+                Message = "ListenBrainz username must be 1 to 64 letters, numbers, underscores or hyphens.",
+            };
+        }
+
+        var token = NormalizeToken(userToken);
+        var listenCount = await TryFetchListenCountAsync(user, token, cancellationToken);
+        if (listenCount is null)
+        {
+            return new ListenBrainzTestResult
+            {
+                Ok = false,
+                Username = user,
+                Message = "Could not reach ListenBrainz or the user was not found.",
+            };
+        }
+
+        bool? tokenValid = null;
+        if (token is not null)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.listenbrainz.org/1/validate-token");
+                req.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                req.Headers.TryAddWithoutValidation("Authorization", $"Token {token}");
+                using var res = await _http.SendAsync(req, cancellationToken);
+                if (res.IsSuccessStatusCode)
+                {
+                    using var stream = await res.Content.ReadAsStreamAsync(cancellationToken);
+                    using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                    if (doc.RootElement.TryGetProperty("valid", out var validProp))
+                    {
+                        tokenValid = validProp.ValueKind == JsonValueKind.True;
+                    }
+                }
+                else if (res.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    tokenValid = false;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "ListenBrainz token validation failed for {User}", user);
+            }
+        }
+
+        if (tokenValid == false)
+        {
+            return new ListenBrainzTestResult
+            {
+                Ok = false,
+                Username = user,
+                ListenCount = listenCount,
+                TokenValid = false,
+                Message = $"Found user '{user}' ({listenCount:N0} listens), but the user token was rejected.",
+            };
+        }
+
+        return new ListenBrainzTestResult
+        {
+            Ok = true,
+            Username = user,
+            ListenCount = listenCount,
+            TokenValid = tokenValid,
+            Message = tokenValid == true
+                ? $"Connected to '{user}' ({listenCount:N0} listens). Token is valid."
+                : $"Found user '{user}' ({listenCount:N0} listens).",
+        };
+    }
+
+    private async Task<long?> TryFetchListenCountAsync(
+        string user,
+        string? normalizedToken,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user)}/listen-count");
+            req.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+            if (!string.IsNullOrWhiteSpace(normalizedToken))
+            {
+                req.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+            }
+            using var res = await _http.SendAsync(req, cancellationToken);
+            if (!res.IsSuccessStatusCode) return null;
+            using var stream = await res.Content.ReadAsStreamAsync(cancellationToken);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (doc.RootElement.TryGetProperty("payload", out var payload)
+                && payload.TryGetProperty("count", out var countProp)
+                && countProp.TryGetInt64(out var count))
+            {
+                return count;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not fetch ListenBrainz listen count for {User}", user);
+            return null;
+        }
+    }
+
     public async Task<HistoryImportResult> ImportListenBrainzAsync(
         string username,
         int maxListens,
@@ -82,6 +208,8 @@ public sealed class ListenBrainzHistoryImporter
             };
         }
 
+        var normalizedToken = NormalizeToken(userToken);
+        var totalListens = await TryFetchListenCountAsync(user, normalizedToken, cancellationToken);
         var unbounded = maxListens <= 0;
         var limit = unbounded ? int.MaxValue : maxListens;
         long? watermark = incremental ? _history.GetListenBrainzWatermark(user) : null;
@@ -90,18 +218,27 @@ public sealed class ListenBrainzHistoryImporter
         DateTimeOffset? oldestDate = null;
         DateTimeOffset? newestDate = null;
         var imported = 0;
+        var alreadyImported = 0;
         var matched = 0;
         var skipped = 0;
+        var seenTotal = 0;
         var pagesFetched = 0;
         var consecutive429 = 0;
         const int maxConsecutive429 = 5;
 
+        int? CalcPercent()
+        {
+            var denom = !unbounded ? (long)limit : (totalListens ?? 0);
+            if (denom <= 0) return null;
+            return (int)Math.Clamp(Math.Round(seenTotal * 100.0 / denom), 0, 99);
+        }
+
         try
         {
-            while (unbounded || imported + skipped < limit)
+            while (unbounded || imported + alreadyImported + skipped < limit)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var count = unbounded ? 100 : Math.Min(100, limit - imported - skipped);
+                var count = unbounded ? 1000 : Math.Min(1000, limit - imported - alreadyImported - skipped);
                 var url = $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user)}/listens?count={count}";
                 if (maxTimestamp is not null)
                 {
@@ -113,15 +250,15 @@ public sealed class ListenBrainzHistoryImporter
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Get, url);
                     request.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
-                    if (!string.IsNullOrWhiteSpace(userToken))
+                    if (!string.IsNullOrWhiteSpace(normalizedToken))
                     {
-                        request.Headers.TryAddWithoutValidation("Authorization", $"Token {userToken.Trim()}");
+                        request.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
                     }
                     response = await _http.SendAsync(request, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate);
+                    return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate, alreadyImported, totalListens, CalcPercent());
                 }
 
                 using (response)
@@ -204,6 +341,7 @@ public sealed class ListenBrainzHistoryImporter
                         pageMin = pageMin is null || ts < pageMin ? ts : pageMin;
                         if (watermark is { } wm && ts <= wm)
                         {
+                            alreadyImported++;
                             continue;
                         }
                         if (newestSeen is null || ts > newestSeen.Value)
@@ -221,6 +359,7 @@ public sealed class ListenBrainzHistoryImporter
                         batch.Add(play);
                     }
 
+                    seenTotal += pageCount;
                     if (batch.Count > 0)
                     {
                         var (batchImported, batchMatched, batchSkipped) = FlushBatch(batch, user, "listenbrainz_sync");
@@ -236,7 +375,10 @@ public sealed class ListenBrainzHistoryImporter
                         pagesFetched,
                         oldestDate,
                         newestDate,
-                        $"Synced {pagesFetched} {(pagesFetched == 1 ? "page" : "pages")} ({imported} imported)..."));
+                        $"Page {pagesFetched}: {imported} new, {alreadyImported} already synced, {skipped} unmatched.",
+                        alreadyImported,
+                        totalListens,
+                        CalcPercent()));
 
                     if (pageCount == 0 || pageMin is null)
                     {
@@ -250,8 +392,8 @@ public sealed class ListenBrainzHistoryImporter
                     {
                         break;
                     }
-                    maxTimestamp = pageMin.Value - 1;
-                    if (pageCount < count)
+                    maxTimestamp = pageMin.Value;
+                    if (pageCount < Math.Min(count, 100))
                     {
                         break;
                     }
@@ -266,7 +408,7 @@ public sealed class ListenBrainzHistoryImporter
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate);
+            return CancelledResult(imported, matched, skipped, pagesFetched, oldestDate, newestDate, alreadyImported, totalListens, CalcPercent());
         }
 
         if (newestSeen is > 0 && (watermark is null || newestSeen.Value > watermark.Value))
@@ -278,14 +420,17 @@ public sealed class ListenBrainzHistoryImporter
         {
             Ok = true,
             Imported = imported,
+            AlreadyImported = alreadyImported,
             Matched = matched,
             Skipped = skipped,
             PagesFetched = pagesFetched,
+            TotalListens = totalListens,
+            ProgressPercent = 100,
             OldestDate = oldestDate,
             NewestDate = newestDate,
             Message = imported > 0
-                ? $"Imported {imported} listens across {pagesFetched} {(pagesFetched == 1 ? "page" : "pages")}."
-                : "No new listens were imported.",
+                ? $"Imported {imported} listens ({alreadyImported} already synced, {skipped} unmatched) across {pagesFetched} {(pagesFetched == 1 ? "page" : "pages")}."
+                : $"No new listens were imported ({alreadyImported} already synced).",
         };
     }
 
@@ -982,14 +1127,20 @@ public sealed class ListenBrainzHistoryImporter
         int skipped,
         int pagesFetched,
         DateTimeOffset? oldest,
-        DateTimeOffset? newest) => new()
+        DateTimeOffset? newest,
+        int alreadyImported = 0,
+        long? totalListens = null,
+        int? progressPercent = null) => new()
     {
         Ok = false,
         Cancelled = true,
         Imported = imported,
+        AlreadyImported = alreadyImported,
         Matched = matched,
         Skipped = skipped,
         PagesFetched = pagesFetched,
+        TotalListens = totalListens,
+        ProgressPercent = progressPercent,
         OldestDate = oldest,
         NewestDate = newest,
         Message = $"Import cancelled after {imported} imported plays.",

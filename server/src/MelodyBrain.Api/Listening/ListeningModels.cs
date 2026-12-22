@@ -174,13 +174,31 @@ public sealed class ListenBrainzImportRequest
     public int MaxListens { get; set; }
 }
 
+public sealed class ListenBrainzTestRequest
+{
+    public string Username { get; set; } = string.Empty;
+    public string? Token { get; set; }
+}
+
+public sealed class ListenBrainzTestResult
+{
+    public bool Ok { get; init; }
+    public string? Username { get; init; }
+    public long? ListenCount { get; init; }
+    public bool? TokenValid { get; init; }
+    public string Message { get; init; } = string.Empty;
+}
+
 public sealed class HistoryImportResult
 {
     public bool Ok { get; init; }
     public int Imported { get; init; }
+    public int AlreadyImported { get; init; }
     public int Matched { get; init; }
     public int Skipped { get; init; }
     public int PagesFetched { get; init; }
+    public long? TotalListens { get; init; }
+    public int? ProgressPercent { get; init; }
     public DateTimeOffset? OldestDate { get; init; }
     public DateTimeOffset? NewestDate { get; init; }
     public bool Cancelled { get; init; }
@@ -193,9 +211,12 @@ public sealed class HistoryImportStatus
     public string? Source { get; init; }
     public string? Username { get; init; }
     public int Imported { get; init; }
+    public int AlreadyImported { get; init; }
     public int Matched { get; init; }
     public int Skipped { get; init; }
     public int PagesFetched { get; init; }
+    public long? TotalListens { get; init; }
+    public int? ProgressPercent { get; init; }
     public DateTimeOffset? OldestDate { get; init; }
     public DateTimeOffset? NewestDate { get; init; }
     public string Message { get; init; } = string.Empty;

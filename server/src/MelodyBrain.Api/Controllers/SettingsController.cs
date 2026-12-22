@@ -76,9 +76,29 @@ public sealed class SettingsController : ControllerBase
         settings.SmartShuffleInsertEvery = Math.Clamp(insertInterval, 1, 20);
         settings.SmartShuffleInsertInterval = null;
         settings.SmartShuffleFamiliarityMix = Math.Clamp(settings.SmartShuffleFamiliarityMix, 0, 100);
+        var existing = _config.GetSettings();
         settings.ListenBrainzUsername = string.IsNullOrWhiteSpace(settings.ListenBrainzUsername)
             ? null
             : settings.ListenBrainzUsername.Trim();
+        if (settings.ClearListenBrainzToken)
+        {
+            settings.ListenBrainzToken = null;
+        }
+        else if (!string.IsNullOrWhiteSpace(settings.ListenBrainzToken))
+        {
+            var tok = settings.ListenBrainzToken.Trim();
+            if (tok.StartsWith("Token ", StringComparison.OrdinalIgnoreCase))
+                tok = tok[6..].Trim();
+            settings.ListenBrainzToken = tok.Length > 0 ? tok : null;
+        }
+        else
+        {
+            settings.ListenBrainzToken = existing.ListenBrainzToken;
+        }
+        settings.ClearListenBrainzToken = false;
+        settings.ListenBrainzSyncIntervalHours = Math.Clamp(
+            settings.ListenBrainzSyncIntervalHours <= 0 ? 24 : settings.ListenBrainzSyncIntervalHours, 1, 168);
+        settings.ListenBrainzLastSyncedAt ??= existing.ListenBrainzLastSyncedAt;
 
         if (settings.DownloaderProvider == "none")
         {

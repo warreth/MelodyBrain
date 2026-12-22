@@ -86,6 +86,19 @@ public sealed class ListeningController : ControllerBase
     public ActionResult<IReadOnlyList<QueueActionRecord>> QueueActions([FromQuery] int limit = 20) =>
         Ok(_history.GetQueueActions(Math.Clamp(limit, 1, 100)));
 
+    [HttpPost("history/listenbrainz/test")]
+    [ProducesResponseType(typeof(ListenBrainzTestResult), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ListenBrainzTestResult>> TestListenBrainz(
+        [FromBody] ListenBrainzTestRequest request,
+        CancellationToken cancellationToken)
+    {
+        var settings = _config.GetSettings();
+        var user = string.IsNullOrWhiteSpace(request.Username) ? settings.ListenBrainzUsername ?? string.Empty : request.Username.Trim();
+        var token = string.IsNullOrWhiteSpace(request.Token) ? settings.ListenBrainzToken : request.Token.Trim();
+        var result = await _importer.TestConnectionAsync(user, token, cancellationToken);
+        return Ok(result);
+    }
+
     [HttpPost("history/import/listenbrainz")]
     [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -93,9 +106,11 @@ public sealed class ListeningController : ControllerBase
     public ActionResult<HistoryImportStatus> ImportListenBrainz(
         [FromBody] ListenBrainzImportRequest request)
     {
+        var settings = _config.GetSettings();
+        var token = string.IsNullOrWhiteSpace(request.Token) ? settings.ListenBrainzToken : request.Token;
         if (!_jobs.TryStartListenBrainzImport(
                 request.Username,
-                request.Token,
+                token,
                 request.Incremental,
                 request.MaxListens,
                 out var status,

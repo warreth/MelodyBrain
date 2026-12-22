@@ -32,6 +32,13 @@ public sealed class AppSettings
     public int? SmartShuffleInsertInterval { get; set; }
     public int SmartShuffleFamiliarityMix { get; set; } = 60;
     public string? ListenBrainzUsername { get; set; }
+    public string? ListenBrainzToken { get; set; }
+    public bool ClearListenBrainzToken { get; set; }
+    public bool ListenBrainzIncremental { get; set; } = true;
+    public bool ListenBrainzAutoSyncEnabled { get; set; }
+    public int ListenBrainzSyncIntervalHours { get; set; } = 24;
+    public DateTimeOffset? ListenBrainzLastSyncedAt { get; set; }
+    public bool AutoRefreshAfterDownload { get; set; } = true;
 }
 
 public sealed class SettingsResponse
@@ -61,6 +68,23 @@ public sealed class SettingsResponse
     public int SmartShuffleInsertInterval { get; init; } = 3;
     public int SmartShuffleFamiliarityMix { get; init; } = 60;
     public string? ListenBrainzUsername { get; init; }
+    public bool HasListenBrainzToken { get; init; }
+    public string? ListenBrainzTokenHint { get; init; }
+    public bool ListenBrainzIncremental { get; init; } = true;
+    public bool ListenBrainzAutoSyncEnabled { get; init; }
+    public int ListenBrainzSyncIntervalHours { get; init; } = 24;
+    public DateTimeOffset? ListenBrainzLastSyncedAt { get; init; }
+    public bool AutoRefreshAfterDownload { get; init; } = true;
+
+    private static string? MaskToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = raw.Trim();
+        if (clean.StartsWith("Token ", StringComparison.OrdinalIgnoreCase))
+            clean = clean[6..].Trim();
+        if (clean.Length <= 6) return "saved";
+        return $"...{clean[^4..]}";
+    }
 
     public static SettingsResponse From(AppSettings settings) => new()
     {
@@ -89,6 +113,13 @@ public sealed class SettingsResponse
         SmartShuffleInsertInterval = settings.SmartShuffleInsertEvery,
         SmartShuffleFamiliarityMix = settings.SmartShuffleFamiliarityMix,
         ListenBrainzUsername = settings.ListenBrainzUsername,
+        HasListenBrainzToken = !string.IsNullOrWhiteSpace(settings.ListenBrainzToken),
+        ListenBrainzTokenHint = MaskToken(settings.ListenBrainzToken),
+        ListenBrainzIncremental = settings.ListenBrainzIncremental,
+        ListenBrainzAutoSyncEnabled = settings.ListenBrainzAutoSyncEnabled,
+        ListenBrainzSyncIntervalHours = Math.Clamp(settings.ListenBrainzSyncIntervalHours <= 0 ? 24 : settings.ListenBrainzSyncIntervalHours, 1, 168),
+        ListenBrainzLastSyncedAt = settings.ListenBrainzLastSyncedAt,
+        AutoRefreshAfterDownload = settings.AutoRefreshAfterDownload,
     };
 }
 
@@ -451,6 +482,38 @@ public sealed partial class AppConfigStore
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """;
             command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings, JsonOptions));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public HistoryImportStatus? GetListenBrainzLastStatus()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = 'listenbrainz_last_status'";
+        var json = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<HistoryImportStatus>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public void SaveListenBrainzLastStatus(HistoryImportStatus status)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('listenbrainz_last_status', $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(status, JsonOptions));
             command.ExecuteNonQuery();
         }
     }

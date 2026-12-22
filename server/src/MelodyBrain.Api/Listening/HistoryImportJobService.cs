@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using MelodyBrain.Api.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace MelodyBrain.Api.Listening;
@@ -10,22 +11,47 @@ public sealed class HistoryImportJobService : IDisposable
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly ListenBrainzHistoryImporter _importer;
+    private readonly AppConfigStore? _config;
     private readonly ILogger<HistoryImportJobService> _logger;
     private readonly object _gate = new();
     private CancellationTokenSource? _activeCts;
     private Task? _activeTask;
-    private HistoryImportStatus _status = new()
-    {
-        State = "idle",
-        Message = "No import running.",
-    };
+    private HistoryImportStatus _status;
 
     public HistoryImportJobService(
         ListenBrainzHistoryImporter importer,
-        ILogger<HistoryImportJobService> logger)
+        ILogger<HistoryImportJobService> logger,
+        AppConfigStore? config = null)
     {
         _importer = importer;
         _logger = logger;
+        _config = config;
+        _status = _config?.GetListenBrainzLastStatus() ?? new HistoryImportStatus
+        {
+            State = "idle",
+            Message = "No import running.",
+        };
+        if (_status.State == "running")
+        {
+            _status = new HistoryImportStatus
+            {
+                State = "cancelled",
+                Source = _status.Source,
+                Username = _status.Username,
+                Imported = _status.Imported,
+                AlreadyImported = _status.AlreadyImported,
+                Matched = _status.Matched,
+                Skipped = _status.Skipped,
+                PagesFetched = _status.PagesFetched,
+                TotalListens = _status.TotalListens,
+                ProgressPercent = _status.ProgressPercent,
+                OldestDate = _status.OldestDate,
+                NewestDate = _status.NewestDate,
+                Message = "Previous import was interrupted by a restart.",
+                StartedAt = _status.StartedAt,
+                FinishedAt = DateTimeOffset.UtcNow,
+            };
+        }
     }
 
     public HistoryImportStatus GetStatus()
@@ -56,11 +82,13 @@ public sealed class HistoryImportJobService : IDisposable
 
         lock (_gate)
         {
-            if (_status.State == "running")
+            if (_status.State == "running" || _activeTask is { IsCompleted: false })
             {
                 status = _status;
                 statusCode = StatusCodes.Status409Conflict;
-                error = "A history import is already running.";
+                error = _status.State == "running"
+                    ? "A history import is already running."
+                    : "The previous import is still stopping. Try again in a moment.";
                 return false;
             }
 
@@ -68,6 +96,9 @@ public sealed class HistoryImportJobService : IDisposable
             var cts = new CancellationTokenSource();
             _activeCts = cts;
             var startedAt = DateTimeOffset.UtcNow;
+            var resolvedToken = string.IsNullOrWhiteSpace(token)
+                ? _config?.GetSettings().ListenBrainzToken
+                : token;
             _status = new HistoryImportStatus
             {
                 State = "running",
@@ -80,7 +111,7 @@ public sealed class HistoryImportJobService : IDisposable
             statusCode = StatusCodes.Status202Accepted;
             error = null;
 
-            _activeTask = Task.Run(() => RunListenBrainzAsync(user, token, incremental, maxListens, startedAt, cts));
+            _activeTask = Task.Run(() => RunListenBrainzAsync(user, resolvedToken, incremental, maxListens, startedAt, cts));
             return true;
         }
     }
@@ -141,9 +172,12 @@ public sealed class HistoryImportJobService : IDisposable
                             Source = "listenbrainz",
                             Username = user,
                             Imported = progress.Imported,
+                            AlreadyImported = progress.AlreadyImported,
                             Matched = progress.Matched,
                             Skipped = progress.Skipped,
                             PagesFetched = progress.PagesFetched,
+                            TotalListens = progress.TotalListens,
+                            ProgressPercent = progress.ProgressPercent,
                             OldestDate = progress.OldestDate,
                             NewestDate = progress.NewestDate,
                             Message = progress.Message,
@@ -165,15 +199,19 @@ public sealed class HistoryImportJobService : IDisposable
                     Source = "listenbrainz",
                     Username = user,
                     Imported = result.Imported,
+                    AlreadyImported = result.AlreadyImported,
                     Matched = result.Matched,
                     Skipped = result.Skipped,
                     PagesFetched = result.PagesFetched,
+                    TotalListens = result.TotalListens,
+                    ProgressPercent = result.Ok ? 100 : result.ProgressPercent,
                     OldestDate = result.OldestDate,
                     NewestDate = result.NewestDate,
                     Message = result.Message,
                     StartedAt = startedAt,
                     FinishedAt = DateTimeOffset.UtcNow,
                 };
+                PersistStatusSafe(_status, markSynced: result.Ok && !result.Cancelled);
             }
         }
         catch (OperationCanceledException)
@@ -224,6 +262,25 @@ public sealed class HistoryImportJobService : IDisposable
                     };
                 }
             }
+        }
+    }
+
+    private void PersistStatusSafe(HistoryImportStatus status, bool markSynced)
+    {
+        if (_config is null) return;
+        try
+        {
+            _config.SaveListenBrainzLastStatus(status);
+            if (markSynced)
+            {
+                var settings = _config.GetSettings();
+                settings.ListenBrainzLastSyncedAt = status.FinishedAt ?? DateTimeOffset.UtcNow;
+                _config.SaveSettings(settings);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not persist ListenBrainz import status");
         }
     }
 

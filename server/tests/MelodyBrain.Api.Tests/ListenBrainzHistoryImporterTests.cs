@@ -310,10 +310,17 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         var baseTs = 1770000000L;
         var pageCall = 0;
 
+        var listenRequests = 0;
         var handler = new MockHandler(request =>
         {
             Assert.True(request.Headers.TryGetValues("Authorization", out var authValues));
             Assert.Contains("Token lb-secret-token", authValues);
+
+            if (request.RequestUri!.AbsolutePath.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+            {
+                return MockHandler.Json(JsonSerializer.Serialize(new { payload = new { count = totalListens } }));
+            }
+            listenRequests++;
 
             var query = request.RequestUri!.Query;
             var maxTsMatch = System.Text.RegularExpressions.Regex.Match(query, @"max_ts=(\d+)");
@@ -360,7 +367,7 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         Assert.Equal(52, result.PagesFetched);
         Assert.Equal(totalListens, result.Matched);
         Assert.Equal(totalListens, result.Imported);
-        Assert.Equal(52, handler.Requests.Count);
+        Assert.Equal(52, listenRequests);
     }
 
     [Fact]
@@ -369,8 +376,12 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         using var lease = _store.Acquire();
         var track = lease.Snapshot.GetTrack(94)!;
         var page = 0;
-        var handler = new MockHandler(_ =>
+        var handler = new MockHandler(req =>
         {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+            {
+                return MockHandler.Json("""{"payload":{"count":200}}""");
+            }
             page++;
             if (page == 1)
             {
@@ -391,7 +402,7 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
                     },
                 }));
             }
-            Thread.Sleep(1500);
+            Thread.Sleep(3000);
             return MockHandler.Json("""{"payload":{"listens":[]}}""");
         });
 
@@ -439,6 +450,10 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
 
         var handler = new MockHandler(req =>
         {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+            {
+                return MockHandler.Json("""{"payload":{"count":150}}""");
+            }
             var query = req.RequestUri!.Query;
             Assert.DoesNotContain("min_ts=", query, StringComparison.Ordinal);
             var batch = query.Contains("max_ts=", StringComparison.Ordinal)
@@ -465,8 +480,12 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
         _config.SaveListenBrainzWatermark("rluser", oldWatermark);
 
         var attempts = 0;
-        var rateLimitedHandler = new MockHandler(_ =>
+        var rateLimitedHandler = new MockHandler(req =>
         {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+            {
+                return MockHandler.Json("""{"payload":{"count":100}}""");
+            }
             attempts++;
             return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
         });

@@ -129,6 +129,7 @@ builder.Services.AddSingleton<AppConfigStore>(services =>
     return new AppConfigStore(PathHelpers.ResolvePath(configured, environment.ContentRootPath));
 });
 builder.Services.AddSingleton<DownloaderFactory>();
+builder.Services.AddSingleton<MelodyBrain.Api.Services.ActivityService>();
 builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddSingleton<ListeningHistoryService>();
 builder.Services.AddSingleton<PersonalReranker>();

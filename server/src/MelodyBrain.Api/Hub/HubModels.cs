@@ -22,6 +22,8 @@ public sealed class RegisteredServerDto
     public int MatchedTrackCount { get; init; }
     public int PlaylistCount { get; init; }
     public bool IsConnected { get; init; }
+    public bool IsBlocked { get; init; }
+    public DateTimeOffset? BlockedAt { get; init; }
 }
 
 public sealed class ServerHeartbeatRequest
@@ -212,6 +214,8 @@ public sealed class HubSimilarRequest
     public string? GenreFilter { get; set; }
     public bool? UsePersonalization { get; set; }
     public int PrefetchMissingCount { get; set; }
+    public string? RequestSource { get; set; }
+    public string? ClientName { get; set; }
 }
 
 public sealed class HubRecommendItemDto
@@ -441,6 +445,8 @@ public sealed class HubPathRequest
     public HubPathTrackInput? EndTrack { get; set; }
     public int MaxSteps { get; set; } = 15;
     public bool LibraryOnly { get; set; } = true;
+    public string? RequestSource { get; set; }
+    public string? ClientName { get; set; }
 }
 
 public sealed class HubPathStepDto

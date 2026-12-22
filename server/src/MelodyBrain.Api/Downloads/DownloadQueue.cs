@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
+using MelodyBrain.Api.Services;
 
 namespace MelodyBrain.Api.Downloads;
 
@@ -9,18 +10,23 @@ public sealed class DownloadQueue : BackgroundService
 {
     private readonly AppConfigStore _config;
     private readonly DownloaderFactory _downloaders;
+    private readonly ActivityService? _activity;
     private readonly ILogger<DownloadQueue> _logger;
+    private readonly object _refreshGate = new();
+    private CancellationTokenSource? _refreshDebounceCts;
     private readonly Channel<DownloadJobRecord> _jobs = Channel.CreateUnbounded<DownloadJobRecord>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
     public DownloadQueue(
         AppConfigStore config,
         DownloaderFactory downloaders,
-        ILogger<DownloadQueue> logger)
+        ILogger<DownloadQueue> logger,
+        ActivityService? activity = null)
     {
         _config = config;
         _downloaders = downloaders;
         _logger = logger;
+        _activity = activity;
     }
 
     public DownloadJobRecord Enqueue(
@@ -166,6 +172,17 @@ public sealed class DownloadQueue : BackgroundService
             _config.SaveDownloadJob(job);
             _config.UpdateDownloadRequestProgress(
                 job.Id, requested.JobId ?? requested.Id, "completed", null, 100, completedAt);
+            _activity?.Record(new ActivityEventInput
+            {
+                Category = ActivityCategories.Downloads,
+                Source = job.Source,
+                Status = "ok",
+                Summary = $"Ready in library: {job.Artist} - {job.Title}",
+                Decision = requested.AlreadyExists ? "Already existed in MelodyBridge" : "Downloaded",
+                Reason = $"Target playlist: {job.TargetPlaylist}",
+                Tracks = [new ActivityTrackEntry(job.TrackId, job.Artist, job.Title, requested.AlreadyExists ? "in_library" : "downloaded")],
+            });
+            SchedulePostDownloadRefresh(settings);
             return;
         }
 
@@ -204,6 +221,22 @@ public sealed class DownloadQueue : BackgroundService
                 job.Status == "completed" ? DateTimeOffset.UtcNow : null);
             if (job.Status is "completed" or "failed")
             {
+                _activity?.Record(new ActivityEventInput
+                {
+                    Category = ActivityCategories.Downloads,
+                    Source = job.Source,
+                    Status = job.Status == "completed" ? "ok" : "error",
+                    Summary = job.Status == "completed"
+                        ? $"Downloaded: {job.Artist} - {job.Title}"
+                        : $"Download failed: {job.Artist} - {job.Title}",
+                    Decision = job.Status == "completed" ? "Completed via MelodyBridge" : "Failed",
+                    Reason = job.Status == "completed" ? $"Saved to {job.TargetPlaylist}" : job.Error,
+                    Tracks = [new ActivityTrackEntry(job.TrackId, job.Artist, job.Title, job.Status)],
+                });
+                if (job.Status == "completed")
+                {
+                    SchedulePostDownloadRefresh(settings);
+                }
                 return;
             }
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
@@ -215,6 +248,68 @@ public sealed class DownloadQueue : BackgroundService
         _config.SaveDownloadJob(job);
         _config.UpdateDownloadRequestProgress(
             job.Id, remoteJobId, "failed", job.Error, 0, null);
+    }
+
+    private void SchedulePostDownloadRefresh(AppSettings settings)
+    {
+        if (!settings.AutoRefreshAfterDownload) return;
+        CancellationTokenSource cts;
+        lock (_refreshGate)
+        {
+            _refreshDebounceCts?.Cancel();
+            _refreshDebounceCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _refreshDebounceCts = cts;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
+                var currentSettings = _config.GetSettings();
+                var downloader = _downloaders.Create(currentSettings);
+                var syncedBridge = false;
+                if (downloader is MelodyBridgeDownloader bridge)
+                {
+                    syncedBridge = await bridge.TriggerJellyfinSyncAsync(cts.Token);
+                }
+
+                var queuedServers = 0;
+                foreach (var server in _config.ListRegisteredServers())
+                {
+                    if (server.IsBlocked || !string.Equals(server.ServerType, "jellyfin", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var existingPending = _config.ListPendingPluginActions(server.ServerId);
+                    if (existingPending.Any(a => string.Equals(a.ActionType, "refresh_library", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    _config.QueuePluginAction(
+                        server.ServerId,
+                        null,
+                        "refresh_library",
+                        new { reason = "post_download" });
+                    queuedServers++;
+                }
+
+                _activity?.Record(new ActivityEventInput
+                {
+                    Category = ActivityCategories.Sync,
+                    Source = "download_queue",
+                    Status = "ok",
+                    Summary = "Triggered post-download library sync",
+                    Decision = syncedBridge ? "MelodyBridge synced managed Jellyfin folders" : "Queued Jellyfin refresh",
+                    Reason = $"Queued refresh_library for {queuedServers} Jellyfin server(s).",
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // Coalesced into a newer download completion.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Post-download refresh failed");
+            }
+        });
     }
 
     private static string NormalizeFormat(string? value)

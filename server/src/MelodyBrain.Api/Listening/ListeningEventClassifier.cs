@@ -34,7 +34,7 @@ public static class ListeningEventClassifier
         {
             return null;
         }
-        if (ratio < 0.25 || (listenedSeconds < 30 && duration >= 120))
+        if (listenedSeconds <= Math.Max(minimumSeconds, 25) && ratio < 0.25)
         {
             return ListeningEventTypes.EarlySkip;
         }

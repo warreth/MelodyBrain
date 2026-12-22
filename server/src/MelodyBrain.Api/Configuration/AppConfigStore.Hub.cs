@@ -209,6 +209,18 @@ public sealed partial class AppConfigStore
             alter.CommandText = "ALTER TABLE server_library_map ADD COLUMN bpm REAL";
             alter.ExecuteNonQuery();
         }
+        if (!HasColumn(connection, "registered_servers", "is_blocked"))
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE registered_servers ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0";
+            alter.ExecuteNonQuery();
+        }
+        if (!HasColumn(connection, "registered_servers", "blocked_at"))
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE registered_servers ADD COLUMN blocked_at TEXT";
+            alter.ExecuteNonQuery();
+        }
     }
 
     private static bool HasColumn(SqliteConnection connection, string tableName, string columnName)
@@ -287,7 +299,9 @@ public sealed partial class AppConfigStore
                 s.last_seen_at,
                 (SELECT count(*) FROM server_library_map m WHERE m.server_id = s.server_id),
                 (SELECT count(*) FROM server_library_map m WHERE m.server_id = s.server_id AND m.track_id IS NOT NULL),
-                (SELECT count(*) FROM server_playlists p WHERE p.server_id = s.server_id)
+                (SELECT count(*) FROM server_playlists p WHERE p.server_id = s.server_id),
+                s.is_blocked,
+                s.blocked_at
             FROM registered_servers s
             ORDER BY s.last_seen_at DESC
             """;
@@ -307,6 +321,8 @@ public sealed partial class AppConfigStore
             }
             var lastSeen = ParseTime(reader.GetString(5));
             var syncedTracks = reader.GetInt32(6);
+            var isBlocked = !reader.IsDBNull(9) && reader.GetInt32(9) != 0;
+            DateTimeOffset? blockedAt = reader.IsDBNull(10) ? null : ParseTime(reader.GetString(10));
             list.Add(new RegisteredServerDto
             {
                 ServerId = reader.GetString(0),
@@ -319,7 +335,9 @@ public sealed partial class AppConfigStore
                 SyncedTracks = syncedTracks,
                 MatchedTrackCount = reader.GetInt32(7),
                 PlaylistCount = reader.GetInt32(8),
-                IsConnected = lastSeen >= DateTimeOffset.UtcNow.AddMinutes(-10),
+                IsConnected = !isBlocked && lastSeen >= DateTimeOffset.UtcNow.AddMinutes(-10),
+                IsBlocked = isBlocked,
+                BlockedAt = blockedAt,
             });
         }
         return list;
@@ -335,6 +353,66 @@ public sealed partial class AppConfigStore
             command.Parameters.AddWithValue("$id", serverId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
             command.ExecuteNonQuery();
+        }
+    }
+
+    public bool IsServerBlocked(string? serverId)
+    {
+        if (string.IsNullOrWhiteSpace(serverId)) return false;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT is_blocked FROM registered_servers WHERE server_id = $id";
+        command.Parameters.AddWithValue("$id", serverId.Trim());
+        var result = command.ExecuteScalar();
+        return result is long l && l != 0;
+    }
+
+    public RegisteredServerDto? SetServerBlocked(string serverId, bool blocked)
+    {
+        var id = serverId.Trim();
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE registered_servers
+                SET is_blocked = $blocked,
+                    blocked_at = $blockedAt
+                WHERE server_id = $id
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$blocked", blocked ? 1 : 0);
+            command.Parameters.AddWithValue("$blockedAt", blocked ? DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) : DBNull.Value);
+            var changed = command.ExecuteNonQuery();
+            if (changed == 0) return null;
+        }
+        return GetRegisteredServer(id);
+    }
+
+    public bool DeleteServer(string serverId)
+    {
+        var id = serverId.Trim();
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            int removed;
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = tx;
+                delete.CommandText = """
+                    DELETE FROM server_library_map WHERE server_id = $id;
+                    DELETE FROM server_playlist_tracks WHERE server_id = $id;
+                    DELETE FROM server_playlists WHERE server_id = $id;
+                    DELETE FROM server_favorites WHERE server_id = $id;
+                    DELETE FROM plugin_pending_actions WHERE server_id = $id;
+                    DELETE FROM registered_servers WHERE server_id = $id;
+                    """;
+                delete.Parameters.AddWithValue("$id", id);
+                removed = delete.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return removed > 0;
         }
     }
 

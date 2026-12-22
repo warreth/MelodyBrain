@@ -274,6 +274,21 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
                ?? throw new InvalidDataException("MelodyBridge returned an empty job response.");
     }
 
+    public async Task<bool> TriggerJellyfinSyncAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var response = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Post, "/api/v1/maintenance/jellyfin-sync"),
+                cancellationToken);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     public override async Task<ConnectionTestResult> TestConnectionAsync(
         CancellationToken cancellationToken = default)
     {

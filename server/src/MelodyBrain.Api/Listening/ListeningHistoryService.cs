@@ -474,8 +474,8 @@ public sealed class ListeningHistoryService
             Replayed = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.Replayed),
             SyncedPlays = listeningCounts.ByType.GetValueOrDefault(ListeningEventTypes.SyncedPlay),
             LivePlays = listeningCounts.Live,
-            ActiveTimeSlot = hourCounts?.Key ?? "unknown",
-            ActiveDayPart = hourCounts?.Key ?? "unknown",
+            ActiveTimeSlot = ListeningEventClassifier.Slot(DateTimeOffset.Now.Hour, DateTimeOffset.Now.DayOfWeek),
+            ActiveDayPart = ListeningEventClassifier.DayPart(DateTimeOffset.Now.Hour),
             TopArtists = topArtists,
             TopTags = tagCounts.OrderByDescending(item => item.Value)
                 .ThenBy(item => item.Key, StringComparer.Ordinal)

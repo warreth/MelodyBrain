@@ -42,6 +42,47 @@ public sealed class HubController : ControllerBase
     public async Task<ActionResult<HubStatusResponse>> Status(CancellationToken cancellationToken) =>
         Ok(await _hub.GetStatusAsync(cancellationToken));
 
+    [HttpGet("servers")]
+    [ProducesResponseType(typeof(IReadOnlyList<RegisteredServerDto>), StatusCodes.Status200OK)]
+    public ActionResult<IReadOnlyList<RegisteredServerDto>> ListServers() =>
+        Ok(_config.ListRegisteredServers());
+
+    [HttpPost("servers/{serverId}/block")]
+    [ProducesResponseType(typeof(RegisteredServerDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<RegisteredServerDto> BlockServer(string serverId)
+    {
+        var updated = _config.SetServerBlocked(serverId, true);
+        return updated is null ? NotFound(new { message = "Server not found." }) : Ok(updated);
+    }
+
+    [HttpPost("servers/{serverId}/unblock")]
+    [ProducesResponseType(typeof(RegisteredServerDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<RegisteredServerDto> UnblockServer(string serverId)
+    {
+        var updated = _config.SetServerBlocked(serverId, false);
+        return updated is null ? NotFound(new { message = "Server not found." }) : Ok(updated);
+    }
+
+    [HttpDelete("servers/{serverId}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult DeleteServer(string serverId) =>
+        _config.DeleteServer(serverId) ? NoContent() : NotFound(new { message = "Server not found." });
+
+    private ActionResult? RejectIfBlocked(string? serverId)
+    {
+        if (_config.IsServerBlocked(serverId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                message = $"Server '{serverId}' is blocked in MelodyBrain.",
+            });
+        }
+        return null;
+    }
+
     [HttpPost("servers/register")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -51,6 +92,7 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         var serverType = (request.ServerType ?? string.Empty).Trim().ToLowerInvariant();
         if (serverType is not ("jellyfin" or "navidrome"))
         {
@@ -76,6 +118,7 @@ public sealed class HubController : ControllerBase
             return BadRequest(new { message = "serverId is required." });
         }
         var serverId = request.ServerId.Trim();
+        if (RejectIfBlocked(serverId) is { } blocked) return blocked;
         var existing = _config.GetRegisteredServer(serverId);
         if (existing is null)
         {
@@ -114,6 +157,7 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         return Ok(_hub.SyncLibrary(request));
     }
 
@@ -126,6 +170,7 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         request.ReplaceAll = false;
         return Ok(_hub.SyncLibrary(request));
     }
@@ -143,6 +188,7 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(resolvedServer) is { } blocked) return blocked;
         var ids = body?.ServerItemIds?.Count > 0
             ? body.ServerItemIds
             : (string.IsNullOrWhiteSpace(serverItemId) ? new List<string>() : new List<string> { serverItemId });
@@ -159,6 +205,7 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         var count = _hub.SyncPlaylists(request);
         return Ok(new { ok = true, serverId = request.ServerId.Trim(), synced = count });
     }
@@ -201,6 +248,7 @@ public sealed class HubController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public ActionResult<HubEventsResponse> RecordEvents([FromBody] HubEventInput request)
     {
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         try
         {
             return Ok(_hub.RecordEvents(request));
@@ -220,27 +268,37 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = "serverId is required." });
         }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
         return Ok(_hub.SyncFavorites(request));
     }
 
     [HttpPost("recommend/similar")]
     [ProducesResponseType(typeof(HubSimilarResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<HubSimilarResponse> RecommendSimilar([FromBody] HubSimilarRequest request) =>
-        Ok(_hub.RecommendSimilar(request));
+    public ActionResult<HubSimilarResponse> RecommendSimilar([FromBody] HubSimilarRequest request)
+    {
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
+        return Ok(_hub.RecommendSimilar(request));
+    }
 
     [HttpPost("recommend/path")]
     [ProducesResponseType(typeof(HubPathResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<HubPathResponse> RecommendPath([FromBody] HubPathRequest request) =>
-        Ok(_hub.RecommendPath(request));
+    public ActionResult<HubPathResponse> RecommendPath([FromBody] HubPathRequest request)
+    {
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
+        return Ok(_hub.RecommendPath(request));
+    }
 
     [HttpPost("recommend/mix")]
     [ProducesResponseType(typeof(HubMixResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<HubMixResponse> RecommendMix([FromBody] HubMixRequest request) =>
-        Ok(_hub.RecommendMix(request));
+    public ActionResult<HubMixResponse> RecommendMix([FromBody] HubMixRequest request)
+    {
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
+        return Ok(_hub.RecommendMix(request));
+    }
 
     [HttpGet("playlists/{playlistId}/bpm")]
     [ProducesResponseType(typeof(HubPlaylistBpmResponse), StatusCodes.Status200OK)]
@@ -321,13 +379,17 @@ public sealed class HubController : ControllerBase
 
     [HttpGet("plugins/{serverId}/config")]
     [ProducesResponseType(typeof(HubPluginConfigResponse), StatusCodes.Status200OK)]
-    public ActionResult<HubPluginConfigResponse> GetPluginConfig(string serverId) =>
-        Ok(_hub.GetPluginConfig(serverId));
+    public ActionResult<HubPluginConfigResponse> GetPluginConfig(string serverId)
+    {
+        if (RejectIfBlocked(serverId) is { } blocked) return blocked;
+        return Ok(_hub.GetPluginConfig(serverId));
+    }
 
     [HttpGet("plugins/{serverId}/pending-actions")]
     [ProducesResponseType(typeof(IReadOnlyList<PluginPendingActionDto>), StatusCodes.Status200OK)]
     public ActionResult<IReadOnlyList<PluginPendingActionDto>> GetPendingPluginActions(string serverId)
     {
+        if (RejectIfBlocked(serverId) is { } blocked) return blocked;
         _config.TouchServerLastSeen(serverId);
         return Ok(_config.ListPendingPluginActions(serverId));
     }
@@ -340,6 +402,7 @@ public sealed class HubController : ControllerBase
         string id,
         [FromBody] PluginActionCompleteRequest? request = null)
     {
+        if (RejectIfBlocked(serverId) is { } blocked) return blocked;
         var req = request ?? new PluginActionCompleteRequest();
         if (!_config.CompletePluginAction(serverId, id, req.Ok, req.TargetPlaylistId, req.Error, out var snapshotId))
         {

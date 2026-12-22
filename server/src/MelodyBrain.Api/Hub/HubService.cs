@@ -8,6 +8,7 @@ using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
+using MelodyBrain.Api.Services;
 
 namespace MelodyBrain.Api.Hub;
 
@@ -23,6 +24,7 @@ public sealed class HubService
     private readonly DownloadQueue _downloads;
     private readonly DownloaderFactory _downloaders;
     private readonly BpmLookupService _bpmLookup;
+    private readonly ActivityService? _activity;
     private readonly ILogger<HubService> _logger;
 
     public HubService(
@@ -34,7 +36,8 @@ public sealed class HubService
         DownloadQueue downloads,
         DownloaderFactory downloaders,
         BpmLookupService bpmLookup,
-        ILogger<HubService> logger)
+        ILogger<HubService> logger,
+        ActivityService? activity = null)
     {
         _config = config;
         _store = store;
@@ -45,6 +48,7 @@ public sealed class HubService
         _downloaders = downloaders;
         _bpmLookup = bpmLookup;
         _logger = logger;
+        _activity = activity;
     }
 
     public async Task<HubStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -479,7 +483,7 @@ public sealed class HubService
         var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
         var libraryOnly = request.LibraryOnly || !request.IncludeMissing;
         var limit = Math.Clamp(request.Limit, 1, 100);
-        var appliedMix = libraryOnly ? 100 : Math.Clamp(request.FamiliarityMix ?? settings.FamiliarityMix, 0, 100);
+        var appliedMix = Math.Clamp(request.FamiliarityMix ?? settings.FamiliarityMix, 0, 100);
 
         var recRequest = new RadioRequest
         {
@@ -520,16 +524,18 @@ public sealed class HubService
             (int)Math.Round(limit * appliedMix / 100.0, MidpointRounding.AwayFromZero),
             0,
             limit);
-        var mixNote = PersonalReranker.BuildMixNote(
-            Math.Clamp(appliedMix, 0, 100),
-            limit,
-            famQuota,
-            limit - famQuota,
-            inLibCount,
-            freshCount,
-            libraryIds.Count > 0);
+        var mixNote = libraryOnly
+            ? null
+            : PersonalReranker.BuildMixNote(
+                Math.Clamp(appliedMix, 0, 100),
+                limit,
+                famQuota,
+                limit - famQuota,
+                inLibCount,
+                freshCount,
+                libraryIds.Count > 0);
 
-        return new HubSimilarResponse
+        var response = new HubSimilarResponse
         {
             Mode = "similar",
             Model = result.Model,
@@ -545,6 +551,34 @@ public sealed class HubService
             Warnings = result.Warnings,
             ElapsedMs = stopwatch.ElapsedMilliseconds,
         };
+
+        var seedLabel = seeds.FirstOrDefault() is { } firstSeed
+            ? (string.IsNullOrWhiteSpace(firstSeed.Artist) ? firstSeed.Title ?? firstSeed.Query ?? $"Track {result.SeedTrackId}" : $"{firstSeed.Artist} - {firstSeed.Title}")
+            : $"Track {result.SeedTrackId}";
+        var sourceLabel = string.IsNullOrWhiteSpace(request.RequestSource) ? "hub_similar" : request.RequestSource.Trim();
+        _activity?.Record(new ActivityEventInput
+        {
+            Category = sourceLabel.Contains("queue", StringComparison.OrdinalIgnoreCase) || sourceLabel.Contains("shuffle", StringComparison.OrdinalIgnoreCase)
+                ? ActivityCategories.Queue
+                : ActivityCategories.Recommendations,
+            Source = sourceLabel,
+            ClientName = request.ClientName,
+            ServerId = request.ServerId,
+            Status = itemsDto.Count > 0 ? "ok" : "warn",
+            Summary = $"Recommended {itemsDto.Count} track(s) like {seedLabel}",
+            Decision = libraryOnly ? "Library-only similar selection" : $"Mixed selection ({inLibCount} in library, {freshCount} discovery)",
+            Reason = $"{mixNote} (familiarity {appliedMix}%, {prefetchQueued} queued to download, {stopwatch.ElapsedMilliseconds} ms)",
+            Tracks = itemsDto.Take(12).Select(t => new ActivityTrackEntry(
+                t.TrackId,
+                t.ArtistName,
+                t.Title,
+                t.InLibrary ? "in_library" : "recommended",
+                t.Reason,
+                t.ServerItemId)).ToList(),
+            Raw = new { request, count = itemsDto.Count, prefetchQueued, elapsedMs = stopwatch.ElapsedMilliseconds },
+        });
+
+        return response;
     }
 
     public HubPathResponse RecommendPath(HubPathRequest request)
@@ -961,7 +995,7 @@ public sealed class HubService
         else if (seedIds.Count > 0)
         {
             var requestedLimit = actionType == "smart_shuffle"
-                ? Math.Min(120, Math.Max(4, (int)Math.Ceiling(existing.Count / (double)Math.Clamp(request.InsertEvery, 1, 20)) + 4))
+                ? Math.Clamp(request.Limit > 0 ? request.Limit : (int)Math.Ceiling(existing.Count / (double)Math.Clamp(request.InsertEvery, 1, 20)) + 4, 1, 120)
                 : Math.Clamp(request.Limit, 1, 100);
             var extendReq = new PlaylistExtendRequest
             {

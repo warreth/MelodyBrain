@@ -3,7 +3,9 @@ using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
 using MelodyBrain.Api.Downloads;
 using MelodyBrain.Api.Engine;
+using MelodyBrain.Api.Listening;
 using MelodyBrain.Api.Models;
+using MelodyBrain.Api.Services;
 
 namespace MelodyBrain.Api.Automation;
 
@@ -20,6 +22,7 @@ public sealed class AutomationService
     private readonly BrainStore _store;
     private readonly RecommendationService _recommendations;
     private readonly DownloadQueue _downloads;
+    private readonly ActivityService? _activity;
     private readonly ILogger<AutomationService> _logger;
     private readonly SemaphoreSlim _runLock = new(1, 1);
 
@@ -28,13 +31,15 @@ public sealed class AutomationService
         BrainStore store,
         RecommendationService recommendations,
         DownloadQueue downloads,
-        ILogger<AutomationService> logger)
+        ILogger<AutomationService> logger,
+        ActivityService? activity = null)
     {
         _config = config;
         _store = store;
         _recommendations = recommendations;
         _downloads = downloads;
         _logger = logger;
+        _activity = activity;
     }
 
     public bool IsRunning => _runLock.CurrentCount == 0;
@@ -185,9 +190,12 @@ public sealed class AutomationService
                     LibraryTrackIds = libraryIds,
                     UsePersonalization = settings.PersonalizationEnabled,
                 });
-                trackCount = result.Items.Count;
-                EnqueueMissing(config, settings, librarySet, result.Items, budget);
-                QueuePlaylistUpsertForServers("MelodyBrain Discover Weekly", result.Items);
+                var dwItems = config.SmartShuffleEnabled
+                    ? ApplySmartShuffleOrder(result.Items)
+                    : result.Items;
+                trackCount = dwItems.Count;
+                EnqueueMissing(config, settings, librarySet, dwItems, budget);
+                QueuePlaylistUpsertForServers("MelodyBrain Discover Weekly", dwItems);
             }
             else if (task == AutomationTaskNames.DailyMixes)
             {
@@ -202,9 +210,12 @@ public sealed class AutomationService
                 });
                 foreach (var mix in result.Mixes)
                 {
-                    trackCount += mix.Items.Count;
-                    EnqueueMissing(config, settings, librarySet, mix.Items, budget);
-                    QueuePlaylistUpsertForServers($"MelodyBrain Daily Mix {mix.Cluster + 1}", mix.Items);
+                    var mixItems = config.SmartShuffleEnabled
+                        ? ApplySmartShuffleOrder(mix.Items)
+                        : mix.Items;
+                    trackCount += mixItems.Count;
+                    EnqueueMissing(config, settings, librarySet, mixItems, budget);
+                    QueuePlaylistUpsertForServers($"MelodyBrain Daily Mix {mix.Cluster + 1}", mixItems);
                 }
             }
             else
@@ -233,9 +244,41 @@ public sealed class AutomationService
             state.DownloadsQueued = budget?.Used ?? 0;
             state.FinishedAt = DateTimeOffset.UtcNow;
             _config.SaveAutomationRun(task, state);
+            _activity?.Record(new ActivityEventInput
+            {
+                Category = ActivityCategories.Playlists,
+                Source = "automation",
+                Status = state.Status == "ok" ? "ok" : "error",
+                Summary = $"Automation run '{task}' {(state.Status == "ok" ? "completed" : "failed")}",
+                Decision = state.Status == "ok" ? $"{trackCount} tracks generated, {state.DownloadsQueued} queued to download" : "Failed",
+                Reason = state.Error,
+            });
         }
 
         return Task.FromResult(state);
+    }
+
+    private static List<RecommendationItem> ApplySmartShuffleOrder(IReadOnlyList<RecommendationItem> items)
+    {
+        if (items.Count < 3) return items.ToList();
+        var byTrackId = items.GroupBy(i => i.TrackId).ToDictionary(g => g.Key, g => g.First());
+        var shuffled = SmartShuffleService.Shuffle(
+            items.Select(i => new SmartShuffleTrack
+            {
+                ServerId = i.TrackId.ToString(),
+                TrackId = i.TrackId,
+                Artist = i.ArtistName,
+                Title = i.Title,
+                Source = "recommendation",
+                InLibrary = i.InLibrary,
+            }).ToList());
+        var ordered = new List<RecommendationItem>(items.Count);
+        foreach (var entry in shuffled)
+        {
+            if (entry.TrackId is { } id && byTrackId.TryGetValue(id, out var orig))
+                ordered.Add(orig);
+        }
+        return ordered.Count == items.Count ? ordered : items.ToList();
     }
 
     private void EnqueueMissing(

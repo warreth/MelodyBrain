@@ -106,6 +106,8 @@ public sealed class InstantMixMiddleware
                 IncludeMissing = false,
                 Limit = limit,
                 PrefetchMissingCount = cfg.AutoPrefetchMissing ? 3 : 0,
+                RequestSource = "jellyfin_instant_mix",
+                ClientName = ResolveClientName(context),
             }, context.RequestAborted).ConfigureAwait(false);
 
             var ids = (response?.Items ?? new List<HubRecommendItem>())
@@ -157,6 +159,26 @@ public sealed class InstantMixMiddleware
             return Math.Clamp(parsed, 1, 100);
         }
         return 50;
+    }
+
+    private static string? ResolveClientName(HttpContext context)
+    {
+        var embyClient = context.Request.Headers["X-Emby-Client"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(embyClient)) return embyClient.Trim();
+        var auth = context.Request.Headers["X-Emby-Authorization"].FirstOrDefault()
+                   ?? context.Request.Headers["Authorization"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(auth))
+        {
+            var idx = auth.IndexOf("Client=\"", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                var start = idx + 8;
+                var end = auth.IndexOf('"', start);
+                if (end > start) return auth[start..end].Trim();
+            }
+        }
+        var ua = context.Request.Headers["User-Agent"].FirstOrDefault();
+        return string.IsNullOrWhiteSpace(ua) ? null : ua.Split(' ')[0].Trim();
     }
 
     private static Guid ResolveUserId(HttpContext context, ClaimsPrincipal principal, string? routeUserId = null)

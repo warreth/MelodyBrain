@@ -34,4 +34,5 @@ public interface IJellyfinBridge
     Task<string?> CreatePlaylistAsync(string name, Guid userId, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken);
     Task ReplacePlaylistTracksAsync(Guid playlistId, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken);
     bool DeletePlaylistOnly(Guid playlistId);
+    Task TriggerLibraryRefreshAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

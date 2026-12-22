@@ -141,7 +141,7 @@ public sealed class PlaybackEventClassifier
             {
                 return "completed";
             }
-            if (ratio < 0.25 || listenedSeconds < 30)
+            if (listenedSeconds <= 25 && ratio < 0.25)
             {
                 return "early_skip";
             }

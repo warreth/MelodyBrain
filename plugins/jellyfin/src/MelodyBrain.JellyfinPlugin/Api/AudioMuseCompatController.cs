@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using MelodyBrain.JellyfinPlugin.Configuration;
 using MelodyBrain.JellyfinPlugin.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MelodyBrain.JellyfinPlugin.Api;
@@ -17,6 +18,8 @@ public sealed class AudioMuseCompatController : ControllerBase
         "GET /AudioMuseAI/health",
         "GET /AudioMuseAI/info",
         "GET /AudioMuseAI/similar_tracks",
+        "GET /AudioMuseAI/similar_artists",
+        "GET /AudioMuseAI/search_tracks",
         "GET /AudioMuseAI/find_path",
     ];
 
@@ -102,7 +105,7 @@ public sealed class AudioMuseCompatController : ControllerBase
             return NotFound();
         }
         var health = await _client.CheckHealthAsync(cfg.NormalizedHubUrl(), cancellationToken).ConfigureAwait(false);
-        return health is null ? NotFound() : Ok();
+        return health is null ? StatusCode(StatusCodes.Status503ServiceUnavailable) : Ok();
     }
 
     [HttpGet("similar_tracks")]
@@ -148,6 +151,8 @@ public sealed class AudioMuseCompatController : ControllerBase
             IncludeMissing = false,
             Limit = hubLimit,
             PrefetchMissingCount = cfg.AutoPrefetchMissing ? 3 : 0,
+            RequestSource = "audiomuse_similar_tracks",
+            ClientName = ResolveClientName(),
         }, cancellationToken).ConfigureAwait(false);
 
         var candidateGuids = new List<Guid>();
@@ -242,6 +247,8 @@ public sealed class AudioMuseCompatController : ControllerBase
             },
             MaxSteps = Math.Clamp(maxSteps, 2, 50),
             LibraryOnly = true,
+            RequestSource = "audiomuse_find_path",
+            ClientName = ResolveClientName(),
         }, cancellationToken).ConfigureAwait(false);
 
         if (res is null || res.Path.Count == 0)
@@ -275,6 +282,134 @@ public sealed class AudioMuseCompatController : ControllerBase
             Path = pathItems,
             TotalDistance = res.TotalDistance,
         });
+    }
+
+    [HttpGet("similar_artists")]
+    [Authorize]
+    public async Task<ActionResult<IReadOnlyList<object>>> SimilarArtists(
+        [FromQuery(Name = "artist")] string? artistQuery,
+        [FromQuery(Name = "item_id")] string? itemIdRaw,
+        [FromQuery(Name = "n")] int count = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var cfg = _getConfig();
+        if (!cfg.EnableAudioMuseCompatApi)
+        {
+            return NotFound();
+        }
+        var userId = ResolveUserId();
+        HubSeedInput? seed = null;
+        if (Guid.TryParse(itemIdRaw?.Trim(), out var itemId) && itemId != Guid.Empty)
+        {
+            var tr = _resolver.GetAuthorizedTrack(itemId, userId);
+            if (tr is not null)
+            {
+                seed = new HubSeedInput
+                {
+                    ServerItemId = tr.Id.ToString("N"),
+                    Mbid = tr.Mbid,
+                    Artist = tr.Artist,
+                    Title = tr.Name,
+                    Query = tr.Artist,
+                };
+            }
+        }
+        if (seed is null && !string.IsNullOrWhiteSpace(artistQuery))
+        {
+            seed = new HubSeedInput { Artist = artistQuery.Trim(), Query = artistQuery.Trim() };
+        }
+        if (seed is null)
+        {
+            return BadRequest(new { message = "artist or item_id query parameter is required." });
+        }
+
+        var clamped = Math.Clamp(count, 1, 50);
+        var res = await _client.RecommendSimilarAsync(new HubSimilarRequest
+        {
+            ServerId = cfg.NormalizedServerId(),
+            UserId = userId != Guid.Empty ? userId.ToString("N") : null,
+            Seed = seed,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            Limit = Math.Min(100, clamped * 5),
+            RequestSource = "audiomuse_similar_artists",
+            ClientName = ResolveClientName(),
+        }, cancellationToken).ConfigureAwait(false);
+
+        var seedArtist = seed.Artist?.Trim() ?? string.Empty;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var artists = new List<object>();
+        foreach (var item in res?.Items ?? new List<HubRecommendItem>())
+        {
+            var name = (item.ArtistName ?? string.Empty).Trim();
+            if (name.Length == 0 || string.Equals(name, seedArtist, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (seen.Add(name))
+            {
+                artists.Add(new
+                {
+                    artist = name,
+                    distance = Math.Round(Math.Clamp(1.0 - item.Score, 0.0, 1.0), 4),
+                    sample_item_id = item.ServerItemId ?? string.Empty,
+                });
+                if (artists.Count >= clamped)
+                {
+                    break;
+                }
+            }
+        }
+        return Ok(artists);
+    }
+
+    [HttpGet("search_tracks")]
+    [Authorize]
+    public ActionResult<IReadOnlyList<CompatSimilarTrackDto>> SearchTracks(
+        [FromQuery(Name = "q")] string? q,
+        [FromQuery(Name = "query")] string? query,
+        [FromQuery(Name = "n")] int count = 20)
+    {
+        var cfg = _getConfig();
+        if (!cfg.EnableAudioMuseCompatApi)
+        {
+            return NotFound();
+        }
+        var term = !string.IsNullOrWhiteSpace(q) ? q.Trim() : (query ?? string.Empty).Trim();
+        if (term.Length == 0)
+        {
+            return BadRequest(new { message = "Query parameter q is required." });
+        }
+        var userId = ResolveUserId();
+        var tracks = _resolver.SearchAuthorizedTracks(term, userId, Math.Clamp(count, 1, 100));
+        var output = tracks.Select(tr => new CompatSimilarTrackDto
+        {
+            Author = tr.Artist,
+            Distance = 0.0,
+            ItemId = tr.Id.ToString("N"),
+            Title = tr.Name,
+        }).ToList();
+        return Ok(output);
+    }
+
+    private string? ResolveClientName()
+    {
+        var embyClient = Request?.Headers["X-Emby-Client"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(embyClient)) return embyClient.Trim();
+        var auth = Request?.Headers["X-Emby-Authorization"].FirstOrDefault()
+                   ?? Request?.Headers["Authorization"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(auth))
+        {
+            var idx = auth.IndexOf("Client=\"", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                var start = idx + 8;
+                var end = auth.IndexOf('"', start);
+                if (end > start) return auth[start..end].Trim();
+            }
+        }
+        var ua = Request?.Headers["User-Agent"].FirstOrDefault();
+        return string.IsNullOrWhiteSpace(ua) ? null : ua.Split(' ')[0].Trim();
     }
 
     private Guid ResolveUserId()

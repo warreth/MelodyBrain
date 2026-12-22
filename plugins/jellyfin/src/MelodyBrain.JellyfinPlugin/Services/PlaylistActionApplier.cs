@@ -258,6 +258,11 @@ public sealed class PlaylistActionApplier
                 }
                 return null;
             }
+            case "refresh_library":
+            {
+                await _bridge.TriggerLibraryRefreshAsync(cancellationToken).ConfigureAwait(false);
+                return null;
+            }
             default:
                 throw new InvalidOperationException($"Unsupported actionType '{actionType}'.");
         }

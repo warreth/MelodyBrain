@@ -23,6 +23,12 @@ public sealed class PlaybackEventClassifierTests
         Assert.Equal("early_skip", early.EventType);
         Assert.Equal(15, early.ListenedSeconds);
 
+        // Mid skip (65s of 320s ~20%, must not be early_skip)
+        classifier.RecordStart("s1b", track, t0);
+        var midEarly = classifier.CompleteAndClassify("s1b", track, TimeSpan.FromSeconds(65).Ticks, false, "jf", t0.AddSeconds(65));
+        Assert.NotNull(midEarly);
+        Assert.Equal("mid_skip", midEarly.EventType);
+
         // Mid skip (160s of 320s = 50%)
         classifier.RecordStart("s2", track, t0);
         var mid = classifier.CompleteAndClassify("s2", track, TimeSpan.FromSeconds(160).Ticks, false, "jf", t0.AddMinutes(3));

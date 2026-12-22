@@ -116,6 +116,23 @@ public sealed class HubSimilarRequest
     public int? FamiliarityMix { get; set; }
     public int Limit { get; set; } = 25;
     public int PrefetchMissingCount { get; set; }
+    public string? RequestSource { get; set; }
+    public string? ClientName { get; set; }
+}
+
+public sealed class HubClientActivityRequest
+{
+    public string Category { get; set; } = "queue";
+    public string Source { get; set; } = "jellyfin_plugin";
+    public string? ClientName { get; set; }
+    public string? ServerId { get; set; }
+    public string? SessionId { get; set; }
+    public string? Action { get; set; }
+    public List<string>? TrackIds { get; set; }
+    public string Status { get; set; } = "ok";
+    public string Summary { get; set; } = string.Empty;
+    public string? Decision { get; set; }
+    public string? Reason { get; set; }
 }
 
 public sealed class HubPluginConfig
@@ -255,6 +272,8 @@ public sealed class HubPathRequest
     public HubPathTrackInput? EndTrack { get; set; }
     public int MaxSteps { get; set; } = 15;
     public bool LibraryOnly { get; set; } = true;
+    public string? RequestSource { get; set; }
+    public string? ClientName { get; set; }
 }
 
 public sealed class HubPathStep

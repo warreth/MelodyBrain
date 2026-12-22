@@ -10,4 +10,5 @@ public interface IInstantMixResolver
     JellyfinAudioTrack? GetAuthorizedTrack(Guid trackId, Guid userId);
     IReadOnlyList<JellyfinAudioTrack> ResolveTracksByIds(IEnumerable<Guid> trackIds, Guid userId);
     object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId);
+    IReadOnlyList<JellyfinAudioTrack> SearchAuthorizedTracks(string query, Guid userId, int limit) => Array.Empty<JellyfinAudioTrack>();
 }

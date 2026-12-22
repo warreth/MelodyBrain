@@ -239,7 +239,9 @@ public sealed class InstantMixAndCompatTests
         // /AudioMuseAI/info
         var infoOk = Assert.IsType<OkObjectResult>(controller.Info().Result);
         var info = Assert.IsType<AudioMuseCompatController.CompatInfoResponse>(infoOk.Value);
-        Assert.Equal(4, info.AvailableEndpoints.Length);
+        Assert.Equal(6, info.AvailableEndpoints.Length);
+        Assert.Contains("GET /AudioMuseAI/similar_artists", info.AvailableEndpoints);
+        Assert.Contains("GET /AudioMuseAI/search_tracks", info.AvailableEndpoints);
 
         // /AudioMuseAI/health
         Assert.IsType<OkResult>(await controller.Health(CancellationToken.None));

@@ -121,6 +121,38 @@ public sealed class JellyfinInstantMixResolver : IInstantMixResolver
         return dtos.Count == 0 ? null : new QueryResult<BaseItemDto>(dtos);
     }
 
+    public IReadOnlyList<JellyfinAudioTrack> SearchAuthorizedTracks(string query, Guid userId, int limit)
+    {
+        var term = (query ?? string.Empty).Trim();
+        if (term.Length == 0)
+        {
+            return Array.Empty<JellyfinAudioTrack>();
+        }
+        var user = userId != Guid.Empty ? _userManager.GetUserById(userId) : null;
+        var q = user is not null
+            ? new InternalItemsQuery(user)
+            {
+                SearchTerm = term,
+                IncludeItemTypes = [BaseItemKind.Audio],
+                Recursive = true,
+                IsVirtualItem = false,
+                Limit = Math.Clamp(limit, 1, 100),
+            }
+            : new InternalItemsQuery
+            {
+                SearchTerm = term,
+                IncludeItemTypes = [BaseItemKind.Audio],
+                Recursive = true,
+                IsVirtualItem = false,
+                Limit = Math.Clamp(limit, 1, 100),
+            };
+        return _libraryManager.GetItemList(q)
+            .Select(JellyfinServerBridge.MapAudio)
+            .Where(t => t is not null)
+            .Cast<JellyfinAudioTrack>()
+            .ToList();
+    }
+
     private IReadOnlyList<BaseItem> ResolveOrderedBaseItems(IEnumerable<Guid> trackIds, Guid userId)
     {
         var orderedIds = trackIds.Where(id => id != Guid.Empty).Distinct().ToArray();

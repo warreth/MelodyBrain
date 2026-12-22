@@ -227,6 +227,13 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         return true;
     }
 
+    public Task TriggerLibraryRefreshAsync(CancellationToken cancellationToken)
+    {
+        _libraryManager.QueueLibraryScan();
+        _logger.LogInformation("Queued Jellyfin library scan from MelodyBrain refresh_library action.");
+        return Task.CompletedTask;
+    }
+
     private Guid ResolveUserId(Guid preferred)
     {
         if (preferred != Guid.Empty && _userManager.GetUserById(preferred) is not null)

@@ -19,4 +19,5 @@ public interface IMelodyBrainClient
     Task<HubUndoResponse?> UndoPlaylistActionAsync(string snapshotId, CancellationToken cancellationToken);
     Task<IReadOnlyList<HubPendingAction>> GetPendingActionsAsync(string serverId, CancellationToken cancellationToken);
     Task<bool> CompleteActionAsync(string serverId, string actionId, HubActionCompleteRequest request, CancellationToken cancellationToken);
+    Task<bool> ReportClientActivityAsync(HubClientActivityRequest request, CancellationToken cancellationToken) => Task.FromResult(false);
 }

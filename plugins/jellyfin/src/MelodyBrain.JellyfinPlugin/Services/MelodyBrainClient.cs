@@ -270,6 +270,19 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> ReportClientActivityAsync(
+        HubClientActivityRequest request,
+        CancellationToken cancellationToken)
+    {
+        return await SendNoBodyResultAsync(
+            HttpMethod.Post,
+            ResolveBaseUrl(),
+            "/api/v1/activity/client-event",
+            request,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<T?> SendAsync<T>(
         HttpMethod method,
         string baseUrl,

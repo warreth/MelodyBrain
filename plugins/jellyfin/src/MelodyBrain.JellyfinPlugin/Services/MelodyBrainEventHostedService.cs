@@ -110,15 +110,18 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
 
     private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
     {
-        var cfg = _getConfig();
-        if (!cfg.EnableEventTracking || e.Item is not Audio audio)
+        if (e.Item is not Audio audio)
         {
             return;
         }
+        var cfg = _getConfig();
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
-        var snapshot = ToSnapshot(audio, userId);
-        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
-        _classifier.RecordStart(sessionKey, snapshot);
+        if (cfg.EnableEventTracking)
+        {
+            var snapshot = ToSnapshot(audio, userId);
+            var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
+            _classifier.RecordStart(sessionKey, snapshot);
+        }
 
         if (_liveQueue is not null && e.Session is not null)
         {
@@ -139,13 +142,16 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
     {
-        if (!_getConfig().EnableEventTracking || e.Item is not Audio audio)
+        if (e.Item is not Audio audio)
         {
             return;
         }
         var userId = ResolveUserId(e.Users, e.Session?.UserId ?? Guid.Empty);
-        var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
-        _classifier.RecordProgress(sessionKey, e.PlaybackPositionTicks);
+        if (_getConfig().EnableEventTracking)
+        {
+            var sessionKey = BuildSessionKey(e.PlaySessionId, e.DeviceId, userId, audio.Id);
+            _classifier.RecordProgress(sessionKey, e.PlaybackPositionTicks);
+        }
 
         if (_liveQueue is not null && e.Session is not null)
         {
@@ -384,7 +390,8 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             session.SupportsMediaControl,
             isShuffled,
             queueIds,
-            queueIndex);
+            queueIndex,
+            session.Client);
     }
 
     public static int ResolveQueueIndex(

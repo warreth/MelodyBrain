@@ -18,7 +18,8 @@ public sealed record SessionPlaybackSnapshot(
     bool SupportsMediaControl,
     bool IsShuffled,
     IReadOnlyList<Guid> QueueItemIds,
-    int QueueIndex);
+    int QueueIndex,
+    string? ClientName = null);
 
 /// <summary>
 /// Drives Live Smart Queue (Autoplay via PlayLast) and Live Smart Shuffle (PlayNext/PlayLast)
@@ -35,6 +36,7 @@ public sealed class LiveQueueOrchestrator
         public DateTimeOffset LastInjectedAtUtc { get; set; } = DateTimeOffset.MinValue;
         public DateTimeOffset LastManualStopAtUtc { get; set; } = DateTimeOffset.MinValue;
         public int ShuffleTracksSinceInsert { get; set; }
+        public DateTimeOffset LastSkipReportUtc { get; set; } = DateTimeOffset.MinValue;
         public DateTimeOffset LastTouchedUtc { get; set; } = DateTimeOffset.UtcNow;
     }
 
@@ -80,9 +82,7 @@ public sealed class LiveQueueOrchestrator
         CancellationToken cancellationToken = default,
         DateTimeOffset? nowUtc = null)
     {
-        if (string.IsNullOrWhiteSpace(snapshot.SessionId)
-            || snapshot.ItemId == Guid.Empty
-            || !snapshot.SupportsMediaControl)
+        if (string.IsNullOrWhiteSpace(snapshot.SessionId) || snapshot.ItemId == Guid.Empty)
         {
             return;
         }
@@ -92,6 +92,15 @@ public sealed class LiveQueueOrchestrator
         var cfg = await GetConfigAsync(now, cancellationToken).ConfigureAwait(false);
         if (cfg is null || !cfg.SmartShuffleLiveEnabled)
         {
+            return;
+        }
+
+        if (!snapshot.SupportsMediaControl)
+        {
+            ReportSkippedThrottled(state, now, snapshot, "smart_shuffle_live",
+                "Smart Shuffle skipped: client does not support remote queue control.",
+                "Use a controllable client (Jellyfin Web/Desktop) or generate a Smart Shuffle playlist in MelodyBrain.",
+                cancellationToken);
             return;
         }
 
@@ -121,7 +130,6 @@ public sealed class LiveQueueOrchestrator
                 return;
             }
             state.LastShuffleSeedId = snapshot.ItemId;
-            state.ShuffleTracksSinceInsert = 0;
             shouldInject = true;
             injectedSnapshot = new HashSet<Guid>(state.InjectedItemIds);
         }
@@ -146,11 +154,18 @@ public sealed class LiveQueueOrchestrator
             LibraryOnly = true,
             IncludeMissing = false,
             FamiliarityMix = cfg.SmartShuffleFamiliarityMix,
-            Limit = 5,
+            Limit = 15,
+            PrefetchMissingCount = cfg.AutoDownloadMissingEnabled ? 2 : 0,
+            RequestSource = "smart_shuffle_live",
+            ClientName = snapshot.ClientName,
         }, cancellationToken).ConfigureAwait(false);
 
         if (similar?.Items is not { Count: > 0 })
         {
+            ReportSkippedThrottled(state, now, snapshot, "smart_shuffle_live",
+                $"Smart Shuffle found no matching tracks for {snapshot.Artist} - {snapshot.Title}",
+                "MelodyBrain returned zero candidates; counter kept for the next track.",
+                cancellationToken);
             return;
         }
 
@@ -160,17 +175,23 @@ public sealed class LiveQueueOrchestrator
             excluded.Add(id);
         }
 
+        HubRecommendItem? pickItem = null;
         Guid? pick = null;
         foreach (var item in similar.Items)
         {
             if (Guid.TryParse(item.ServerItemId, out var parsed) && !excluded.Contains(parsed))
             {
                 pick = parsed;
+                pickItem = item;
                 break;
             }
         }
         if (pick is null)
         {
+            ReportSkippedThrottled(state, now, snapshot, "smart_shuffle_live",
+                $"Smart Shuffle skipped insertion after {snapshot.Artist} - {snapshot.Title}",
+                "All recommended library tracks are already in the queue or were recently injected.",
+                cancellationToken);
             return;
         }
 
@@ -188,6 +209,7 @@ public sealed class LiveQueueOrchestrator
 
         lock (state.Sync)
         {
+            state.ShuffleTracksSinceInsert = 0;
             state.InjectedItemIds.Add(pick.Value);
             if (state.InjectedItemIds.Count > 500)
             {
@@ -196,6 +218,21 @@ public sealed class LiveQueueOrchestrator
             }
             state.LastInjectedAtUtc = now;
         }
+
+        _ = _client.ReportClientActivityAsync(new HubClientActivityRequest
+        {
+            Category = "queue",
+            Source = "smart_shuffle_live",
+            ClientName = snapshot.ClientName,
+            ServerId = pluginCfg.NormalizedServerId(),
+            SessionId = snapshot.SessionId,
+            Action = "smart_shuffle_inject",
+            TrackIds = [pick.Value.ToString("N")],
+            Status = "ok",
+            Summary = $"Smart Shuffle inserted {pickItem?.ArtistName} - {pickItem?.Title}",
+            Decision = command == PlayCommand.PlayNext ? "Inserted next in queue" : "Appended to queue",
+            Reason = pickItem?.Reason ?? $"Matched current track {snapshot.Artist} - {snapshot.Title}",
+        }, CancellationToken.None);
     }
 
     public async Task OnPlaybackProgressAsync(
@@ -278,6 +315,8 @@ public sealed class LiveQueueOrchestrator
             FamiliarityMix = cfg.SmartQueueFamiliarityMix,
             Limit = batchSize + 5,
             PrefetchMissingCount = prefetch,
+            RequestSource = "smart_queue_live",
+            ClientName = snapshot.ClientName,
         }, cancellationToken).ConfigureAwait(false);
 
         if (similar?.Items is not { Count: > 0 })
@@ -336,6 +375,53 @@ public sealed class LiveQueueOrchestrator
         _logger.LogDebug(
             "Smart Queue added {Count} tracks to session {SessionId}",
             toQueue.Count, snapshot.SessionId);
+
+        _ = _client.ReportClientActivityAsync(new HubClientActivityRequest
+        {
+            Category = "queue",
+            Source = "smart_queue_live",
+            ClientName = snapshot.ClientName,
+            ServerId = pluginCfg.NormalizedServerId(),
+            SessionId = snapshot.SessionId,
+            Action = "smart_queue_append",
+            TrackIds = toQueue.Select(id => id.ToString("N")).ToList(),
+            Status = "ok",
+            Summary = $"Smart Queue added {toQueue.Count} track(s) after {snapshot.Artist} - {snapshot.Title}",
+            Decision = $"Appended {toQueue.Count} tracks to queue",
+            Reason = $"Playback passed {Math.Clamp(cfg.SmartQueueTriggerPercent, 10, 95)}% with {remainingAfterCurrent} track(s) left.",
+        }, CancellationToken.None);
+    }
+
+    private void ReportSkippedThrottled(
+        SessionQueueState state,
+        DateTimeOffset now,
+        SessionPlaybackSnapshot snapshot,
+        string source,
+        string summary,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        lock (state.Sync)
+        {
+            if (now - state.LastSkipReportUtc < TimeSpan.FromMinutes(2))
+            {
+                return;
+            }
+            state.LastSkipReportUtc = now;
+        }
+        _ = _client.ReportClientActivityAsync(new HubClientActivityRequest
+        {
+            Category = "queue",
+            Source = source,
+            ClientName = snapshot.ClientName,
+            ServerId = _getConfig().NormalizedServerId(),
+            SessionId = snapshot.SessionId,
+            Action = $"{source}_skipped",
+            Status = "skipped",
+            Summary = summary,
+            Decision = "Skipped",
+            Reason = reason,
+        }, CancellationToken.None);
     }
 
     private async Task<HubPluginConfig?> GetConfigAsync(DateTimeOffset now, CancellationToken cancellationToken)

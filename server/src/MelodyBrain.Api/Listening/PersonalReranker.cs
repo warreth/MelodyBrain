@@ -18,7 +18,8 @@ public sealed record RerankResult(
     string Reason,
     bool InLibrary,
     bool IsKnown,
-    bool IsPlayedOrLiked = false);
+    bool IsPlayedOrLiked = false,
+    double BaseScore = 0);
 
 public sealed record FamiliarityMixInfo(
     int FamiliarityMix,
@@ -126,10 +127,13 @@ public sealed class PersonalReranker
                 }
                 if (profile.HasEnoughHistory)
                 {
+                    var seedGate = candidate.BaseScore >= 0.45
+                        ? 1.0
+                        : Math.Clamp((candidate.BaseScore - 0.12) / 0.33, 0.15, 1.0);
                     if (profile.TasteVector is not null)
                     {
                         var similarity = Cosine(profile.TasteVector, vector);
-                        score += similarity * 0.35;
+                        score += (similarity >= 0 ? similarity * 0.18 * seedGate : similarity * 0.18);
                         if (similarity > 0.18 && !reasonLocked)
                         {
                             reason = "Matches your recent plays";
@@ -141,7 +145,7 @@ public sealed class PersonalReranker
                     }
                     if (profile.TrackWeights.TryGetValue(candidate.Track.TrackId, out var trackWeight))
                     {
-                        score += Math.Tanh(trackWeight / 2.0) * 0.25 * affinityScale;
+                        score += Math.Tanh(trackWeight / 2.0) * 0.25 * affinityScale * seedGate;
                         if (trackWeight > 0.8)
                         {
                             reason = "Familiar favorite";
@@ -149,7 +153,7 @@ public sealed class PersonalReranker
                     }
                     if (profile.ArtistWeights.TryGetValue(candidate.Track.ArtistId, out var artistWeight))
                     {
-                        score += Math.Tanh(artistWeight / 3.0) * 0.12 * affinityScale;
+                        score += Math.Tanh(artistWeight / 3.0) * 0.12 * affinityScale * seedGate;
                     }
                     if (timeOfDayAwareness
                         && profile.SlotVector is not null
@@ -158,7 +162,7 @@ public sealed class PersonalReranker
                         var slotSimilarity = Cosine(profile.SlotVector, vector);
                         if (slotSimilarity > 0)
                         {
-                            score += slotSimilarity * 0.08;
+                            score += slotSimilarity * 0.08 * seedGate;
                             if (slotSimilarity > 0.2 && !reasonLocked)
                             {
                                 reason = $"Matches your {ListeningEventClassifier.DayPart(request.Now.ToLocalTime().Hour)} mood";
@@ -208,7 +212,8 @@ public sealed class PersonalReranker
                 reason,
                 candidate.InLibrary,
                 candidate.InLibrary || profile.KnownTracks.Contains(candidate.Track.TrackId),
-                isPlayedOrLiked));
+                isPlayedOrLiked,
+                candidate.BaseScore));
         }
 
         var ordered = results
@@ -230,15 +235,15 @@ public sealed class PersonalReranker
                 ? false
                 : (useStrictLibrarySplit ? item.InLibrary : item.IsKnown));
 
-        // Apply a sensible relevance floor when mixing two pools via quota so
-        // unrelated tracks are never forced to satisfy a pool quota.
+        // Apply a relevance floor based on actual seed similarity (BaseScore)
+        // so unrelated tracks are never forced to satisfy a pool quota.
         var hasBothPools = ordered.Any(IsFamiliar) && ordered.Any(item => !IsFamiliar(item));
-        var topScore = ordered[0].RawScore;
-        var relevanceFloor = topScore >= 0.15
-            ? Math.Max(0.05, topScore - 0.55)
-            : topScore - 0.35;
+        var topBase = ordered.Max(item => item.BaseScore);
+        var baseFloor = topBase >= 0.35
+            ? Math.Max(0.25, topBase - 0.25)
+            : Math.Max(0.05, topBase - 0.25);
         var eligible = (hasBothPools && mixClamped > 0 && mixClamped < 100)
-            ? ordered.Where(item => item.RawScore >= relevanceFloor).ToList()
+            ? ordered.Where(item => item.BaseScore >= baseFloor).ToList()
             : ordered;
         if (eligible.Count == 0)
         {
@@ -258,7 +263,7 @@ public sealed class PersonalReranker
         var famTaken = 0;
         var freshTaken = 0;
         var primarySlots = Math.Min(request.Limit, eligible.Count);
-        var accumulator = 0;
+        var accumulator = familiarQuota >= freshQuota ? request.Limit - familiarQuota : 0;
 
         for (var slot = 0; slot < primarySlots; slot++)
         {

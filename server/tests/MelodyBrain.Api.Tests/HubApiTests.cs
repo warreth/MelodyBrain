@@ -1312,4 +1312,83 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         Assert.Equal(3, secondBody!.Total);
         Assert.True(secondBody.Matched >= 1);
     }
+
+    [Fact]
+    public void TrackResolver_ResolvesSecondaryArtistFromArtistsListAndRemixTitle()
+    {
+        var store = _factory.Services.GetRequiredService<BrainStore>();
+        var resolver = new TrackResolver();
+        using var lease = store.Acquire();
+
+        var fromArtistsList = resolver.Resolve(lease.Snapshot, new SeedInput
+        {
+            Artist = "Totally Unknown Primary Opener XYZ",
+            Artists = ["Totally Unknown Primary Opener XYZ", "Daft Punk"],
+            Title = "Completely Fictional Club Edit XYZ",
+        }, allowArtistFallback: true);
+        Assert.NotNull(fromArtistsList);
+        Assert.Equal("artist_fallback", fromArtistsList!.Method);
+        Assert.Contains("Daft Punk", fromArtistsList.Artist!.Name, StringComparison.OrdinalIgnoreCase);
+
+        var fromRemixTitle = resolver.Resolve(lease.Snapshot, new SeedInput
+        {
+            Artist = "Totally Unknown Primary Opener XYZ",
+            Title = "Some Unlisted Track - Daft Punk Remix",
+        }, allowArtistFallback: true);
+        Assert.NotNull(fromRemixTitle);
+        Assert.Equal("artist_fallback", fromRemixTitle!.Method);
+        Assert.Contains("Daft Punk", fromRemixTitle.Artist!.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RecommendSimilar_UnresolvedSeed_LogsWarningActivity_AndBurstRefreshCoalesces()
+    {
+        var serverId = $"jf-actlog-{Guid.NewGuid():N}";
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Activity Log Test",
+        });
+
+        var unresolved = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            Seed = new SeedInput { Artist = "NoSuchArtist999XYZ", Title = "NoSuchSong999XYZ" },
+            LibraryOnly = true,
+            IncludeMissing = false,
+            Limit = 5,
+            RequestSource = "jellyfin_instant_mix",
+            ClientName = "Finamp",
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, unresolved.StatusCode);
+
+        // Two rapid finamp_mix_refresh calls should coalesce into a single Activity entry.
+        for (var i = 0; i < 2; i++)
+        {
+            var burst = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+            {
+                ServerId = serverId,
+                Seed = new SeedInput { Artist = "Daft Punk", Title = "One More Time" },
+                IncludeMissing = true,
+                Limit = 5,
+                RequestSource = "finamp_mix_refresh",
+                ClientName = "Finamp",
+            });
+            burst.EnsureSuccessStatusCode();
+        }
+
+        var activity = await _client.GetFromJsonAsync<List<ActivityEventRecord>>("/api/v1/activity?limit=50");
+        Assert.NotNull(activity);
+        var warnEntry = activity!.FirstOrDefault(a =>
+            string.Equals(a.ServerId, serverId, StringComparison.Ordinal)
+            && string.Equals(a.Status, "warn", StringComparison.Ordinal)
+            && a.Summary.Contains("NoSuchArtist999XYZ", StringComparison.Ordinal));
+        Assert.NotNull(warnEntry);
+
+        var burstEntries = activity.Where(a =>
+            string.Equals(a.ServerId, serverId, StringComparison.Ordinal)
+            && string.Equals(a.Source, "finamp_mix_refresh", StringComparison.Ordinal)).ToList();
+        Assert.Single(burstEntries);
+    }
 }

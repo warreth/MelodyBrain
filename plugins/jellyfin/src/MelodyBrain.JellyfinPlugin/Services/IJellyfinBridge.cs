@@ -8,7 +8,8 @@ public sealed record JellyfinAudioTrack(
     int? Year,
     int? DurationSeconds,
     string? Mbid,
-    string? Isrc = null);
+    string? Isrc = null,
+    IReadOnlyList<string>? Artists = null);
 
 public sealed record JellyfinPlaylistSummary(
     Guid Id,

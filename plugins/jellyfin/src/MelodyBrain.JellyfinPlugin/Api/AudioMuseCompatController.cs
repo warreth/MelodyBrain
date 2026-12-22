@@ -196,6 +196,7 @@ public sealed class AudioMuseCompatController : ControllerBase
                 ServerItemId = seedTrack.Id.ToString("N"),
                 Mbid = seedTrack.Mbid,
                 Artist = seedTrack.Artist,
+                Artists = seedTrack.Artists is { Count: > 1 } ? seedTrack.Artists.ToList() : null,
                 Title = seedTrack.Name,
                 Query = $"{seedTrack.Artist} {seedTrack.Name}".Trim(),
             }
@@ -380,6 +381,7 @@ public sealed class AudioMuseCompatController : ControllerBase
                     ServerItemId = tr.Id.ToString("N"),
                     Mbid = tr.Mbid,
                     Artist = tr.Artist,
+                    Artists = tr.Artists is { Count: > 1 } ? tr.Artists.ToList() : null,
                     Title = tr.Name,
                     Query = tr.Artist,
                 };

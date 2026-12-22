@@ -489,7 +489,7 @@ public sealed class InstantMixAndCompatTests
         Assert.True(resolver.LastDtoRequest!.EnableImages);
         Assert.Contains(MediaBrowser.Model.Entities.ImageType.Primary, resolver.LastDtoRequest.ImageTypes!);
         Assert.Contains(MediaBrowser.Model.Entities.ImageType.Disc, resolver.LastDtoRequest.ImageTypes!);
-        Assert.Equal(3, client.SimilarCalls[0].PrefetchMissingCount);
+        Assert.Equal(2, client.SimilarCalls[0].PrefetchMissingCount);
 
         mixCtx.Response.Body.Position = 0;
         using var mixDoc = await JsonDocument.ParseAsync(mixCtx.Response.Body);
@@ -584,6 +584,87 @@ public sealed class InstantMixAndCompatTests
         Assert.Contains("AudioMuse Generated", JsonSerializer.Serialize(createRes.Value));
         Assert.Equal("AudioMuse Generated", bridge.LastCreatedName);
         Assert.Equal(2, bridge.LastCreatedTrackCount);
+    }
+
+    [Fact]
+    public async Task InstantMixMiddleware_DetectsRapidBurst_SkipsPrefetchAndExclusions()
+    {
+        var userId = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var s2 = Guid.NewGuid();
+        var s3 = Guid.NewGuid();
+        var rec1 = Guid.NewGuid();
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[s1] = new JellyfinAudioTrack(s1, "Track 1", "Unknown Opener", "Album", 2024, 180, null, null, ["Unknown Opener", "Daft Punk"]);
+        resolver.Tracks[s2] = new JellyfinAudioTrack(s2, "Track 2", "Artist 2", "Album", 2024, 180, null);
+        resolver.Tracks[s3] = new JellyfinAudioTrack(s3, "Track 3", "Artist 3", "Album", 2024, 180, null);
+        resolver.Tracks[rec1] = new JellyfinAudioTrack(rec1, "Rec 1", "Rec Artist", "Album", 2024, 180, null);
+
+        var client = new StubCompatClient
+        {
+            SimilarToReturn = new HubSimilarResponse
+            {
+                Items = [new HubRecommendItem { ServerItemId = rec1.ToString("N"), ArtistName = "Rec Artist", Title = "Rec 1", Score = 0.9 }],
+            },
+        };
+        var cfg = new PluginConfiguration { EnableInstantMix = true };
+        var orchestrator = new LiveQueueOrchestrator(client, new NoopSessionControl(), () => cfg, NullLogger<LiveQueueOrchestrator>.Instance);
+        var middleware = new InstantMixMiddleware(_ => Task.CompletedTask, NullLogger<InstantMixMiddleware>.Instance);
+
+        async Task CallMix(Guid seedId)
+        {
+            var ctx = new DefaultHttpContext();
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = $"/Items/{seedId:N}/InstantMix";
+            ctx.Request.QueryString = new QueryString($"?userId={userId:N}&limit=5");
+            ctx.Request.Headers["X-Emby-Client"] = "Finamp";
+            ctx.Request.Headers["X-Emby-Device-Id"] = "finamp-burst-device";
+            ctx.User = AuthUser(userId);
+            ctx.Response.Body = new MemoryStream();
+            await middleware.InvokeAsync(ctx, client, resolver, () => cfg, orchestrator);
+            Assert.Equal(200, ctx.Response.StatusCode);
+        }
+
+        await CallMix(s1);
+        await CallMix(s2);
+        await CallMix(s3);
+
+        Assert.Equal("jellyfin_instant_mix", client.SimilarCalls[0].RequestSource);
+        Assert.Equal(2, client.SimilarCalls[0].PrefetchMissingCount);
+        Assert.Equal("finamp_mix_refresh", client.SimilarCalls[2].RequestSource);
+        Assert.Equal(0, client.SimilarCalls[2].PrefetchMissingCount);
+        Assert.False(client.SimilarCalls[2].ExcludeRecentPlayed);
+        Assert.DoesNotContain(rec1.ToString("N"), client.SimilarCalls[2].ExcludeServerItemIds!);
+    }
+
+    [Fact]
+    public async Task AudioMuseCompat_ForwardsMultiArtistListOnSeed()
+    {
+        var userId = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[s1] = new JellyfinAudioTrack(
+            s1,
+            "Woops - Dimitri Vegas & Junkie Kid Remix",
+            "Dj Bountyhunter",
+            "Woops",
+            2025,
+            190,
+            null,
+            null,
+            ["Dj Bountyhunter", "Dimitri Vegas", "Junkie Kid"]);
+        var client = new StubCompatClient { SimilarToReturn = new HubSimilarResponse { Items = [] } };
+        var cfg = new PluginConfiguration { EnableAudioMuseCompatApi = true };
+        var controller = new AudioMuseCompatController(client, resolver, () => cfg)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = AuthUser(userId) } },
+        };
+
+        await controller.SimilarTracks(s1.ToString("N"), 5);
+        var sent = Assert.Single(client.SimilarCalls);
+        Assert.NotNull(sent.Seed?.Artists);
+        Assert.Contains("Dimitri Vegas", sent.Seed!.Artists!);
+        Assert.Contains("Junkie Kid", sent.Seed.Artists!);
     }
 
     private sealed class StubCompatBridge(Guid userId, Guid playlistId) : IJellyfinBridge

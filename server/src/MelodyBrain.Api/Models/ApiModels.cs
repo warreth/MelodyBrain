@@ -7,6 +7,7 @@ public sealed class SeedInput
     public string? Mbid { get; set; }
     public string? Isrc { get; set; }
     public string? Artist { get; set; }
+    public List<string>? Artists { get; set; }
     public string? Title { get; set; }
     public string? Query { get; set; }
 }

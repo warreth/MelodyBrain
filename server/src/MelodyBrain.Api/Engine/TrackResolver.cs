@@ -1,9 +1,21 @@
+using System.Text.RegularExpressions;
 using MelodyBrain.Api.Models;
 
 namespace MelodyBrain.Api.Engine;
 
 public sealed class TrackResolver
 {
+    private static readonly Regex ArtistSplitRegex = new(
+        @"\s*(?:,|;|/|\bfeat\.?\b|\bft\.?\b|\bwith\b|&|\bx\b|\+)\s*",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RemixSuffixRegex = new(
+        @"(?:\s*[\-\u2013\u2014]\s*|\s*[\(\[])(?<artists>[^\)\]]+?)\s+(?:remix|edit|flip|bootleg|rework|vip|mix|version)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FeaturedTitleRegex = new(
+        @"(?:[\(\[]\s*(?:feat\.?|ft\.?)\s+(?<artists>[^\)\]]+?)[\)\]]|\b(?:feat\.?|ft\.?)\s+(?<artists>[^-\(\[]+))",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     public ResolvedSeed? Resolve(BrainSnapshot snapshot, SeedInput seed, bool allowArtistFallback = true)
     {
         TrackRecord? track = null;
@@ -97,6 +109,36 @@ public sealed class TrackResolver
             method = "fuzzy";
         }
 
+        var extraArtists = CollectAdditionalArtists(artist, seed.Artists, title);
+        if (track is null && extraArtists.Count > 0 && !string.IsNullOrWhiteSpace(title))
+        {
+            foreach (var altArtist in extraArtists)
+            {
+                track = snapshot.FindTrackByNormKey(TextNormalizer.NormKey(altArtist, title));
+                if (track is not null)
+                {
+                    method = "norm_key";
+                    break;
+                }
+            }
+            if (track is null)
+            {
+                foreach (var altArtist in extraArtists)
+                {
+                    var altMatch = TextNormalizer.BuildFtsMatch($"{altArtist} {title}");
+                    if (altMatch is not null)
+                    {
+                        track = snapshot.SearchTracksFts(altMatch, 1).FirstOrDefault();
+                        if (track is not null)
+                        {
+                            method = "fts";
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         if (track is not null)
         {
             var vector = snapshot.GetTrackVector(track.TrackId);
@@ -130,14 +172,104 @@ public sealed class TrackResolver
         {
             fallbackArtist = snapshot.FindArtist(primaryArtist);
         }
-        if (fallbackArtist is null)
+        if (fallbackArtist is not null)
         {
-            return null;
+            var foundVec = snapshot.GetArtistVector(fallbackArtist.ArtistId);
+            if (foundVec is not null)
+            {
+                return new ResolvedSeed(null, fallbackArtist, foundVec, "artist_fallback");
+            }
         }
-        var fallbackVector = snapshot.GetArtistVector(fallbackArtist.ArtistId);
-        return fallbackVector is null
-            ? null
-            : new ResolvedSeed(null, fallbackArtist, fallbackVector, "artist_fallback");
+
+        foreach (var altArtist in extraArtists)
+        {
+            var altFound = snapshot.FindArtist(altArtist);
+            if (altFound is null)
+            {
+                continue;
+            }
+            var altVec = snapshot.GetArtistVector(altFound.ArtistId);
+            if (altVec is not null)
+            {
+                return new ResolvedSeed(null, altFound, altVec, "artist_fallback");
+            }
+        }
+
+        return null;
+    }
+
+    private static List<string> CollectAdditionalArtists(string? primaryArtist, IReadOnlyList<string>? artists, string? title)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(primaryArtist))
+        {
+            seen.Add(TextNormalizer.Normalize(primaryArtist));
+        }
+
+        var result = new List<string>();
+        void TryAdd(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return;
+            }
+            var trimmed = raw.Trim().Trim('-', '(', ')', '[', ']', ',', ';');
+            if (trimmed.Length < 2)
+            {
+                return;
+            }
+            var norm = TextNormalizer.Normalize(trimmed);
+            if (norm.Length >= 2 && seen.Add(norm))
+            {
+                result.Add(trimmed);
+            }
+        }
+
+        if (artists is { Count: > 0 })
+        {
+            foreach (var entry in artists)
+            {
+                TryAdd(entry);
+                if (!string.IsNullOrWhiteSpace(entry))
+                {
+                    foreach (var part in ArtistSplitRegex.Split(entry))
+                    {
+                        TryAdd(part);
+                    }
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(primaryArtist))
+        {
+            foreach (var part in ArtistSplitRegex.Split(primaryArtist))
+            {
+                TryAdd(part);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            foreach (Match m in RemixSuffixRegex.Matches(title))
+            {
+                var raw = m.Groups["artists"].Value;
+                TryAdd(raw);
+                foreach (var part in ArtistSplitRegex.Split(raw))
+                {
+                    TryAdd(part);
+                }
+            }
+            foreach (Match m in FeaturedTitleRegex.Matches(title))
+            {
+                var raw = m.Groups["artists"].Value;
+                foreach (var part in ArtistSplitRegex.Split(raw))
+                {
+                    TryAdd(part);
+                }
+            }
+        }
+
+        return result;
     }
 
     private static TrackRecord? FindFuzzyTrack(BrainSnapshot snapshot, string artist, string title)

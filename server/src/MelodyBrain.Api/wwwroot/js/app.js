@@ -2258,6 +2258,10 @@ function startBackgroundPolling() {
         // Ignore transient offline error during poll.
       }
     }
+
+    if (state.view === 'activity' && !document.querySelector('#act-events-list details.activity-raw-box[open]')) {
+      await refreshActivityView();
+    }
   }, 5000);
 }
 

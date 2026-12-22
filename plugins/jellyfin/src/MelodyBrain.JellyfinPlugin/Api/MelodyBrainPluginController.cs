@@ -203,6 +203,7 @@ public sealed class MelodyBrainPluginController : ControllerBase
                 ServerItemId = track.Id.ToString("N"),
                 Mbid = track.Mbid,
                 Artist = track.Artist,
+                Artists = track.Artists is { Count: > 1 } ? track.Artists.ToList() : null,
                 Title = track.Name,
                 Query = $"{track.Artist} {track.Name}".Trim(),
             },

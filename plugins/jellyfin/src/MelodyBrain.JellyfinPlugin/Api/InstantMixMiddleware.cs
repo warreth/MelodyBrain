@@ -160,13 +160,17 @@ public sealed class InstantMixMiddleware
                 return;
             }
 
-            queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "jellyfin_instant_mix");
+            var isBurst = queueOrchestrator?.RecordInstantMixRequestAndCheckBurst(userId, deviceId, clientName) ?? false;
             var excludedSet = new HashSet<Guid> { itemId };
-            if (queueOrchestrator is not null)
+            if (!isBurst)
             {
-                foreach (var excludedId in queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
+                queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "jellyfin_instant_mix");
+                if (queueOrchestrator is not null)
                 {
-                    excludedSet.Add(excludedId);
+                    foreach (var excludedId in queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
+                    {
+                        excludedSet.Add(excludedId);
+                    }
                 }
             }
 
@@ -178,11 +182,11 @@ public sealed class InstantMixMiddleware
                 LibraryOnly = true,
                 IncludeMissing = false,
                 Limit = Math.Min(100, limit + 5),
-                PrefetchMissingCount = 3,
-                RequestSource = "jellyfin_instant_mix",
+                PrefetchMissingCount = isBurst ? 0 : 2,
+                RequestSource = isBurst ? "finamp_mix_refresh" : "jellyfin_instant_mix",
                 ClientName = clientName,
                 ExcludeServerItemIds = excludedSet.Take(500).Select(g => g.ToString("N")).ToList(),
-                ExcludeRecentPlayed = true,
+                ExcludeRecentPlayed = !isBurst,
             }, context.RequestAborted).ConfigureAwait(false);
 
             var recIds = (response?.Items ?? new List<HubRecommendItem>())
@@ -222,7 +226,10 @@ public sealed class InstantMixMiddleware
                 return;
             }
 
-            queueOrchestrator?.RecordExternalRecommendations(userId, deviceId, clientName, recToInclude);
+            if (!isBurst)
+            {
+                queueOrchestrator?.RecordExternalRecommendations(userId, deviceId, clientName, recToInclude);
+            }
 
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json; charset=utf-8";

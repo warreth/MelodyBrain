@@ -462,6 +462,44 @@ public sealed class PersonalRerankerTests : IDisposable
         Assert.Contains("No library synced yet", noLib.MixInfo.MixNote!);
     }
 
+    [Fact]
+    public void FamiliarityMix_BaseScoreFloor_RejectsUnrelatedLowSimilarityTracks_AndSlotZeroFavorsStrongest()
+    {
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var tracks = snapshot.GetPopularTracks(16).Select(track => track.TrackId).ToArray();
+
+        // Give played favorites strong BaseScore (0.80) and unplayed candidates very low BaseScore (0.12).
+        var candidates = tracks.Select((id, index) => new RerankCandidate(
+            snapshot.GetTrack(id)!,
+            snapshot.GetTrackVector(id),
+            index < 8 ? 0.80 : 0.12,
+            true,
+            "radio")).ToList();
+
+        foreach (var id in tracks.Take(8))
+        {
+            AddCompleted(id, 4);
+        }
+
+        var outcome = _reranker.RerankWithMetadata(
+            snapshot,
+            candidates,
+            new RerankRequest
+            {
+                Limit = 6,
+                FamiliarityMix = 50,
+                UsePersonalization = true,
+                LibraryOnly = true,
+                LibrarySynced = true,
+                AllowRecent = true,
+            });
+
+        var topSix = outcome.Items.Take(6).ToList();
+        Assert.All(topSix, item => Assert.True(item.BaseScore >= 0.55));
+        Assert.True(topSix[0].IsPlayedOrLiked);
+    }
+
     private static List<RerankCandidate> Candidates(
         BrainSnapshot snapshot,
         IReadOnlyList<long> ids) =>

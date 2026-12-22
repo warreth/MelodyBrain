@@ -889,6 +889,7 @@ public sealed class RecommendationService
         {
             Track = track,
             Score = adjusted,
+            BaseScore = adjusted,
             Reason = reason,
             InLibrary = inLibrary,
         };
@@ -930,6 +931,7 @@ public sealed class RecommendationService
             {
                 Track = item.Track,
                 Score = item.RawScore,
+                BaseScore = item.BaseScore,
                 Reason = item.Reason,
                 InLibrary = item.InLibrary,
                 IsPlayedOrLiked = item.IsPlayedOrLiked,
@@ -1035,6 +1037,42 @@ public sealed class RecommendationService
             var freshPool = libraryOnly
                 ? pool.Where(c => !c.IsPlayedOrLiked).ToList()
                 : pool.Where(c => !c.InLibrary).ToList();
+            if (famPool.Count > 0 && freshPool.Count > 0 && familiarityMix.Value > 0 && familiarityMix.Value < 100)
+            {
+                var topBase = pool.Max(c => c.BaseScore);
+                var minBase = topBase >= 0.35
+                    ? Math.Max(0.28, topBase - 0.24)
+                    : Math.Max(0.05, topBase - 0.25);
+                if (libraryOnly)
+                {
+                    var filteredFresh = freshPool.Where(c => c.BaseScore >= minBase).ToList();
+                    if (filteredFresh.Count > 0 || famPool.Count >= limit)
+                    {
+                        freshPool = filteredFresh;
+                    }
+                }
+                else
+                {
+                    var famTop = famPool.Max(c => c.BaseScore);
+                    var freshTop = freshPool.Max(c => c.BaseScore);
+                    if (freshTop < famTop)
+                    {
+                        var filteredFresh = freshPool.Where(c => c.BaseScore >= minBase).ToList();
+                        if (filteredFresh.Count > 0 || famPool.Count >= limit)
+                        {
+                            freshPool = filteredFresh;
+                        }
+                    }
+                    else
+                    {
+                        var filteredFam = famPool.Where(c => c.BaseScore >= minBase).ToList();
+                        if (filteredFam.Count > 0 || freshPool.Count >= limit)
+                        {
+                            famPool = filteredFam;
+                        }
+                    }
+                }
+            }
             return SelectDiverseWithMix(famPool, freshPool, limit, famQuota, freshQuota, maxPerArtist, allowAdjacent);
         }
 
@@ -1089,7 +1127,7 @@ public sealed class RecommendationService
         var freshRemaining = freshPool.ToList();
         var famTaken = 0;
         var freshTaken = 0;
-        var acc = 0;
+        var acc = famQuota >= freshQuota ? limit - famQuota : 0;
 
         bool TryPickNext(List<Candidate> pool)
         {
@@ -1126,6 +1164,10 @@ public sealed class RecommendationService
             if (preferFamiliar)
             {
                 acc -= limit;
+            }
+            if (selected.Count == 0 && famRemaining.Count > 0 && freshRemaining.Count > 0 && famQuota > 0 && freshQuota > 0)
+            {
+                preferFamiliar = famRemaining[0].Score >= freshRemaining[0].Score;
             }
 
             var picked = false;
@@ -1556,6 +1598,7 @@ public sealed class RecommendationService
     {
         public required TrackRecord Track { get; init; }
         public double Score { get; set; }
+        public double BaseScore { get; init; }
         public string Reason { get; set; } = "radio";
         public bool InLibrary { get; init; }
         public bool IsPlayedOrLiked { get; set; }

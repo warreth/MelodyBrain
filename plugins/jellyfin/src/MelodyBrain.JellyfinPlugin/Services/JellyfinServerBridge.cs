@@ -378,7 +378,13 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         int? durationSec = audio.RunTimeTicks is > 0
             ? (int)Math.Round(TimeSpan.FromTicks(audio.RunTimeTicks.Value).TotalSeconds)
             : null;
-        var artist = audio.Artists.FirstOrDefault() ?? audio.AlbumArtists.FirstOrDefault() ?? string.Empty;
+        var allArtists = audio.Artists
+            .Concat(audio.Artists.Count > 0 ? Array.Empty<string>() : audio.AlbumArtists)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var artist = allArtists.FirstOrDefault() ?? string.Empty;
         return new JellyfinAudioTrack(
             audio.Id,
             audio.Name ?? string.Empty,
@@ -387,6 +393,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             audio.ProductionYear,
             durationSec,
             mbid,
-            string.IsNullOrWhiteSpace(isrc) ? null : isrc.Trim());
+            string.IsNullOrWhiteSpace(isrc) ? null : isrc.Trim(),
+            allArtists.Count > 0 ? allArtists : null);
     }
 }

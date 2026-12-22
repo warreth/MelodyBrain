@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -26,6 +27,7 @@ public sealed class HubService
     private readonly BpmLookupService _bpmLookup;
     private readonly ActivityService? _activity;
     private readonly ILogger<HubService> _logger;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _mixRefreshActivityAt = new(StringComparer.OrdinalIgnoreCase);
 
     public HubService(
         AppConfigStore config,
@@ -487,6 +489,7 @@ public sealed class HubService
                         Mbid = seed.Mbid,
                         Isrc = seed.Isrc,
                         Artist = seed.Artist,
+                        Artists = seed.Artists,
                         Title = seed.Title,
                         Query = seed.Query,
                     });
@@ -620,7 +623,30 @@ public sealed class HubService
             return false;
         }
 
-        var result = _recommendations.Radio(recRequest);
+        RecommendationResponse result;
+        try
+        {
+            result = _recommendations.Radio(recRequest);
+        }
+        catch (RecommendationException ex)
+        {
+            var unresolvedLabel = FormatSeedLabel(seeds.FirstOrDefault(), null);
+            _activity?.Record(new ActivityEventInput
+            {
+                Category = sourceLabel.Contains("queue", StringComparison.OrdinalIgnoreCase) || sourceLabel.Contains("shuffle", StringComparison.OrdinalIgnoreCase)
+                    ? ActivityCategories.Queue
+                    : ActivityCategories.Recommendations,
+                Source = sourceLabel,
+                ClientName = request.ClientName,
+                ServerId = request.ServerId,
+                Status = "warn",
+                Summary = $"Could not match {unresolvedLabel} in model",
+                Decision = "Fell back to media server",
+                Reason = ex.Message,
+                Raw = new { request, error = ex.Message, elapsedMs = stopwatch.ElapsedMilliseconds },
+            });
+            throw;
+        }
         IEnumerable<RecommendationItem> sequence = result.Items;
         if (librarySet is not null)
         {
@@ -673,9 +699,14 @@ public sealed class HubService
                 recentAutoIds.ExceptWith(combinedExcluded);
                 if (recentAutoIds.Count > 0)
                 {
+                    var topPickedScore = picked.Count > 0 ? picked[0].Score : 0;
+                    var minBoostScore = Math.Max(0.62, topPickedScore - 0.12);
                     var maxBoost = Math.Max(1, limit / 3);
                     var boosted = result.Items
-                        .Where(item => recentAutoIds.Contains(item.TrackId) && !IsExplicitlyExcluded(item))
+                        .Take(20)
+                        .Where(item => recentAutoIds.Contains(item.TrackId)
+                                       && !IsExplicitlyExcluded(item)
+                                       && item.Score >= minBoostScore)
                         .Take(maxBoost)
                         .ToList();
                     if (boosted.Count > 0)
@@ -685,11 +716,15 @@ public sealed class HubService
                             freshBoostedIds.Add(b.TrackId);
                         }
                         var reordered = new List<RecommendationItem>(limit);
+                        if (picked.Count > 0 && picked[0].Score > boosted[0].Score && !freshBoostedIds.Contains(picked[0].TrackId))
+                        {
+                            reordered.Add(picked[0]);
+                        }
                         reordered.AddRange(boosted);
                         foreach (var item in picked)
                         {
                             if (reordered.Count >= limit) break;
-                            if (!freshBoostedIds.Contains(item.TrackId))
+                            if (!freshBoostedIds.Contains(item.TrackId) && !reordered.Any(r => r.TrackId == item.TrackId))
                             {
                                 reordered.Add(item);
                             }
@@ -830,6 +865,41 @@ public sealed class HubService
             : (string.IsNullOrWhiteSpace(mixNote)
                 ? $"Familiarity {appliedMix}% ({inLibCount} in library, {freshCount} outside library), {prefetchQueued} queued to download ({stopwatch.ElapsedMilliseconds} ms)."
                 : $"{mixNote} ({prefetchQueued} queued to download, {stopwatch.ElapsedMilliseconds} ms).");
+        if (string.Equals(sourceLabel, "finamp_mix_refresh", StringComparison.OrdinalIgnoreCase))
+        {
+            var throttleKey = request.ServerId?.Trim() ?? "default";
+            var now = DateTimeOffset.UtcNow;
+            var shouldLog = true;
+            _mixRefreshActivityAt.AddOrUpdate(
+                throttleKey,
+                now,
+                (_, prev) =>
+                {
+                    if (now - prev < TimeSpan.FromSeconds(30))
+                    {
+                        shouldLog = false;
+                        return prev;
+                    }
+                    return now;
+                });
+            if (shouldLog)
+            {
+                _activity?.Record(new ActivityEventInput
+                {
+                    Category = ActivityCategories.Recommendations,
+                    Source = sourceLabel,
+                    ClientName = request.ClientName,
+                    ServerId = request.ServerId,
+                    Status = "ok",
+                    Summary = $"{(string.IsNullOrWhiteSpace(request.ClientName) ? "Client" : request.ClientName)} refreshed background home mixes",
+                    Decision = "Served mixes without prefetching",
+                    Reason = "Background home-screen mix refresh (excluded from download quota and radio history).",
+                    Raw = new { request.ClientName, request.ServerId, latestSeed = seedLabel, count = itemsDto.Count, elapsedMs = stopwatch.ElapsedMilliseconds },
+                });
+            }
+            return response;
+        }
+
         _activity?.Record(new ActivityEventInput
         {
             Category = sourceLabel.Contains("queue", StringComparison.OrdinalIgnoreCase) || sourceLabel.Contains("shuffle", StringComparison.OrdinalIgnoreCase)

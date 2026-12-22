@@ -29,7 +29,11 @@ public sealed record SessionPlaybackSnapshot(
 public sealed class LiveQueueOrchestrator
 {
     private static readonly TimeSpan ExternalQueueSuppressionWindow = TimeSpan.FromMinutes(45);
+    private static readonly TimeSpan ExternalRecTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(5);
+    private const int BurstThreshold = 3;
     private const int MaxRecentItems = 150;
+    private const int MaxExternalRecItems = 40;
 
     private sealed class SessionQueueState
     {
@@ -57,8 +61,14 @@ public sealed class LiveQueueOrchestrator
     private sealed class ExternalRecHistory
     {
         public object Sync { get; } = new();
-        public Queue<Guid> Order { get; } = new();
-        public HashSet<Guid> Set { get; } = new();
+        public Queue<(Guid Id, DateTimeOffset RecordedAtUtc)> Order { get; } = new();
+        public Dictionary<Guid, DateTimeOffset> Entries { get; } = new();
+    }
+
+    private sealed class BurstTracker
+    {
+        public object Sync { get; } = new();
+        public Queue<DateTimeOffset> Timestamps { get; } = new();
     }
 
     private readonly IMelodyBrainClient _client;
@@ -69,6 +79,7 @@ public sealed class LiveQueueOrchestrator
     private readonly ConcurrentDictionary<string, SessionQueueState> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _externalQueueClients = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ExternalRecHistory> _externalRecommendations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, BurstTracker> _instantMixBursts = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _configGate = new(1, 1);
     private HubPluginConfig? _cachedConfig;
     private DateTimeOffset _configExpiresAtUtc = DateTimeOffset.MinValue;
@@ -134,12 +145,48 @@ public sealed class LiveQueueOrchestrator
         return false;
     }
 
+    public bool RecordInstantMixRequestAndCheckBurst(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var keys = BuildClientKeys(userId, deviceId, clientName).ToList();
+        if (keys.Count == 0)
+        {
+            return false;
+        }
+        var isBurst = false;
+        var cutoff = now - BurstWindow;
+        foreach (var key in keys)
+        {
+            var tracker = _instantMixBursts.GetOrAdd(key, _ => new BurstTracker());
+            lock (tracker.Sync)
+            {
+                while (tracker.Timestamps.Count > 0 && tracker.Timestamps.Peek() < cutoff)
+                {
+                    tracker.Timestamps.Dequeue();
+                }
+                tracker.Timestamps.Enqueue(now);
+                if (tracker.Timestamps.Count >= BurstThreshold)
+                {
+                    isBurst = true;
+                }
+            }
+        }
+        return isBurst;
+    }
+
     public IReadOnlyList<Guid> GetExcludedItemIdsForClient(
         Guid userId,
         string? deviceId,
         string? clientName,
-        int maxItems = 500)
+        int maxItems = 500,
+        DateTimeOffset? nowUtc = null)
     {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var recCutoff = now - ExternalRecTtl;
         var excluded = new HashSet<Guid>();
         var trimmedDevice = deviceId?.Trim();
         var trimmedClient = clientName?.Trim();
@@ -189,7 +236,8 @@ public sealed class LiveQueueOrchestrator
             {
                 lock (history.Sync)
                 {
-                    foreach (var id in history.Set)
+                    PruneExpiredExternalRecs(history, recCutoff);
+                    foreach (var id in history.Entries.Keys)
                     {
                         excluded.Add(id);
                     }
@@ -206,8 +254,11 @@ public sealed class LiveQueueOrchestrator
         Guid userId,
         string? deviceId,
         string? clientName,
-        IEnumerable<Guid> itemIds)
+        IEnumerable<Guid> itemIds,
+        DateTimeOffset? nowUtc = null)
     {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var recCutoff = now - ExternalRecTtl;
         var ids = itemIds.Where(id => id != Guid.Empty).ToList();
         if (ids.Count == 0)
         {
@@ -218,10 +269,32 @@ public sealed class LiveQueueOrchestrator
             var history = _externalRecommendations.GetOrAdd(key, _ => new ExternalRecHistory());
             lock (history.Sync)
             {
+                PruneExpiredExternalRecs(history, recCutoff);
                 foreach (var id in ids)
                 {
-                    AddBounded(history.Order, history.Set, id, MaxRecentItems);
+                    history.Entries[id] = now;
+                    history.Order.Enqueue((id, now));
                 }
+                while (history.Entries.Count > MaxExternalRecItems && history.Order.Count > 0)
+                {
+                    var (oldestId, oldestTs) = history.Order.Dequeue();
+                    if (history.Entries.TryGetValue(oldestId, out var currentTs) && currentTs == oldestTs)
+                    {
+                        history.Entries.Remove(oldestId);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void PruneExpiredExternalRecs(ExternalRecHistory history, DateTimeOffset cutoff)
+    {
+        while (history.Order.Count > 0 && history.Order.Peek().RecordedAtUtc < cutoff)
+        {
+            var (oldestId, oldestTs) = history.Order.Dequeue();
+            if (history.Entries.TryGetValue(oldestId, out var currentTs) && currentTs == oldestTs)
+            {
+                history.Entries.Remove(oldestId);
             }
         }
     }

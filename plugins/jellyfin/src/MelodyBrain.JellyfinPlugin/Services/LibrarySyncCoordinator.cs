@@ -201,6 +201,7 @@ public sealed class LibrarySyncCoordinator
                 {
                     ServerItemId = t.Id.ToString("N"),
                     Mbid = t.Mbid,
+                    Isrc = t.Isrc,
                     Artist = t.Artist,
                     Title = t.Name,
                     Album = t.Album,
@@ -291,6 +292,7 @@ public sealed class LibrarySyncCoordinator
                 {
                     ServerItemId = t.Id.ToString("N"),
                     Mbid = t.Mbid,
+                    Isrc = t.Isrc,
                     Artist = t.Artist,
                     Title = t.Name,
                     Album = t.Album,

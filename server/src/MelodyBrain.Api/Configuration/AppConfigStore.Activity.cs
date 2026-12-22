@@ -46,31 +46,39 @@ public sealed partial class AppConfigStore
 {
     private const int MaxActivityEvents = 2000;
 
+    private volatile bool _activityTableReady;
+
     private void EnsureActivityTable()
     {
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS activity_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                source TEXT NOT NULL,
-                client_name TEXT,
-                server_id TEXT,
-                status TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                decision TEXT,
-                reason TEXT,
-                tracks_json TEXT,
-                raw_json TEXT,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_activity_events_created
-                ON activity_events(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_activity_events_category
-                ON activity_events(category, id DESC);
-            """;
-        command.ExecuteNonQuery();
+        if (_activityTableReady) return;
+        lock (_writeGate)
+        {
+            if (_activityTableReady) return;
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS activity_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    client_name TEXT,
+                    server_id TEXT,
+                    status TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    decision TEXT,
+                    reason TEXT,
+                    tracks_json TEXT,
+                    raw_json TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_activity_events_created
+                    ON activity_events(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_activity_events_category
+                    ON activity_events(category, id DESC);
+                """;
+            command.ExecuteNonQuery();
+            _activityTableReady = true;
+        }
     }
 
     public long AddActivityEvent(ActivityEventInput input)

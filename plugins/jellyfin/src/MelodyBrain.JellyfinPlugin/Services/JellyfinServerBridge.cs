@@ -16,18 +16,21 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
     private readonly ILibraryManager _libraryManager;
     private readonly IPlaylistManager _playlistManager;
     private readonly IUserManager _userManager;
+    private readonly ILibraryMonitor? _libraryMonitor;
     private readonly ILogger<JellyfinServerBridge> _logger;
 
     public JellyfinServerBridge(
         ILibraryManager libraryManager,
         IPlaylistManager playlistManager,
         IUserManager userManager,
-        ILogger<JellyfinServerBridge> logger)
+        ILogger<JellyfinServerBridge> logger,
+        ILibraryMonitor? libraryMonitor = null)
     {
         _libraryManager = libraryManager;
         _playlistManager = playlistManager;
         _userManager = userManager;
         _logger = logger;
+        _libraryMonitor = libraryMonitor;
     }
 
     public IReadOnlyList<JellyfinUserRef> GetUsers()
@@ -229,6 +232,28 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
 
     public Task TriggerLibraryRefreshAsync(CancellationToken cancellationToken)
     {
+        if (_libraryMonitor is not null)
+        {
+            var musicLocations = _libraryManager.GetVirtualFolders()
+                .Where(vf => string.Equals(vf.CollectionType?.ToString(), "music", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(vf => vf.Locations ?? Array.Empty<string>())
+                .Where(loc => !string.IsNullOrWhiteSpace(loc))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (musicLocations.Count > 0)
+            {
+                foreach (var location in musicLocations)
+                {
+                    _libraryMonitor.ReportFileSystemChangeComplete(location, true);
+                }
+                _logger.LogInformation(
+                    "Requested targeted Jellyfin music library refresh for {Count} folder(s) from MelodyBrain refresh_library action.",
+                    musicLocations.Count);
+                return Task.CompletedTask;
+            }
+        }
+
         _libraryManager.QueueLibraryScan();
         _logger.LogInformation("Queued Jellyfin library scan from MelodyBrain refresh_library action.");
         return Task.CompletedTask;
@@ -270,12 +295,18 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             return null;
         }
         string? mbid = null;
+        string? isrc = null;
         if (audio.ProviderIds is not null)
         {
             audio.ProviderIds.TryGetValue(nameof(MetadataProvider.MusicBrainzTrack), out mbid);
             if (string.IsNullOrWhiteSpace(mbid))
             {
                 audio.ProviderIds.TryGetValue("MusicBrainzRecording", out mbid);
+            }
+            audio.ProviderIds.TryGetValue("Isrc", out isrc);
+            if (string.IsNullOrWhiteSpace(isrc))
+            {
+                audio.ProviderIds.TryGetValue("ISRC", out isrc);
             }
         }
         int? durationSec = audio.RunTimeTicks is > 0
@@ -289,6 +320,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             audio.Album ?? string.Empty,
             audio.ProductionYear,
             durationSec,
-            mbid);
+            mbid,
+            string.IsNullOrWhiteSpace(isrc) ? null : isrc.Trim());
     }
 }

@@ -129,15 +129,19 @@ public sealed class HistoryImportJobService : IDisposable
                     Source = _status.Source,
                     Username = _status.Username,
                     Imported = _status.Imported,
+                    AlreadyImported = _status.AlreadyImported,
                     Matched = _status.Matched,
                     Skipped = _status.Skipped,
                     PagesFetched = _status.PagesFetched,
+                    TotalListens = _status.TotalListens,
+                    ProgressPercent = _status.ProgressPercent,
                     OldestDate = _status.OldestDate,
                     NewestDate = _status.NewestDate,
                     Message = $"Import cancelled after {_status.Imported} imported plays.",
                     StartedAt = _status.StartedAt,
                     FinishedAt = DateTimeOffset.UtcNow,
                 };
+                PersistStatusSafe(_status, markSynced: false);
             }
             return _status;
         }
@@ -226,15 +230,19 @@ public sealed class HistoryImportJobService : IDisposable
                         Source = "listenbrainz",
                         Username = user,
                         Imported = _status.Imported,
+                        AlreadyImported = _status.AlreadyImported,
                         Matched = _status.Matched,
                         Skipped = _status.Skipped,
                         PagesFetched = _status.PagesFetched,
+                        TotalListens = _status.TotalListens,
+                        ProgressPercent = _status.ProgressPercent,
                         OldestDate = _status.OldestDate,
                         NewestDate = _status.NewestDate,
                         Message = $"Import cancelled after {_status.Imported} imported plays.",
                         StartedAt = startedAt,
                         FinishedAt = DateTimeOffset.UtcNow,
                     };
+                    PersistStatusSafe(_status, markSynced: false);
                 }
             }
         }
@@ -251,15 +259,19 @@ public sealed class HistoryImportJobService : IDisposable
                         Source = "listenbrainz",
                         Username = user,
                         Imported = _status.Imported,
+                        AlreadyImported = _status.AlreadyImported,
                         Matched = _status.Matched,
                         Skipped = _status.Skipped,
                         PagesFetched = _status.PagesFetched,
+                        TotalListens = _status.TotalListens,
+                        ProgressPercent = _status.ProgressPercent,
                         OldestDate = _status.OldestDate,
                         NewestDate = _status.NewestDate,
                         Message = exception.Message,
                         StartedAt = startedAt,
                         FinishedAt = DateTimeOffset.UtcNow,
                     };
+                    PersistStatusSafe(_status, markSynced: false);
                 }
             }
         }

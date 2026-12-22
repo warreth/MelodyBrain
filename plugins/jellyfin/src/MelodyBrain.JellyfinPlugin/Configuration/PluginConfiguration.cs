@@ -20,7 +20,7 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
     public bool AutoPrefetchMissing { get; set; }
 
-    public bool AutoSyncScheduledMixes { get; set; } = true;
+    public bool AutoSyncScheduledMixes { get; set; }
 
     public int SyncBatchSize { get; set; } = 250;
 

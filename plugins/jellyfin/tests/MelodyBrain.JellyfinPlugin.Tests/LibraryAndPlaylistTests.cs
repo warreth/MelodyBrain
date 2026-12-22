@@ -230,7 +230,7 @@ public sealed class LibraryAndPlaylistTests
         var t1 = Guid.NewGuid();
         var t2 = Guid.NewGuid();
         var existingDailyId = Guid.NewGuid();
-        bridge.Playlists.Add(new JellyfinPlaylistSummary(existingDailyId, "MelodyBrain - Daily Mix 1", bridge.UserId, Array.Empty<JellyfinAudioTrack>()));
+        bridge.Playlists.Add(new JellyfinPlaylistSummary(existingDailyId, "MelodyBrain Daily Mix 1", bridge.UserId, Array.Empty<JellyfinAudioTrack>()));
 
         var client = new FakeHubClient
         {
@@ -262,7 +262,7 @@ public sealed class LibraryAndPlaylistTests
         var updated = await applier.RefreshScheduledMixesAsync(CancellationToken.None);
         Assert.Equal(2, updated);
         Assert.Single(bridge.CreatedPlaylists);
-        Assert.Equal("MelodyBrain - Discover Weekly", bridge.CreatedPlaylists[0].Name);
+        Assert.Equal("MelodyBrain Discover Weekly", bridge.CreatedPlaylists[0].Name);
         Assert.Equal([t1], bridge.CreatedPlaylists[0].TrackIds);
         Assert.Single(bridge.ReplacedPlaylists);
         Assert.Equal(existingDailyId, bridge.ReplacedPlaylists[0].PlaylistId);

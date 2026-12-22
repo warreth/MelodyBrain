@@ -43,6 +43,10 @@ public sealed class LiveQueueOrchestrator
         public HashSet<Guid> LastKnownQueueItemIds { get; } = new();
         public Guid LastAutoplaySeedId { get; set; }
         public Guid LastShuffleSeedId { get; set; }
+        public HashSet<Guid> LastAutoplayInjectedIds { get; } = new();
+        public DateTimeOffset LastAutoplayInjectedAtUtc { get; set; } = DateTimeOffset.MinValue;
+        public bool LastAutoplayHadZeroRemaining { get; set; }
+        public int ConsecutiveIgnoredPlayLast { get; set; }
         public DateTimeOffset LastInjectedAtUtc { get; set; } = DateTimeOffset.MinValue;
         public DateTimeOffset LastManualStopAtUtc { get; set; } = DateTimeOffset.MinValue;
         public int ShuffleTracksSinceInsert { get; set; }
@@ -448,7 +452,6 @@ public sealed class LiveQueueOrchestrator
     {
         if (string.IsNullOrWhiteSpace(snapshot.SessionId)
             || snapshot.ItemId == Guid.Empty
-            || !snapshot.SupportsMediaControl
             || snapshot.IsPaused
             || snapshot.RunTimeTicks <= 0
             || snapshot.PositionTicks < 0)
@@ -463,6 +466,15 @@ public sealed class LiveQueueOrchestrator
         var cfg = await GetConfigAsync(now, cancellationToken).ConfigureAwait(false);
         if (cfg is null || !cfg.SmartQueueEnabled)
         {
+            return;
+        }
+
+        if (!snapshot.SupportsMediaControl)
+        {
+            ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
+                "Smart Queue skipped: client does not support remote queue control.",
+                "Use a controllable client (Jellyfin Web/Desktop) or enable AudioMuse-AI in your client.",
+                cancellationToken);
             return;
         }
 
@@ -483,14 +495,21 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
+        HashSet<Guid> recentPlayedSnapshot;
+        lock (state.Sync)
+        {
+            recentPlayedSnapshot = new HashSet<Guid>(state.RecentPlayedItemIds);
+        }
+
         var remainingAfterCurrent = snapshot.QueueIndex >= 0
             ? Math.Max(0, snapshot.QueueItemIds.Count - 1 - snapshot.QueueIndex)
-            : snapshot.QueueItemIds.Count(id => id != snapshot.ItemId);
+            : snapshot.QueueItemIds.Count(id => id != snapshot.ItemId && !recentPlayedSnapshot.Contains(id));
         if (remainingAfterCurrent > 1)
         {
             return;
         }
 
+        var clientIgnoredPlayLast = false;
         HashSet<Guid> excludedSnapshot;
         lock (state.Sync)
         {
@@ -507,10 +526,53 @@ public sealed class LiveQueueOrchestrator
             {
                 return;
             }
-            state.LastAutoplaySeedId = snapshot.ItemId;
-            excludedSnapshot = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
-            excludedSnapshot.UnionWith(state.RecentPlayedItemIds);
-            excludedSnapshot.UnionWith(state.InjectedItemIds);
+
+            if (state.LastAutoplayHadZeroRemaining
+                && state.LastAutoplayInjectedIds.Count > 0
+                && now - state.LastAutoplayInjectedAtUtc >= TimeSpan.FromSeconds(10))
+            {
+                var queuedAnyInjected = snapshot.QueueItemIds.Any(id => state.LastAutoplayInjectedIds.Contains(id));
+                var playingInjected = state.LastAutoplayInjectedIds.Contains(snapshot.ItemId);
+                if (remainingAfterCurrent == 0 && !queuedAnyInjected && !playingInjected)
+                {
+                    state.ConsecutiveIgnoredPlayLast++;
+                    if (state.ConsecutiveIgnoredPlayLast >= 2
+                        || (state.LastAutoplaySeedId != Guid.Empty && state.LastAutoplaySeedId != snapshot.ItemId))
+                    {
+                        clientIgnoredPlayLast = true;
+                        state.LastAutoplayHadZeroRemaining = false;
+                        state.LastAutoplayInjectedIds.Clear();
+                    }
+                }
+                else
+                {
+                    state.ConsecutiveIgnoredPlayLast = 0;
+                    state.LastAutoplayHadZeroRemaining = false;
+                }
+            }
+
+            if (!clientIgnoredPlayLast)
+            {
+                state.LastAutoplaySeedId = snapshot.ItemId;
+                excludedSnapshot = new HashSet<Guid>(snapshot.QueueItemIds) { snapshot.ItemId };
+                excludedSnapshot.UnionWith(state.RecentPlayedItemIds);
+                excludedSnapshot.UnionWith(state.InjectedItemIds);
+            }
+            else
+            {
+                excludedSnapshot = new HashSet<Guid>();
+            }
+        }
+
+        if (clientIgnoredPlayLast)
+        {
+            var clientLabel = string.IsNullOrWhiteSpace(snapshot.ClientName) ? "client" : snapshot.ClientName;
+            RecordExternalQueueClientActivity(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, "ignored_play_last", now);
+            ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
+                $"Smart Queue paused for {clientLabel}: client ignored remote PlayLast queue commands (use AudioMuse-AI in client instead)",
+                "Paused server-side queue injection and prefetch downloads for 45 minutes because the client still reported 0 remaining tracks after PlayLast was sent.",
+                cancellationToken);
+            return;
         }
 
         var pluginCfg = _getConfig();
@@ -519,30 +581,52 @@ public sealed class LiveQueueOrchestrator
             ? Math.Min(3, batchSize)
             : 0;
 
-        var similar = await _client.RecommendSimilarAsync(new HubSimilarRequest
+        HubSimilarResponse? similar;
+        try
         {
-            ServerId = pluginCfg.NormalizedServerId(),
-            UserId = snapshot.UserId == Guid.Empty ? "default" : snapshot.UserId.ToString("N"),
-            Seed = new HubSeedInput
+            similar = await _client.RecommendSimilarAsync(new HubSimilarRequest
             {
-                ServerItemId = snapshot.ItemId.ToString("N"),
-                Mbid = snapshot.Mbid,
-                Artist = snapshot.Artist,
-                Title = snapshot.Title,
-            },
-            LibraryOnly = true,
-            IncludeMissing = false,
-            FamiliarityMix = cfg.SmartQueueFamiliarityMix,
-            Limit = batchSize + 5,
-            PrefetchMissingCount = prefetch,
-            RequestSource = "smart_queue_live",
-            ClientName = snapshot.ClientName,
-            ExcludeServerItemIds = excludedSnapshot.Take(500).Select(id => id.ToString("N")).ToList(),
-            ExcludeRecentPlayed = true,
-        }, cancellationToken).ConfigureAwait(false);
+                ServerId = pluginCfg.NormalizedServerId(),
+                UserId = snapshot.UserId == Guid.Empty ? "default" : snapshot.UserId.ToString("N"),
+                Seed = new HubSeedInput
+                {
+                    ServerItemId = snapshot.ItemId.ToString("N"),
+                    Mbid = snapshot.Mbid,
+                    Artist = snapshot.Artist,
+                    Title = snapshot.Title,
+                },
+                LibraryOnly = true,
+                IncludeMissing = false,
+                FamiliarityMix = cfg.SmartQueueFamiliarityMix,
+                Limit = batchSize + 5,
+                PrefetchMissingCount = prefetch,
+                RequestSource = "smart_queue_live",
+                ClientName = snapshot.ClientName,
+                ExcludeServerItemIds = excludedSnapshot.Take(500).Select(id => id.ToString("N")).ToList(),
+                ExcludeRecentPlayed = true,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (state.Sync)
+            {
+                if (state.LastAutoplaySeedId == snapshot.ItemId)
+                {
+                    state.LastAutoplaySeedId = Guid.Empty;
+                }
+            }
+            throw;
+        }
 
         if (similar?.Items is not { Count: > 0 })
         {
+            lock (state.Sync)
+            {
+                if (state.LastAutoplaySeedId == snapshot.ItemId)
+                {
+                    state.LastAutoplaySeedId = Guid.Empty;
+                }
+            }
             return;
         }
 
@@ -561,15 +645,36 @@ public sealed class LiveQueueOrchestrator
 
         if (toQueue.Count == 0)
         {
+            lock (state.Sync)
+            {
+                if (state.LastAutoplaySeedId == snapshot.ItemId)
+                {
+                    state.LastAutoplaySeedId = Guid.Empty;
+                }
+            }
             return;
         }
 
-        await _sessionControl.SendPlayCommandAsync(
-            snapshot.SessionId,
-            snapshot.UserId,
-            toQueue,
-            PlayCommand.PlayLast,
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _sessionControl.SendPlayCommandAsync(
+                snapshot.SessionId,
+                snapshot.UserId,
+                toQueue,
+                PlayCommand.PlayLast,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (state.Sync)
+            {
+                if (state.LastAutoplaySeedId == snapshot.ItemId)
+                {
+                    state.LastAutoplaySeedId = Guid.Empty;
+                }
+            }
+            throw;
+        }
 
         lock (state.Sync)
         {
@@ -585,6 +690,13 @@ public sealed class LiveQueueOrchestrator
                     state.InjectedItemIds.Add(id);
                 }
             }
+            state.LastAutoplayInjectedIds.Clear();
+            foreach (var id in toQueue)
+            {
+                state.LastAutoplayInjectedIds.Add(id);
+            }
+            state.LastAutoplayInjectedAtUtc = now;
+            state.LastAutoplayHadZeroRemaining = remainingAfterCurrent == 0;
             state.LastInjectedAtUtc = now;
         }
 

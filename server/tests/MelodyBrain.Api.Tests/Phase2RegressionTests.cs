@@ -240,4 +240,94 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
         Assert.NotEmpty(afterBody!.Items);
         Assert.DoesNotContain(afterBody.Items, i => i.TrackId == playedTrack.TrackId);
     }
+
+    [Fact]
+    public async Task RecommendSimilar_LibraryOnlyZeroFamiliarity_ReturnsLibraryTracksAndRespectsPrefetchToggle()
+    {
+        var serverId = $"jf-fam0-{Guid.NewGuid():N}";
+        var initial = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 10,
+            IncludeMissing = true,
+        });
+        initial.EnsureSuccessStatusCode();
+        var initialBody = await initial.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(initialBody);
+        Assert.True(initialBody!.Items.Count >= 2);
+        var libTrack = initialBody.Items[0];
+
+        var sync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput
+                {
+                    ServerItemId = Guid.NewGuid().ToString("N"),
+                    Artist = libTrack.ArtistName,
+                    Title = libTrack.Title,
+                    Mbid = libTrack.RecordingMbid,
+                    Isrc = libTrack.Isrc,
+                },
+            ],
+        });
+        sync.EnsureSuccessStatusCode();
+
+        // Turn Hub AutoPrefetchMissing OFF; caller passing PrefetchMissingCount must NOT enqueue downloads.
+        var settings = await _client.GetFromJsonAsync<AppSettings>("/api/v1/settings");
+        settings!.AutoPrefetchMissing = false;
+        settings.DownloaderProvider = "melodybridge";
+        settings.DownloaderUrl = "http://127.0.0.1:9";
+        (await _client.PutAsJsonAsync("/api/v1/settings", settings)).EnsureSuccessStatusCode();
+
+        var libOnly = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 0,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            PrefetchMissingCount = 3,
+            RequestSource = "smart_queue_live",
+        });
+        libOnly.EnsureSuccessStatusCode();
+        var body = await libOnly.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(body);
+        Assert.Contains(body!.Items, i => i.TrackId == libTrack.TrackId && i.InLibrary);
+        Assert.Equal(0, body.PrefetchQueued);
+    }
+
+    [Fact]
+    public void HasPendingPluginAction_DoesNotClaimLease()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"mb-pending-{Guid.NewGuid():N}.sqlite");
+        try
+        {
+            var store = new AppConfigStore(dbPath);
+            var serverId = "jf-lease-test";
+            store.UpsertServer(new ServerRegisterRequest
+            {
+                ServerId = serverId,
+                ServerType = "jellyfin",
+                ServerName = "Lease Test",
+            });
+            var actionId = store.QueuePluginAction(serverId, null, "create_playlist", new { name = "Keep Me" });
+
+            Assert.False(store.HasPendingPluginAction(serverId, "refresh_library"));
+            Assert.True(store.HasPendingPluginAction(serverId, "create_playlist"));
+
+            // Real claim-on-read by the plugin must still see the untouched pending action.
+            var claimed = store.ListPendingPluginActions(serverId);
+            Assert.Single(claimed);
+            Assert.Equal(actionId, claimed[0].Id);
+            Assert.True(store.HasPendingPluginAction(serverId, "create_playlist"));
+        }
+        finally
+        {
+            try { File.Delete(dbPath); } catch { }
+        }
+    }
 }

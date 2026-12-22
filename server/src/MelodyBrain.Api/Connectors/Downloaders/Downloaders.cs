@@ -281,7 +281,36 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             using var response = await SendWithRetryAsync(
                 () => CreateRequest(HttpMethod.Post, "/api/v1/maintenance/jellyfin-sync"),
                 cancellationToken);
-            return response.IsSuccessStatusCode;
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return true;
+            }
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                {
+                    return true;
+                }
+                if (doc.RootElement.TryGetProperty("scan_triggered", out var scanProp))
+                {
+                    return scanProp.ValueKind == System.Text.Json.JsonValueKind.True;
+                }
+                if (doc.RootElement.TryGetProperty("status", out var statusProp))
+                {
+                    return string.Equals(statusProp.GetString(), "completed", StringComparison.OrdinalIgnoreCase);
+                }
+                return true;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return true;
+            }
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {

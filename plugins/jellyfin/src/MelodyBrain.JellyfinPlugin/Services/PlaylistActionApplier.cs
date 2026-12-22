@@ -122,7 +122,7 @@ public sealed class PlaylistActionApplier
         if (dw is not null)
         {
             updated += await UpsertMixPlaylistAsync(
-                "MelodyBrain - Discover Weekly",
+                "MelodyBrain Discover Weekly",
                 dw.Items,
                 defaultUser.Id,
                 existingPlaylists,
@@ -142,8 +142,8 @@ public sealed class PlaylistActionApplier
             foreach (var mix in dm.Mixes)
             {
                 var name = string.IsNullOrWhiteSpace(mix.Name)
-                    ? $"MelodyBrain - Daily Mix {mix.Cluster + 1}"
-                    : $"MelodyBrain - {mix.Name}";
+                    ? $"MelodyBrain Daily Mix {mix.Cluster + 1}"
+                    : $"MelodyBrain {mix.Name}";
                 updated += await UpsertMixPlaylistAsync(
                     name,
                     mix.Items,

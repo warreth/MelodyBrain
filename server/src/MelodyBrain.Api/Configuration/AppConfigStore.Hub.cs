@@ -1055,6 +1055,23 @@ public sealed partial class AppConfigStore
         return id;
     }
 
+    public bool HasPendingPluginAction(string serverId, string actionType)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT 1
+            FROM plugin_pending_actions
+            WHERE server_id = $serverId
+              AND action_type = $actionType
+              AND status IN ('pending', 'in_progress')
+            LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$serverId", serverId);
+        cmd.Parameters.AddWithValue("$actionType", actionType);
+        return cmd.ExecuteScalar() is not null;
+    }
+
     public IReadOnlyList<PluginPendingActionDto> ListPendingPluginActions(
         string serverId,
         TimeSpan? leaseDuration = null)
@@ -1671,7 +1688,8 @@ public sealed partial class AppConfigStore
                         || (!string.IsNullOrWhiteSpace(req.Isrc) && string.Equals(lib.Isrc, req.Isrc, StringComparison.OrdinalIgnoreCase))
                         || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist
                             && (lib.TitleKey == reqTitle
-                                || (reqTitle.Length >= 5 && lib.TitleKey.StartsWith(reqTitle + " ", StringComparison.Ordinal))))));
+                                || (reqTitle.Length >= 5 && lib.TitleKey.StartsWith(reqTitle + " ", StringComparison.Ordinal))
+                                || (lib.TitleKey.Length >= 5 && reqTitle.StartsWith(lib.TitleKey + " ", StringComparison.Ordinal))))));
                 if (found)
                 {
                     pAt.Value = nowText;

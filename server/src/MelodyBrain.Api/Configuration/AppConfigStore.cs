@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Listening;
@@ -209,6 +210,68 @@ public sealed partial class AppConfigStore
         }
     }
 
+    public bool HasRecentDownloadJob(
+        long? trackId,
+        string? recordingMbid,
+        string artist,
+        string title)
+    {
+        var completedCutoff = DateTimeOffset.UtcNow.AddDays(-14).ToString("O", CultureInfo.InvariantCulture);
+        var failedCutoff = DateTimeOffset.UtcNow.AddHours(-24).ToString("O", CultureInfo.InvariantCulture);
+        var normArtist = (artist ?? string.Empty).Trim().ToLowerInvariant();
+        var normTitle = (title ?? string.Empty).Trim().ToLowerInvariant();
+
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1
+            FROM download_jobs
+            WHERE (
+                status IN ('queued', 'downloading')
+                OR (status = 'completed' AND updated_at >= $completedCutoff)
+                OR (status = 'failed' AND updated_at >= $failedCutoff)
+            )
+            AND (
+                ($trackId IS NOT NULL AND track_id = $trackId)
+                OR ($mbid IS NOT NULL AND lower(recording_mbid) = lower($mbid))
+                OR ($artist != '' AND $title != '' AND lower(trim(artist)) = $artist AND lower(trim(title)) = $title)
+            )
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$completedCutoff", completedCutoff);
+        command.Parameters.AddWithValue("$failedCutoff", failedCutoff);
+        command.Parameters.AddWithValue("$trackId", (object?)trackId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$mbid", string.IsNullOrWhiteSpace(recordingMbid) ? DBNull.Value : recordingMbid.Trim());
+        command.Parameters.AddWithValue("$artist", normArtist);
+        command.Parameters.AddWithValue("$title", normTitle);
+        return command.ExecuteScalar() is not null;
+    }
+
+    public HashSet<long> GetRecentlyAutoDownloadedTrackIds(DateTimeOffset since)
+    {
+        var ids = new HashSet<long>();
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT track_id
+            FROM download_jobs
+            WHERE track_id IS NOT NULL
+              AND status = 'completed'
+              AND source IN ('autoplay', 'smart_shuffle')
+              AND updated_at >= $since
+            """;
+        command.Parameters.AddWithValue("$since", since.ToString("O", CultureInfo.InvariantCulture));
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(0))
+            {
+                ids.Add(reader.GetInt64(0));
+            }
+        }
+        return ids;
+    }
+
     public string DatabasePath => new SqliteConnectionStringBuilder(_connectionString).DataSource;
 
     private void Initialize()
@@ -328,6 +391,7 @@ public sealed partial class AppConfigStore
             );
             """;
         command.ExecuteNonQuery();
+        EnsureActivityTable();
 
         foreach (var column in new[]
                  {

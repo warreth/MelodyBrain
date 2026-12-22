@@ -328,6 +328,10 @@ public sealed class AutomationService
         var servers = _config.ListRegisteredServers();
         foreach (var server in servers)
         {
+            if (server.IsBlocked)
+            {
+                continue;
+            }
             var serverMap = _config.GetServerItemIdsByTrackId(server.ServerId);
             var tracks = items.Select(item =>
             {

@@ -364,4 +364,46 @@ public sealed class LiveQueueOrchestratorTests
         Assert.Single(control.Commands);
         Assert.Equal([rec], control.Commands[0].ItemIds);
     }
+
+    [Fact]
+    public async Task SmartQueue_ClearsSeedOnEmptyResponse_AndPausesWhenClientIgnoresPlayLast()
+    {
+        var userId = Guid.NewGuid();
+        var seed1 = Guid.NewGuid();
+        var seed2 = Guid.NewGuid();
+        var rec1 = Guid.NewGuid();
+
+        var client = new StubHubClient { ItemsToReturn = [] };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        // Empty response must NOT latch seed1 permanently.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-ign", userId, seed1, null, "A", "S1", 80, 100, false, true, false, [seed1], 0, "Finamp", "dev-ign"),
+            CancellationToken.None,
+            t0);
+        Assert.Empty(control.Commands);
+
+        // Retry with real item succeeds now.
+        client.ItemsToReturn = [new HubRecommendItem { ServerItemId = rec1.ToString("N"), ArtistName = "R", Title = "1" }];
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-ign", userId, seed1, null, "A", "S1", 85, 100, false, true, false, [seed1], 0, "Finamp", "dev-ign"),
+            CancellationToken.None,
+            t0.AddSeconds(25));
+        Assert.Single(control.Commands);
+        Assert.Equal(PlayCommand.PlayLast, control.Commands[0].Command);
+
+        // Next track still reports 0 remaining and neither seed2 nor queue holds rec1 -> pause Smart Queue.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-ign", userId, seed2, null, "B", "S2", 80, 100, false, true, false, [seed2], 0, "Finamp", "dev-ign"),
+            CancellationToken.None,
+            t0.AddSeconds(60));
+        Assert.Single(control.Commands);
+        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "dev-ign", "Finamp", t0.AddSeconds(65)));
+    }
 }

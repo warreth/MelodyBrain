@@ -2612,10 +2612,11 @@ function wireEvents() {
     try {
       await api.importCancel();
       window.clearInterval(state.lbTimer);
+      setListenBrainzBusy(false);
       if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = true;
       setBanner($('lb-progress-box'), 'ListenBrainz import cancelled.', 'warn');
     } catch {
-      // Ignore.
+      setListenBrainzBusy(false);
     }
   });
   wireDropzone('history-dropzone', 'history-file-input', 'history-upload-status');

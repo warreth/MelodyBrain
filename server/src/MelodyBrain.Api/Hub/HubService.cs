@@ -586,6 +586,7 @@ public sealed class HubService
                 : limit,
             Adventure = request.Adventure,
             GenreFilter = request.GenreFilter,
+            LibraryOnly = libraryOnly,
             ExcludeLibrary = !libraryOnly && appliedMix == 0,
             LibraryTrackIds = libraryIds,
             RecentTrackIds = combinedExcluded.ToList(),
@@ -631,6 +632,7 @@ public sealed class HubService
                     : limit,
                 Adventure = request.Adventure,
                 GenreFilter = request.GenreFilter,
+                LibraryOnly = libraryOnly,
                 ExcludeLibrary = !libraryOnly && appliedMix == 0,
                 LibraryTrackIds = libraryIds,
                 RecentTrackIds = explicitExcludedTrackIds.ToList(),
@@ -648,14 +650,102 @@ public sealed class HubService
             picked = sequence.Take(limit).ToList();
         }
 
-        var prefetchQueued = 0;
-        if (request.PrefetchMissingCount > 0)
+        // Prioritize freshly auto-downloaded unplayed discoveries in live queues so
+        // downloaded picks actually get played instead of losing to familiar favorites.
+        var freshBoostedIds = new HashSet<long>();
+        if (libraryOnly
+            && librarySet is not null
+            && librarySet.Count > 0
+            && sourceLabel is "smart_queue_live" or "smart_shuffle_live" or "audiomuse_similar_tracks")
         {
-            var pool = libraryOnly ? result.Items : picked;
-            prefetchQueued = EnqueueMissingPrefetch(pool, request.PrefetchMissingCount, "autoplay");
+            var recentAutoIds = _config.GetRecentlyAutoDownloadedTrackIds(DateTimeOffset.UtcNow.AddDays(-14));
+            if (recentAutoIds.Count > 0)
+            {
+                recentAutoIds.IntersectWith(librarySet);
+                recentAutoIds.ExceptWith(combinedExcluded);
+                if (recentAutoIds.Count > 0)
+                {
+                    var maxBoost = Math.Max(1, limit / 3);
+                    var boosted = result.Items
+                        .Where(item => recentAutoIds.Contains(item.TrackId) && !IsExplicitlyExcluded(item))
+                        .Take(maxBoost)
+                        .ToList();
+                    if (boosted.Count > 0)
+                    {
+                        foreach (var b in boosted)
+                        {
+                            freshBoostedIds.Add(b.TrackId);
+                        }
+                        var reordered = new List<RecommendationItem>(limit);
+                        reordered.AddRange(boosted);
+                        foreach (var item in picked)
+                        {
+                            if (reordered.Count >= limit) break;
+                            if (!freshBoostedIds.Contains(item.TrackId))
+                            {
+                                reordered.Add(item);
+                            }
+                        }
+                        picked = reordered;
+                    }
+                }
+            }
         }
 
-        var itemsDto = picked.Select(item => ToHubItem(item, serverItemMap)).ToList();
+        var prefetchQueued = 0;
+        if (request.PrefetchMissingCount > 0 && settings.AutoPrefetchMissing)
+        {
+            IReadOnlyList<RecommendationItem> prefetchPool;
+            if (libraryOnly)
+            {
+                var missingRequest = new RadioRequest
+                {
+                    Seeds = seeds,
+                    Limit = Math.Max(request.PrefetchMissingCount * 4, 15),
+                    Adventure = request.Adventure,
+                    GenreFilter = request.GenreFilter,
+                    LibraryOnly = false,
+                    ExcludeLibrary = true,
+                    LibraryTrackIds = libraryIds,
+                    RecentTrackIds = combinedExcluded.ToList(),
+                    FamiliarityMix = 0,
+                    UsePersonalization = request.UsePersonalization ?? settings.PersonalizationEnabled,
+                    AllowRecentPlayed = !excludeRecent,
+                };
+                prefetchPool = _recommendations.Radio(missingRequest).Items;
+            }
+            else
+            {
+                prefetchPool = picked;
+            }
+            prefetchQueued = EnqueueMissingPrefetch(prefetchPool, request.PrefetchMissingCount, "autoplay");
+        }
+
+        var itemsDto = picked.Select(item =>
+        {
+            var dto = ToHubItem(item, serverItemMap);
+            if (!freshBoostedIds.Contains(item.TrackId))
+            {
+                return dto;
+            }
+            return new HubRecommendItemDto
+            {
+                TrackId = dto.TrackId,
+                ServerItemId = dto.ServerItemId,
+                RecordingMbid = dto.RecordingMbid,
+                Isrc = dto.Isrc,
+                ArtistId = dto.ArtistId,
+                ArtistName = dto.ArtistName,
+                Title = dto.Title,
+                ReleaseYear = dto.ReleaseYear,
+                Popularity = dto.Popularity,
+                Tags = dto.Tags,
+                Score = dto.Score,
+                MatchPercent = dto.MatchPercent,
+                InLibrary = dto.InLibrary,
+                Reason = "New auto-downloaded discovery",
+            };
+        }).ToList();
         var inLibCount = itemsDto.Count(i => i.InLibrary);
         var freshCount = itemsDto.Count - inLibCount;
         var famQuota = Math.Clamp(
@@ -704,7 +794,9 @@ public sealed class HubService
             Status = itemsDto.Count > 0 ? "ok" : "warn",
             Summary = $"Recommended {itemsDto.Count} track(s) like {seedLabel}",
             Decision = libraryOnly ? "Library-only similar selection" : $"Mixed selection ({inLibCount} in library, {freshCount} discovery)",
-            Reason = $"{mixNote} (familiarity {appliedMix}%, {prefetchQueued} queued to download, {stopwatch.ElapsedMilliseconds} ms)",
+            Reason = string.IsNullOrWhiteSpace(mixNote)
+                ? $"Familiarity {appliedMix}%, {prefetchQueued} queued to download, {stopwatch.ElapsedMilliseconds} ms"
+                : $"{mixNote} (familiarity {appliedMix}%, {prefetchQueued} queued to download, {stopwatch.ElapsedMilliseconds} ms)",
             Tracks = itemsDto.Take(12).Select(t => new ActivityTrackEntry(
                 t.TrackId,
                 t.ArtistName,
@@ -1565,7 +1657,8 @@ public sealed class HubService
         string source)
     {
         var settings = _config.GetSettings();
-        if (string.IsNullOrWhiteSpace(settings.DownloaderProvider)
+        if (!settings.AutoPrefetchMissing
+            || string.IsNullOrWhiteSpace(settings.DownloaderProvider)
             || string.Equals(settings.DownloaderProvider, "none", StringComparison.OrdinalIgnoreCase))
         {
             return 0;
@@ -1581,6 +1674,10 @@ public sealed class HubService
                 break;
             }
             if (item.InLibrary)
+            {
+                continue;
+            }
+            if (_config.HasRecentDownloadJob(item.TrackId, item.RecordingMbid, item.ArtistName, item.Title))
             {
                 continue;
             }

@@ -51,7 +51,7 @@ public sealed class DownloadQueue : BackgroundService
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
-        var defaultServerId = _config.ListRegisteredServers().FirstOrDefault()?.ServerId;
+        var defaultServerId = _config.ListRegisteredServers().FirstOrDefault(s => !s.IsBlocked)?.ServerId;
         _config.UpsertDownloadRequest(new DownloadRequestRecord
         {
             Id = job.Id,
@@ -276,19 +276,21 @@ public sealed class DownloadQueue : BackgroundService
                 }
 
                 var queuedServers = 0;
-                foreach (var server in _config.ListRegisteredServers())
+                if (!syncedBridge)
                 {
-                    if (server.IsBlocked || !string.Equals(server.ServerType, "jellyfin", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    var existingPending = _config.ListPendingPluginActions(server.ServerId);
-                    if (existingPending.Any(a => string.Equals(a.ActionType, "refresh_library", StringComparison.OrdinalIgnoreCase)))
-                        continue;
-                    _config.QueuePluginAction(
-                        server.ServerId,
-                        null,
-                        "refresh_library",
-                        new { reason = "post_download" });
-                    queuedServers++;
+                    foreach (var server in _config.ListRegisteredServers())
+                    {
+                        if (server.IsBlocked || !string.Equals(server.ServerType, "jellyfin", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (_config.HasPendingPluginAction(server.ServerId, "refresh_library"))
+                            continue;
+                        _config.QueuePluginAction(
+                            server.ServerId,
+                            null,
+                            "refresh_library",
+                            new { reason = "post_download" });
+                        queuedServers++;
+                    }
                 }
 
                 _activity?.Record(new ActivityEventInput
@@ -298,7 +300,9 @@ public sealed class DownloadQueue : BackgroundService
                     Status = "ok",
                     Summary = "Triggered post-download library sync",
                     Decision = syncedBridge ? "MelodyBridge synced managed Jellyfin folders" : "Queued Jellyfin refresh",
-                    Reason = $"Queued refresh_library for {queuedServers} Jellyfin server(s).",
+                    Reason = syncedBridge
+                        ? "Skipped duplicate plugin refresh_library action."
+                        : $"Queued refresh_library for {queuedServers} Jellyfin server(s).",
                 });
             }
             catch (OperationCanceledException)

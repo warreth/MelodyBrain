@@ -130,6 +130,7 @@ public sealed class HubService
             using var lease = _store.Acquire();
             var snapshot = lease.Snapshot;
             using var readScope = snapshot.BeginReadScope();
+            var existingCache = _config.GetServerLibraryResolutionCache(serverId);
             var batchCache = new Dictionary<(string Mbid, string Isrc, string Artist, string Title), TrackRecord?>();
             foreach (var item in request.Items)
             {
@@ -137,11 +138,25 @@ public sealed class HubService
                 {
                     continue;
                 }
-                var key = (
-                    item.Mbid?.Trim() ?? string.Empty,
-                    item.Isrc?.Trim() ?? string.Empty,
-                    item.Artist?.Trim() ?? string.Empty,
-                    item.Title?.Trim() ?? string.Empty);
+                var normItemId = item.ServerItemId.Trim();
+                var normMbid = item.Mbid?.Trim() ?? string.Empty;
+                var normIsrc = item.Isrc?.Trim() ?? string.Empty;
+                var normArtist = item.Artist?.Trim() ?? string.Empty;
+                var normTitle = item.Title?.Trim() ?? string.Empty;
+
+                if (existingCache.TryGetValue(normItemId, out var prev)
+                    && prev.TrackId is { } prevTrackId
+                    && string.Equals(prev.Artist.Trim(), normArtist, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(prev.Title.Trim(), normTitle, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(prev.Mbid?.Trim() ?? string.Empty, normMbid, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(prev.Isrc?.Trim() ?? string.Empty, normIsrc, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched++;
+                    rows.Add((item, prevTrackId, prev.Mbid ?? item.Mbid, prev.Isrc ?? item.Isrc));
+                    continue;
+                }
+
+                var key = (normMbid, normIsrc, normArtist, normTitle);
                 if (!batchCache.TryGetValue(key, out var resolvedTrack))
                 {
                     resolvedTrack = _resolver.Resolve(snapshot, new SeedInput
@@ -481,8 +496,11 @@ public sealed class HubService
             seeds.Add(seed);
         }
 
-        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
-        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        var libSnap = _config.GetServerLibrarySnapshot(request.ServerId);
+        var libraryIds = string.IsNullOrWhiteSpace(request.ServerId)
+            ? _config.GetLibraryTrackIds().ToList()
+            : libSnap.TrackIds.ToList();
+        var serverItemMap = libSnap.ServerItemIdsByTrackId;
         var libraryOnly = request.LibraryOnly || !request.IncludeMissing;
         var limit = Math.Clamp(request.Limit, 1, 100);
         var appliedMix = Math.Clamp(request.FamiliarityMix ?? settings.FamiliarityMix, 0, 100);
@@ -502,21 +520,7 @@ public sealed class HubService
         }
         if (request.ExcludeServerItemIds is { Count: > 0 })
         {
-            var trackIdByServerItem = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (tid, sid) in serverItemMap)
-            {
-                if (string.IsNullOrWhiteSpace(sid))
-                {
-                    continue;
-                }
-                trackIdByServerItem.TryAdd(sid.Trim(), tid);
-                if (Guid.TryParse(sid.Trim(), out var parsedMapGuid))
-                {
-                    trackIdByServerItem.TryAdd(parsedMapGuid.ToString("N"), tid);
-                    trackIdByServerItem.TryAdd(parsedMapGuid.ToString("D"), tid);
-                }
-            }
-
+            var trackIdByServerItem = libSnap.TrackIdsByServerItemId;
             foreach (var rawSid in request.ExcludeServerItemIds)
             {
                 if (string.IsNullOrWhiteSpace(rawSid))
@@ -597,7 +601,9 @@ public sealed class HubService
             AllowRecentPlayed = !excludeRecent,
         };
 
-        var librarySet = libraryOnly ? new HashSet<long>(libraryIds) : null;
+        var librarySet = libraryOnly
+            ? (string.IsNullOrWhiteSpace(request.ServerId) ? new HashSet<long>(libraryIds) : libSnap.TrackIdSet)
+            : null;
         bool IsExplicitlyExcluded(RecommendationItem item)
         {
             if (explicitExcludedTrackIds.Contains(item.TrackId))
@@ -800,9 +806,7 @@ public sealed class HubService
             ElapsedMs = stopwatch.ElapsedMilliseconds,
         };
 
-        var seedLabel = seeds.FirstOrDefault() is { } firstSeed
-            ? (string.IsNullOrWhiteSpace(firstSeed.Artist) ? firstSeed.Title ?? firstSeed.Query ?? $"Track {result.SeedTrackId}" : $"{firstSeed.Artist} - {firstSeed.Title}")
-            : $"Track {result.SeedTrackId}";
+        var seedLabel = FormatSeedLabel(seeds.FirstOrDefault(), result.SeedTrackId);
         var activityTracks = itemsDto.Take(10).Select(t => new ActivityTrackEntry(
             t.TrackId,
             t.ArtistName,
@@ -845,6 +849,31 @@ public sealed class HubService
         return response;
     }
 
+    private static string FormatSeedLabel(SeedInput? seed, long? seedTrackId)
+    {
+        if (seed is null)
+        {
+            return $"Track {seedTrackId}";
+        }
+        var artist = seed.Artist?.Trim() ?? string.Empty;
+        var title = seed.Title?.Trim() ?? string.Empty;
+        if (artist.Length > 0 && title.Length > 0)
+        {
+            return $"{artist} - {title}";
+        }
+        if (artist.Length > 0)
+        {
+            return artist;
+        }
+        if (title.Length > 0)
+        {
+            return title;
+        }
+        return !string.IsNullOrWhiteSpace(seed.Query)
+            ? seed.Query.Trim()
+            : $"Track {seedTrackId}";
+    }
+
     public HubPathResponse RecommendPath(HubPathRequest request)
     {
         if (request.StartTrack is null || request.EndTrack is null)
@@ -870,8 +899,11 @@ public sealed class HubService
             };
         }
 
-        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
-        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        var pathLibSnap = _config.GetServerLibrarySnapshot(request.ServerId);
+        var libraryIds = string.IsNullOrWhiteSpace(request.ServerId)
+            ? _config.GetLibraryTrackIds().ToList()
+            : pathLibSnap.TrackIds;
+        var serverItemMap = pathLibSnap.ServerItemIdsByTrackId;
         IReadOnlyCollection<long>? allowedIds = request.LibraryOnly && libraryIds.Count > 0
             ? libraryIds
             : null;
@@ -926,8 +958,11 @@ public sealed class HubService
     {
         var stopwatch = Stopwatch.StartNew();
         var settings = _config.GetSettings();
-        var libraryIds = _config.GetServerLibraryTrackIds(request.ServerId).ToList();
-        var serverItemMap = _config.GetServerItemIdsByTrackId(request.ServerId);
+        var mixLibSnap = _config.GetServerLibrarySnapshot(request.ServerId);
+        var libraryIds = string.IsNullOrWhiteSpace(request.ServerId)
+            ? _config.GetLibraryTrackIds().ToList()
+            : mixLibSnap.TrackIds.ToList();
+        var serverItemMap = mixLibSnap.ServerItemIdsByTrackId;
         var history = BuildHistoryInputs(request.UserId, 80);
 
         if (history.Count == 0 && libraryIds.Count > 0)
@@ -1147,8 +1182,9 @@ public sealed class HubService
                        ?? throw new RecommendationException($"Playlist '{request.PlaylistId}' was not found.", 404);
         var serverId = playlist.ServerId;
         var settings = _config.GetSettings();
-        var serverItemMap = _config.GetServerItemIdsByTrackId(serverId);
-        var librarySet = new HashSet<long>(_config.GetServerLibraryTrackIds(serverId));
+        var plLibSnap = _config.GetServerLibrarySnapshot(serverId);
+        var serverItemMap = plLibSnap.ServerItemIdsByTrackId;
+        var librarySet = plLibSnap.TrackIdSet;
 
         var existing = playlist.Tracks.Select(track => new HubPlaylistActionTrackDto
         {

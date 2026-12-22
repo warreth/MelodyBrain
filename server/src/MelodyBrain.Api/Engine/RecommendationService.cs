@@ -783,7 +783,16 @@ public sealed class RecommendationService
                 .ToList();
             if (extraLibIds.Count > 0)
             {
-                var scoredLib = new List<(long TrackId, double Score)>();
+                var libCap = options.LibraryOnly
+                    ? Math.Max(options.Limit * 8, 240)
+                    : Math.Max(options.Limit * 4, 80);
+                var queryNorms = new double[vectors.Count];
+                for (var qi = 0; qi < vectors.Count; qi++)
+                {
+                    queryNorms[qi] = KMeans.Norm(vectors[qi]);
+                }
+
+                var topHeap = new PriorityQueue<long, double>(libCap + 1);
                 foreach (var libId in extraLibIds)
                 {
                     var vec = snapshot.GetTrackVector(libId);
@@ -795,9 +804,9 @@ public sealed class RecommendationService
                     if (useMaximumScore)
                     {
                         sim = double.NegativeInfinity;
-                        foreach (var q in vectors)
+                        for (var qi = 0; qi < vectors.Count; qi++)
                         {
-                            var s = KMeans.Cosine(q, vec);
+                            var s = KMeans.CosineWithPrecomputedLeftNorm(vectors[qi], queryNorms[qi], vec);
                             if (s > sim)
                             {
                                 sim = s;
@@ -807,23 +816,26 @@ public sealed class RecommendationService
                     else
                     {
                         double sum = 0;
-                        foreach (var q in vectors)
+                        for (var qi = 0; qi < vectors.Count; qi++)
                         {
-                            sum += KMeans.Cosine(q, vec);
+                            sum += KMeans.CosineWithPrecomputedLeftNorm(vectors[qi], queryNorms[qi], vec);
                         }
                         sim = sum / Math.Max(1, vectors.Count);
                     }
                     if (sim >= 0.05)
                     {
-                        scoredLib.Add((libId, Math.Clamp(sim, -1.0, 1.0)));
+                        var clamped = Math.Clamp(sim, -1.0, 1.0);
+                        if (topHeap.Count < libCap)
+                        {
+                            topHeap.Enqueue(libId, clamped);
+                        }
+                        else if (topHeap.TryPeek(out _, out var minScore) && clamped > minScore)
+                        {
+                            topHeap.DequeueEnqueue(libId, clamped);
+                        }
                     }
                 }
-                var libCap = options.LibraryOnly
-                    ? Math.Max(options.Limit * 8, 240)
-                    : Math.Max(options.Limit * 4, 80);
-                foreach (var (libId, sim) in scoredLib
-                             .OrderByDescending(x => x.Score)
-                             .Take(libCap))
+                while (topHeap.TryDequeue(out var libId, out var sim))
                 {
                     accumulator[libId] = new Accumulator { Score = sim, Count = 1 };
                 }

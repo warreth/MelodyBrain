@@ -4,6 +4,7 @@ using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Playlists;
@@ -17,6 +18,7 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
     private readonly IPlaylistManager _playlistManager;
     private readonly IUserManager _userManager;
     private readonly ILibraryMonitor? _libraryMonitor;
+    private readonly ILinkedChildrenService? _linkedChildrenService;
     private readonly ILogger<JellyfinServerBridge> _logger;
 
     public JellyfinServerBridge(
@@ -24,13 +26,15 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         IPlaylistManager playlistManager,
         IUserManager userManager,
         ILogger<JellyfinServerBridge> logger,
-        ILibraryMonitor? libraryMonitor = null)
+        ILibraryMonitor? libraryMonitor = null,
+        ILinkedChildrenService? linkedChildrenService = null)
     {
         _libraryManager = libraryManager;
         _playlistManager = playlistManager;
         _userManager = userManager;
         _logger = logger;
         _libraryMonitor = libraryMonitor;
+        _linkedChildrenService = linkedChildrenService;
     }
 
     public IReadOnlyList<JellyfinUserRef> GetUsers()
@@ -128,6 +132,49 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
         return _playlistManager.GetPlaylists(userId)
             .GroupBy(p => p.Id)
             .Select(g => MapPlaylist(g.First(), userId))
+            .ToList();
+    }
+
+    public IReadOnlyList<JellyfinPlaylistHeader> GetAllPlaylistHeaders()
+    {
+        var playlists = new Dictionary<Guid, JellyfinPlaylistHeader>();
+        foreach (var user in _userManager.GetUsers())
+        {
+            foreach (var pl in _playlistManager.GetPlaylists(user.Id))
+            {
+                if (playlists.ContainsKey(pl.Id))
+                {
+                    continue;
+                }
+                playlists[pl.Id] = MapPlaylistHeader(pl, user.Id);
+            }
+        }
+
+        var allPlaylistItems = _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            IncludeItemTypes = [BaseItemKind.Playlist],
+            Recursive = true,
+        });
+        foreach (var item in allPlaylistItems.OfType<Playlist>())
+        {
+            if (!playlists.ContainsKey(item.Id))
+            {
+                playlists[item.Id] = MapPlaylistHeader(item, item.OwnerUserId);
+            }
+        }
+
+        return playlists.Values.ToList();
+    }
+
+    public IReadOnlyList<JellyfinPlaylistHeader> GetPlaylistHeadersForUser(Guid userId)
+    {
+        if (userId == Guid.Empty)
+        {
+            return Array.Empty<JellyfinPlaylistHeader>();
+        }
+        return _playlistManager.GetPlaylists(userId)
+            .GroupBy(p => p.Id)
+            .Select(g => MapPlaylistHeader(g.First(), userId))
             .ToList();
     }
 
@@ -266,6 +313,25 @@ public sealed class JellyfinServerBridge : IJellyfinBridge
             return preferred;
         }
         return _userManager.GetUsers().FirstOrDefault()?.Id ?? Guid.Empty;
+    }
+
+    private JellyfinPlaylistHeader MapPlaylistHeader(Playlist playlist, Guid fallbackUserId)
+    {
+        var ownerId = playlist.OwnerUserId != Guid.Empty ? playlist.OwnerUserId : fallbackUserId;
+        int trackCount;
+        if (playlist.LinkedChildrenLoaded)
+        {
+            trackCount = playlist.LinkedChildren?.Length ?? 0;
+        }
+        else if (_linkedChildrenService is not null)
+        {
+            trackCount = _linkedChildrenService.GetLinkedChildrenIds(playlist.Id, null).Count;
+        }
+        else
+        {
+            trackCount = playlist.GetLinkedChildren().Count;
+        }
+        return new JellyfinPlaylistHeader(playlist.Id, playlist.Name, ownerId, trackCount);
     }
 
     private JellyfinPlaylistSummary MapPlaylist(Playlist playlist, Guid fallbackUserId)

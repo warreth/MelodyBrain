@@ -3,8 +3,10 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
+using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Hub;
 using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace MelodyBrain.Api.Tests;
@@ -1154,5 +1156,160 @@ public sealed class HubApiTests : IClassFixture<ApiFactory>
         var itemMap = store.GetServerLibraryItemMap(serverId);
         Assert.True(itemMap.TryGetValue("jf-soundtrack-1", out var mappedId));
         Assert.Null(mappedId);
+    }
+
+    [Fact]
+    public async Task RecommendSimilar_ArtistOnlySeed_ActivitySummaryHasNoTrailingDash()
+    {
+        var serverId = $"jf-seed-{Guid.NewGuid():N}";
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Seed Label Test",
+        });
+
+        var res = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            Seed = new SeedInput { Artist = "Daft Punk", Title = null, Query = "Daft Punk" },
+            IncludeMissing = true,
+            Limit = 5,
+            RequestSource = "audiomuse_similar_artists",
+        });
+        res.EnsureSuccessStatusCode();
+
+        var activity = await _client.GetFromJsonAsync<List<ActivityEventRecord>>("/api/v1/activity?limit=20");
+        Assert.NotNull(activity);
+        var entry = activity!.FirstOrDefault(a =>
+            string.Equals(a.ServerId, serverId, StringComparison.Ordinal)
+            && string.Equals(a.Source, "audiomuse_similar_artists", StringComparison.Ordinal));
+        Assert.NotNull(entry);
+        Assert.EndsWith("like Daft Punk", entry!.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Daft Punk -", entry.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfigStore_ServerLibrarySnapshot_CachesAndInvalidatesOnMutations()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<AppConfigStore>();
+        var serverId = $"jf-cache-{Guid.NewGuid():N}";
+        var guid1 = Guid.NewGuid();
+        var guid2 = Guid.NewGuid();
+
+        store.UpsertServer(new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Cache Server",
+        });
+
+        store.ReplaceServerLibrary(serverId,
+        [
+            (new HubLibraryItemInput { ServerItemId = guid1.ToString("N"), Artist = "A1", Title = "T1" }, 101, null, null),
+        ]);
+
+        var snap1 = store.GetServerLibrarySnapshot(serverId);
+        var snap1Cached = store.GetServerLibrarySnapshot(serverId);
+        Assert.Same(snap1, snap1Cached);
+        Assert.Single(snap1.TrackIds);
+        Assert.Equal(101, snap1.TrackIdsByServerItemId[guid1.ToString("D")]);
+        Assert.Equal(101, snap1.TrackIdsByServerItemId[guid1.ToString("N")]);
+
+        store.UpsertServerLibraryItems(serverId,
+        [
+            (new HubLibraryItemInput { ServerItemId = guid2.ToString("N"), Artist = "A2", Title = "T2" }, 202, null, null),
+        ]);
+        var snap2 = store.GetServerLibrarySnapshot(serverId);
+        Assert.NotSame(snap1, snap2);
+        Assert.Equal(2, snap2.TrackIds.Count);
+        Assert.Contains(202L, snap2.TrackIdSet);
+
+        store.DeleteServerLibraryItems(serverId, [guid1.ToString("N")]);
+        var snap3 = store.GetServerLibrarySnapshot(serverId);
+        Assert.Single(snap3.TrackIds);
+        Assert.DoesNotContain(101L, snap3.TrackIdSet);
+
+        Assert.True(store.DeleteServer(serverId));
+        var snap4 = store.GetServerLibrarySnapshot(serverId);
+        Assert.Empty(snap4.TrackIds);
+    }
+
+    [Fact]
+    public void KMeans_CosineWithPrecomputedLeftNorm_MatchesCosine()
+    {
+        var rng = new Random(12345);
+        for (var i = 0; i < 20; i++)
+        {
+            var left = new sbyte[64];
+            var right = new sbyte[64];
+            for (var d = 0; d < 64; d++)
+            {
+                left[d] = (sbyte)rng.Next(-128, 128);
+                right[d] = (sbyte)rng.Next(-128, 128);
+            }
+            var expected = KMeans.Cosine(left, right);
+            var actual = KMeans.CosineWithPrecomputedLeftNorm(left, KMeans.Norm(left), right);
+            Assert.True(Math.Abs(expected - actual) < 1e-12, $"Mismatch: expected={expected}, actual={actual}");
+        }
+
+        var zeros = new sbyte[16];
+        var extreme = Enumerable.Repeat((sbyte)-128, 16).ToArray();
+        Assert.Equal(0.0, KMeans.CosineWithPrecomputedLeftNorm(zeros, KMeans.Norm(zeros), extreme));
+        Assert.Equal(0.0, KMeans.CosineWithPrecomputedLeftNorm(extreme, KMeans.Norm(extreme), zeros));
+        Assert.True(Math.Abs(1.0 - KMeans.CosineWithPrecomputedLeftNorm(extreme, KMeans.Norm(extreme), extreme)) < 1e-12);
+    }
+
+    [Fact]
+    public async Task SyncLibrary_ReusesResolvedMappingForUnchangedItems_AndResolvesNewAndUnmatched()
+    {
+        var serverId = $"jf-reuse-{Guid.NewGuid():N}";
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Reuse Test",
+        });
+
+        var firstSync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "item-94", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "item-miss", Artist = "Unknown Artist XYZ", Title = "No Such Track XYZ" },
+            ],
+        });
+        firstSync.EnsureSuccessStatusCode();
+        var firstBody = await firstSync.Content.ReadFromJsonAsync<HubLibrarySyncResponse>();
+        Assert.Equal(1, firstBody!.Matched);
+        Assert.Equal(1, firstBody.Unmatched);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<AppConfigStore>();
+            var cache = store.GetServerLibraryResolutionCache(serverId);
+            Assert.True(cache.ContainsKey("item-94"));
+            Assert.Equal(94, cache["item-94"].TrackId);
+            Assert.False(cache.ContainsKey("item-miss"));
+        }
+
+        var secondSync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Items =
+            [
+                new HubLibraryItemInput { ServerItemId = "item-94", Artist = "Daft Punk", Title = "One More Time" },
+                new HubLibraryItemInput { ServerItemId = "item-miss", Artist = "Unknown Artist XYZ", Title = "No Such Track XYZ" },
+                new HubLibraryItemInput { ServerItemId = "item-new", Artist = "Daft Punk", Title = "Harder Better Faster Stronger" },
+            ],
+        });
+        secondSync.EnsureSuccessStatusCode();
+        var secondBody = await secondSync.Content.ReadFromJsonAsync<HubLibrarySyncResponse>();
+        Assert.Equal(3, secondBody!.Total);
+        Assert.True(secondBody.Matched >= 1);
     }
 }

@@ -16,6 +16,12 @@ public sealed record JellyfinPlaylistSummary(
     Guid OwnerUserId,
     IReadOnlyList<JellyfinAudioTrack> Tracks);
 
+public sealed record JellyfinPlaylistHeader(
+    Guid Id,
+    string Name,
+    Guid OwnerUserId,
+    int TrackCount);
+
 public sealed record JellyfinUserRef(Guid Id, string Name);
 
 /// <summary>
@@ -29,6 +35,10 @@ public interface IJellyfinBridge
     JellyfinAudioTrack? TryGetAudioTrack(Guid itemId);
     IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists();
     IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId);
+    IReadOnlyList<JellyfinPlaylistHeader> GetAllPlaylistHeaders() =>
+        GetAllPlaylists().Select(p => new JellyfinPlaylistHeader(p.Id, p.Name, p.OwnerUserId, p.Tracks.Count)).ToList();
+    IReadOnlyList<JellyfinPlaylistHeader> GetPlaylistHeadersForUser(Guid userId) =>
+        GetPlaylistsForUser(userId).Select(p => new JellyfinPlaylistHeader(p.Id, p.Name, p.OwnerUserId, p.Tracks.Count)).ToList();
     bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit);
     JellyfinPlaylistSummary? GetPlaylist(Guid playlistId);
     IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid userId);

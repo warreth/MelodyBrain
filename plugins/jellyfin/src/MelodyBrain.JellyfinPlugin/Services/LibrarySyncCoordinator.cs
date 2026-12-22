@@ -197,16 +197,22 @@ public sealed class LibrarySyncCoordinator
             var first = true;
             for (var i = 0; i < tracks.Count; i += batchSize)
             {
-                var chunk = tracks.Skip(i).Take(batchSize).Select(t => new HubLibraryItemInput
+                var end = Math.Min(i + batchSize, tracks.Count);
+                var chunk = new List<HubLibraryItemInput>(end - i);
+                for (var j = i; j < end; j++)
                 {
-                    ServerItemId = t.Id.ToString("N"),
-                    Mbid = t.Mbid,
-                    Isrc = t.Isrc,
-                    Artist = t.Artist,
-                    Title = t.Name,
-                    Album = t.Album,
-                    Year = t.Year,
-                }).ToList();
+                    var t = tracks[j];
+                    chunk.Add(new HubLibraryItemInput
+                    {
+                        ServerItemId = t.Id.ToString("N"),
+                        Mbid = t.Mbid,
+                        Isrc = t.Isrc,
+                        Artist = t.Artist,
+                        Title = t.Name,
+                        Album = t.Album,
+                        Year = t.Year,
+                    });
+                }
 
                 var resp = await _client.SyncLibraryAsync(new HubLibrarySyncRequest
                 {

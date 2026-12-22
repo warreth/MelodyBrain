@@ -20,6 +20,8 @@ public sealed class LibraryAndPlaylistTests
         public List<(string Name, Guid UserId, List<Guid> TrackIds)> CreatedPlaylists { get; } = new();
         public List<(Guid PlaylistId, List<Guid> TrackIds)> ReplacedPlaylists { get; } = new();
         public List<Guid> DeletedPlaylistContainers { get; } = new();
+        public int FullPlaylistCalls { get; private set; }
+        public int HeaderPlaylistCalls { get; private set; }
         public Guid UserId { get; } = Guid.NewGuid();
         public Guid OtherUserId { get; } = Guid.NewGuid();
         public HashSet<Guid> AdminUsers { get; } = new();
@@ -29,9 +31,29 @@ public sealed class LibraryAndPlaylistTests
         public bool IsUserAdmin(Guid userId) => AdminUsers.Contains(userId);
         public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks() => Tracks;
         public JellyfinAudioTrack? TryGetAudioTrack(Guid itemId) => Tracks.FirstOrDefault(t => t.Id == itemId);
-        public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists() => Playlists;
-        public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId) =>
-            Playlists.Where(p => p.OwnerUserId == userId || EditablePlaylistIds.Contains(p.Id)).ToList();
+        public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists()
+        {
+            FullPlaylistCalls++;
+            return Playlists;
+        }
+        public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid userId)
+        {
+            FullPlaylistCalls++;
+            return Playlists.Where(p => p.OwnerUserId == userId || EditablePlaylistIds.Contains(p.Id)).ToList();
+        }
+        public IReadOnlyList<JellyfinPlaylistHeader> GetAllPlaylistHeaders()
+        {
+            HeaderPlaylistCalls++;
+            return Playlists.Select(p => new JellyfinPlaylistHeader(p.Id, p.Name, p.OwnerUserId, p.Tracks.Count)).ToList();
+        }
+        public IReadOnlyList<JellyfinPlaylistHeader> GetPlaylistHeadersForUser(Guid userId)
+        {
+            HeaderPlaylistCalls++;
+            return Playlists
+                .Where(p => p.OwnerUserId == userId || EditablePlaylistIds.Contains(p.Id))
+                .Select(p => new JellyfinPlaylistHeader(p.Id, p.Name, p.OwnerUserId, p.Tracks.Count))
+                .ToList();
+        }
         public bool CanUserAccessPlaylist(Guid playlistId, Guid userId, bool requireEdit)
         {
             var pl = GetPlaylist(playlistId);
@@ -376,11 +398,13 @@ public sealed class LibraryAndPlaylistTests
             CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(badScheme.Result);
 
-        // Non-admin ListPlaylists only sees Alice's playlist
+        // Non-admin ListPlaylists only sees Alice's playlist and uses header-only bridge path
         var listRes = Assert.IsType<OkObjectResult>(controller.ListPlaylists().Result);
         var serialized = JsonSerializer.Serialize(listRes.Value);
         Assert.Contains("Alice Mix", serialized, StringComparison.Ordinal);
         Assert.DoesNotContain("Bob Mix", serialized, StringComparison.Ordinal);
+        Assert.Equal(0, bridge.FullPlaylistCalls);
+        Assert.Equal(1, bridge.HeaderPlaylistCalls);
 
         // Non-admin ExtendPlaylist and UndoPlaylist on Bob's playlist return Forbid
         var extendForbidden = await controller.ExtendPlaylist(

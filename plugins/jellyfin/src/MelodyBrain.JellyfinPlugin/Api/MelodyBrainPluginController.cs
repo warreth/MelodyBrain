@@ -154,14 +154,14 @@ public sealed class MelodyBrainPluginController : ControllerBase
         }
 
         var source = isAdmin
-            ? _bridge.GetAllPlaylists()
-            : _bridge.GetPlaylistsForUser(callerId);
+            ? _bridge.GetAllPlaylistHeaders()
+            : _bridge.GetPlaylistHeadersForUser(callerId);
 
         var lists = source.Select(p => new
         {
             id = p.Id.ToString("N"),
             name = p.Name,
-            trackCount = p.Tracks.Count,
+            trackCount = p.TrackCount,
         }).ToList();
         return Ok(lists);
     }

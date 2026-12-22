@@ -155,18 +155,69 @@ public static class KMeans
         return sum;
     }
 
-    public static double Cosine(sbyte[] left, sbyte[] right)
+    public static double Norm(sbyte[] vector)
     {
-        var dot = 0.0;
-        var leftNorm = 0.0;
-        var rightNorm = 0.0;
+        long sumSq = 0;
+        for (var i = 0; i < vector.Length; i++)
+        {
+            int v = vector[i];
+            sumSq += v * v;
+        }
+        return Math.Sqrt(sumSq);
+    }
+
+    public static double CosineWithPrecomputedLeftNorm(sbyte[] left, double leftNorm, sbyte[] right)
+    {
+        if (leftNorm == 0)
+        {
+            return 0;
+        }
+        long dot = 0;
+        long rightNormSq = 0;
         var length = Math.Min(left.Length, right.Length);
         for (var i = 0; i < length; i++)
         {
-            dot += left[i] * right[i];
-            leftNorm += left[i] * left[i];
-            rightNorm += right[i] * right[i];
+            int lv = left[i];
+            int rv = right[i];
+            dot += lv * rv;
+            rightNormSq += rv * rv;
         }
-        return leftNorm == 0 || rightNorm == 0 ? 0 : dot / Math.Sqrt(leftNorm * rightNorm);
+        if (rightNormSq == 0)
+        {
+            return 0;
+        }
+        if (left.Length > length)
+        {
+            return dot / (NormSlice(left, length) * Math.Sqrt(rightNormSq));
+        }
+        return dot / (leftNorm * Math.Sqrt(rightNormSq));
+    }
+
+    private static double NormSlice(sbyte[] vector, int length)
+    {
+        long sumSq = 0;
+        for (var i = 0; i < length; i++)
+        {
+            int v = vector[i];
+            sumSq += v * v;
+        }
+        return Math.Sqrt(sumSq);
+    }
+
+    public static double Cosine(sbyte[] left, sbyte[] right)
+    {
+        long dot = 0;
+        long leftNormSq = 0;
+        long rightNormSq = 0;
+        var length = Math.Min(left.Length, right.Length);
+        for (var i = 0; i < length; i++)
+        {
+            int lv = left[i];
+            int rv = right[i];
+            dot += lv * rv;
+            leftNormSq += lv * lv;
+            rightNormSq += rv * rv;
+        }
+        return leftNormSq == 0 || rightNormSq == 0 ? 0 : dot / Math.Sqrt((double)leftNormSq * rightNormSq);
     }
 }

@@ -75,6 +75,8 @@ public sealed partial class AppConfigStore
                     ON activity_events(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_activity_events_category
                     ON activity_events(category, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_activity_events_category_created
+                    ON activity_events(category, created_at DESC);
                 """;
             command.ExecuteNonQuery();
             _activityTableReady = true;

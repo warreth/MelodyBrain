@@ -572,6 +572,9 @@ public sealed class InstantMixAndCompatTests
         // playlists & create_playlist
         var plRes = Assert.IsType<OkObjectResult>(controller.GetPlaylists().Result);
         Assert.Contains("Existing Mix", JsonSerializer.Serialize(plRes.Value));
+        Assert.Contains("\"track_count\":4", JsonSerializer.Serialize(plRes.Value));
+        Assert.Equal(0, bridge.FullPlaylistCalls);
+        Assert.Equal(1, bridge.HeaderPlaylistCalls);
 
         var createRes = Assert.IsType<OkObjectResult>((await controller.CreatePlaylist(new AudioMuseCompatController.CreatePlaylistRequest
         {
@@ -587,13 +590,25 @@ public sealed class InstantMixAndCompatTests
     {
         public string? LastCreatedName { get; private set; }
         public int LastCreatedTrackCount { get; private set; }
+        public int FullPlaylistCalls { get; private set; }
+        public int HeaderPlaylistCalls { get; private set; }
 
         public IReadOnlyList<JellyfinUserRef> GetUsers() => [new(userId, "tester")];
         public bool IsUserAdmin(Guid uid) => uid == userId;
         public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks() => [];
         public JellyfinAudioTrack? TryGetAudioTrack(Guid itemId) => null;
-        public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists() => [new(playlistId, "Existing Mix", userId, [])];
+        public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists()
+        {
+            FullPlaylistCalls++;
+            return [new(playlistId, "Existing Mix", userId, [])];
+        }
         public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid uid) => GetAllPlaylists();
+        public IReadOnlyList<JellyfinPlaylistHeader> GetAllPlaylistHeaders()
+        {
+            HeaderPlaylistCalls++;
+            return [new(playlistId, "Existing Mix", userId, 4)];
+        }
+        public IReadOnlyList<JellyfinPlaylistHeader> GetPlaylistHeadersForUser(Guid uid) => GetAllPlaylistHeaders();
         public bool CanUserAccessPlaylist(Guid pid, Guid uid, bool requireEdit) => true;
         public JellyfinPlaylistSummary? GetPlaylist(Guid pid) => GetAllPlaylists().FirstOrDefault(p => p.Id == pid);
         public IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid uid) => [];

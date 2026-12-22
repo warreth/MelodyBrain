@@ -512,13 +512,13 @@ public sealed class AudioMuseCompatController : ControllerBase
         var userId = ResolveUserId();
         var isAdmin = userId != Guid.Empty && _bridge.IsUserAdmin(userId);
         var playlists = isAdmin || userId == Guid.Empty
-            ? _bridge.GetAllPlaylists()
-            : _bridge.GetPlaylistsForUser(userId);
+            ? _bridge.GetAllPlaylistHeaders()
+            : _bridge.GetPlaylistHeadersForUser(userId);
         return Ok(playlists.Select(p => new
         {
             id = p.Id.ToString("N"),
             name = p.Name,
-            track_count = p.Tracks.Count,
+            track_count = p.TrackCount,
         }).ToList());
     }
 

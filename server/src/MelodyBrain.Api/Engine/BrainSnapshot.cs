@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Cloud.Unum.USearch;
 using MelodyBrain.Api.Models;
@@ -7,9 +8,11 @@ namespace MelodyBrain.Api.Engine;
 
 public sealed class BrainSnapshot : IDisposable
 {
+    private const int MaxCachedTrackVectors = 25_000;
     private readonly string _connectionString;
     private readonly string _trackSelect;
     private readonly AsyncLocal<SqliteConnection?> _scopedConnection = new();
+    private readonly ConcurrentDictionary<long, sbyte[]?> _trackVectorCache = new();
     private int _disposed;
 
     public string RootPath { get; }
@@ -373,7 +376,16 @@ public sealed class BrainSnapshot : IDisposable
 
     public sbyte[]? GetTrackVector(long trackId)
     {
-        return TracksIndex.Get((ulong)trackId, out sbyte[] vector) == 1 ? vector : null;
+        if (_trackVectorCache.TryGetValue(trackId, out var cached))
+        {
+            return cached;
+        }
+        var vector = TracksIndex.Get((ulong)trackId, out sbyte[] found) == 1 ? found : null;
+        if (_trackVectorCache.Count < MaxCachedTrackVectors)
+        {
+            _trackVectorCache.TryAdd(trackId, vector);
+        }
+        return vector;
     }
 
     public sbyte[]? GetArtistVector(long artistId)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using MelodyBrain.Api.Connectors;
@@ -69,8 +70,24 @@ public sealed record BpmCacheEntry(
     double? Confidence,
     DateTimeOffset CheckedAt);
 
+public sealed record ServerLibrarySnapshot(
+    IReadOnlyList<long> TrackIds,
+    IReadOnlySet<long> TrackIdSet,
+    IReadOnlyDictionary<long, string> ServerItemIdsByTrackId,
+    IReadOnlyDictionary<string, long> TrackIdsByServerItemId);
+
+public sealed record ServerLibraryResolutionEntry(
+    long? TrackId,
+    string? Mbid,
+    string? Isrc,
+    string Artist,
+    string Title);
+
 public sealed partial class AppConfigStore
 {
+    private readonly ConcurrentDictionary<string, ServerLibrarySnapshot> _serverLibraryCache = new(StringComparer.Ordinal);
+
+    private void InvalidateServerLibraryCache() => _serverLibraryCache.Clear();
     private static void InitializeHubTables(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
@@ -102,6 +119,8 @@ public sealed partial class AppConfigStore
                 ON server_library_map(track_id);
             CREATE INDEX IF NOT EXISTS idx_server_library_server
                 ON server_library_map(server_id);
+            CREATE INDEX IF NOT EXISTS idx_server_library_server_track
+                ON server_library_map(server_id, track_id);
             CREATE TABLE IF NOT EXISTS server_playlists (
                 server_id TEXT NOT NULL,
                 playlist_id TEXT NOT NULL,
@@ -412,6 +431,7 @@ public sealed partial class AppConfigStore
                 removed = delete.ExecuteNonQuery();
             }
             tx.Commit();
+            InvalidateServerLibraryCache();
             return removed > 0;
         }
     }
@@ -434,6 +454,7 @@ public sealed partial class AppConfigStore
             }
             InsertOrUpdateServerLibraryCore(connection, tx, serverId, rows, now);
             tx.Commit();
+            InvalidateServerLibraryCache();
         }
     }
 
@@ -452,6 +473,7 @@ public sealed partial class AppConfigStore
             using var tx = connection.BeginTransaction();
             InsertOrUpdateServerLibraryCore(connection, tx, serverId, rows, now);
             tx.Commit();
+            InvalidateServerLibraryCache();
         }
     }
 
@@ -532,38 +554,22 @@ public sealed partial class AppConfigStore
                 removed += command.ExecuteNonQuery();
             }
             tx.Commit();
+            InvalidateServerLibraryCache();
             return removed;
         }
     }
 
-    public HashSet<long> GetServerLibraryTrackIds(string? serverId = null)
+    public ServerLibrarySnapshot GetServerLibrarySnapshot(string? serverId = null)
     {
-        if (string.IsNullOrWhiteSpace(serverId))
+        var cacheKey = string.IsNullOrWhiteSpace(serverId) ? string.Empty : serverId.Trim();
+        if (_serverLibraryCache.TryGetValue(cacheKey, out var cached))
         {
-            return GetLibraryTrackIds();
+            return cached;
         }
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT DISTINCT track_id
-            FROM server_library_map
-            WHERE server_id = $serverId AND track_id IS NOT NULL
-            """;
-        command.Parameters.AddWithValue("$serverId", serverId);
-        using var reader = command.ExecuteReader();
-        var ids = new HashSet<long>();
-        while (reader.Read())
-        {
-            ids.Add(reader.GetInt64(0));
-        }
-        return ids;
-    }
 
-    public IReadOnlyDictionary<long, string> GetServerItemIdsByTrackId(string? serverId = null)
-    {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = string.IsNullOrWhiteSpace(serverId)
+        command.CommandText = cacheKey.Length == 0
             ? """
               SELECT track_id, server_item_id
               FROM server_library_map
@@ -574,21 +580,85 @@ public sealed partial class AppConfigStore
               FROM server_library_map
               WHERE server_id = $serverId AND track_id IS NOT NULL
               """;
-        if (!string.IsNullOrWhiteSpace(serverId))
+        if (cacheKey.Length > 0)
         {
-            command.Parameters.AddWithValue("$serverId", serverId);
+            command.Parameters.AddWithValue("$serverId", cacheKey);
         }
+
         using var reader = command.ExecuteReader();
-        var map = new Dictionary<long, string>();
+        var idSet = new HashSet<long>();
+        var idList = new List<long>();
+        var itemByTrack = new Dictionary<long, string>();
+        var trackByItem = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         while (reader.Read())
         {
             var trackId = reader.GetInt64(0);
-            if (!map.ContainsKey(trackId))
+            var serverItemId = reader.GetString(1);
+            if (idSet.Add(trackId))
             {
-                map[trackId] = reader.GetString(1);
+                idList.Add(trackId);
+            }
+            if (!itemByTrack.ContainsKey(trackId))
+            {
+                itemByTrack[trackId] = serverItemId;
+            }
+            if (!string.IsNullOrWhiteSpace(serverItemId))
+            {
+                var trimmed = serverItemId.Trim();
+                trackByItem.TryAdd(trimmed, trackId);
+                if (Guid.TryParse(trimmed, out var parsedGuid))
+                {
+                    trackByItem.TryAdd(parsedGuid.ToString("N"), trackId);
+                    trackByItem.TryAdd(parsedGuid.ToString("D"), trackId);
+                }
             }
         }
-        return map;
+
+        var snapshot = new ServerLibrarySnapshot(idList, idSet, itemByTrack, trackByItem);
+        _serverLibraryCache[cacheKey] = snapshot;
+        return snapshot;
+    }
+
+    public HashSet<long> GetServerLibraryTrackIds(string? serverId = null)
+    {
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            return GetLibraryTrackIds();
+        }
+        return new HashSet<long>(GetServerLibrarySnapshot(serverId).TrackIds);
+    }
+
+    public IReadOnlyDictionary<long, string> GetServerItemIdsByTrackId(string? serverId = null)
+    {
+        return GetServerLibrarySnapshot(serverId).ServerItemIdsByTrackId;
+    }
+
+    public Dictionary<string, ServerLibraryResolutionEntry> GetServerLibraryResolutionCache(string serverId)
+    {
+        var cache = new Dictionary<string, ServerLibraryResolutionEntry>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            return cache;
+        }
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT server_item_id, track_id, recording_mbid, isrc, artist, title
+            FROM server_library_map
+            WHERE server_id = $serverId AND track_id IS NOT NULL
+            """;
+        command.Parameters.AddWithValue("$serverId", serverId.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            cache[reader.GetString(0)] = new ServerLibraryResolutionEntry(
+                reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5));
+        }
+        return cache;
     }
 
     public Dictionary<string, long?> GetServerLibraryItemMap(string serverId)
@@ -1581,6 +1651,21 @@ public sealed partial class AppConfigStore
 
     public int MarkAppearedDownloadRequests(DateTimeOffset now)
     {
+        using (var probeConn = Open())
+        using (var probeCmd = probeConn.CreateCommand())
+        {
+            probeCmd.CommandText = """
+                SELECT 1
+                FROM download_requests
+                WHERE bridge_status = 'completed' AND appeared_in_library_at IS NULL
+                LIMIT 1
+                """;
+            if (probeCmd.ExecuteScalar() is null)
+            {
+                return 0;
+            }
+        }
+
         var pending = ListRecentDownloadRequests(200)
             .Where(r => string.Equals(r.BridgeStatus, "completed", StringComparison.OrdinalIgnoreCase)
                         && r.AppearedInLibraryAt is null)

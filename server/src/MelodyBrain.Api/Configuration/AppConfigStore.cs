@@ -318,6 +318,8 @@ public sealed partial class AppConfigStore
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_download_jobs_status_updated
+                ON download_jobs(status, updated_at);
             CREATE TABLE IF NOT EXISTS listening_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 server_user_id TEXT,
@@ -341,6 +343,8 @@ public sealed partial class AppConfigStore
             );
             CREATE INDEX IF NOT EXISTS idx_listening_events_started
                 ON listening_events(started_at);
+            CREATE INDEX IF NOT EXISTS idx_listening_events_user_started
+                ON listening_events(server_user_id, started_at DESC);
             CREATE INDEX IF NOT EXISTS idx_listening_events_track
                 ON listening_events(track_id);
             CREATE INDEX IF NOT EXISTS idx_listening_events_item
@@ -729,6 +733,7 @@ public sealed partial class AppConfigStore
             }
         }
         transaction.Commit();
+        InvalidateServerLibraryCache();
     }
 
     public HashSet<long> GetLibraryTrackIds()

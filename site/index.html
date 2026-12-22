@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MelodyBrain | Music discovery for Jellyfin and Navidrome</title>
-  <meta name="description" content="Self-hosted music discovery for Jellyfin and Navidrome. Find tracks outside your library with a local 1M or 5M track model, ranked by your own plays and skips.">
+  <meta name="description" content="Self-hosted music discovery for Jellyfin and Navidrome. Find new tracks outside your library, download them automatically with MelodyBridge, and clean up the ones you skip.">
   <meta name="theme-color" content="#0F766E">
   <link rel="canonical" href="https://brain.melodybridge.app/">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -94,19 +94,15 @@
       <div class="container">
         <div class="hero-copy">
           <p class="eyebrow">Self-hosted discovery for Jellyfin and Navidrome</p>
-          <h1>Your library, plus the records it does not have.</h1>
+          <h1>Discover new tracks. Keep the hits. Clean up the rest.</h1>
           <p class="lede hero-lede">
-            Your self-hosted library already does almost everything Spotify does.
-            It misses one thing: automatic picks from outside your collection,
-            with smart radios and queues built from new music. AudioMuse-AI is
-            good at what you own. MelodyBrain adds that discovery layer on a local
-            1M or 5M track model, ranked by your plays and skips.
+            MelodyBrain finds music outside your Jellyfin or Navidrome library using a local 1M or 5M track model. Missing picks download automatically through MelodyBridge in the background. Heart or add what you love to keep it; skipped previews clean themselves up.
           </p>
           <div class="hero-actions">
             <button class="button primary" type="button" data-install-open>Install with Docker</button>
             <a class="button secondary" href="guide.html">Read the guide</a>
           </div>
-          <p class="hero-meta">No cloud account. No GPU at runtime. The full stack pre-wires MelodyBridge for automatic downloads.</p>
+          <p class="hero-meta">No cloud account. No GPU needed. Zero server passwords stored.</p>
         </div>
 
         <figure class="hero-figure">
@@ -128,18 +124,18 @@
         <ol class="steps">
           <li>
             <span class="step-number" aria-hidden="true">01</span>
-            <h3>Install Lite or Deep</h3>
-            <p>Download the 1M Lite or 5M Deep local model inside the first-install Setup guide. Everything runs on CPU with no cloud account.</p>
+            <h3>Install a local model</h3>
+            <p>Pick the 1M Lite or 5M Deep bundle during setup. Runs on CPU with no cloud account.</p>
           </li>
           <li>
             <span class="step-number" aria-hidden="true">02</span>
-            <h3>Point your plugin at the Hub</h3>
-            <p>Copy your local Hub URL into the Jellyfin or Navidrome plugin. Plugins push library metadata and plays directly with zero server passwords.</p>
+            <h3>Connect Jellyfin or Navidrome</h3>
+            <p>Install the plugin and paste your Hub URL. Plays and library metadata sync with zero passwords.</p>
           </li>
           <li>
             <span class="step-number" aria-hidden="true">03</span>
-            <h3>Listen, shuffle, undo</h3>
-            <p>Use Song Radio, Discover Weekly, Daily Mixes and Smart Shuffle. Every playlist change saves a snapshot you can undo.</p>
+            <h3>Auto-download and auto-clean</h3>
+            <p>New recommendations queue to MelodyBridge automatically. Favorites stay; unused previews expire on your schedule.</p>
           </li>
         </ol>
       </div>
@@ -157,34 +153,34 @@
 
         <div class="feature-grid">
           <article class="feature">
+            <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            <h3>Auto-download and auto-clean</h3>
+            <p>Missing picks queue to MelodyBridge over your local network with zero API keys. Keep favorites and playlist tracks; old previews are cleaned up automatically.</p>
+          </article>
+          <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 8-8"/><path d="M12 4v8l5 3"/></svg>
-            <h3>Song Radio and mixes</h3>
-            <p>Start from a track or artist, or let Discover Weekly and Daily Mixes build from recent listening. Run either on a schedule.</p>
+            <h3>Radio, mixes and Activity log</h3>
+            <p>Song Radio, Discover Weekly and Daily Mixes blend familiar and new tracks. The Activity view explains every recommendation, queue choice and download in plain text.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 9h16.4M3.8 15h16.4M12 3.5c2.2 2.4 3.3 5.3 3.3 8.5S14.2 18.1 12 20.5c-2.2-2.4-3.3-5.3-3.3-8.5S9.8 5.9 12 3.5Z"/></svg>
-            <h3>Discovery outside the library</h3>
-            <p>The 1M Lite or 5M Deep vector model finds related tracks that are not in your collection. No tracking and no GPU at runtime.</p>
+            <h3>Finamp and AudioMuse-AI ready</h3>
+            <p>Compatible AudioMuse-AI routes and native InstantMix power Finamp and Symfonium, skipping duplicate tracks and automatically preventing double Smart Queue.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18V9m5 9V5m5 13v-6m5 6V8"/></svg>
-            <h3>Local personal ranking &amp; history</h3>
-            <p>Plays, early skips, favorites, Less like this and full Spotify or ListenBrainz history imports shape the next result.</p>
+            <h3>Personal ranking and history</h3>
+            <p>Plays, skips, favorites and Spotify or ListenBrainz imports tune every queue and mix locally on your own hardware.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11v10H4zM15 10h3l2 3v4h-5"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="17.5" cy="18.5" r="1.5"/></svg>
             <h3>Smart Shuffle and Undo</h3>
-            <p>Create a safe copy or edit a synced playlist in place for Jellyfin and Navidrome, with reversible snapshots and one-click Undo.</p>
-          </article>
-          <article class="feature">
-            <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-            <h3>Automatic downloads</h3>
-            <p>In the full stack, missing recommendations go straight to MelodyBridge Downloads with zero API keys, and retention rules clean up unused previews.</p>
+            <p>Weave fresh recommendations into live queues or synced playlists without repeating songs already queued. Every playlist edit supports one-click Undo.</p>
           </article>
           <article class="feature">
             <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 4v12a3 3 0 1 1-2-2.83V7l7-2v8a3 3 0 1 1-2-2.83"/><path d="M4 12h3M3 8h4M5 16h2"/></svg>
-            <h3>Running &amp; BPM playlist generator</h3>
-            <p>Extend any running or workout playlist with similar tracks verified at an exact BPM or cadence range like 170-175 BPM, from your library or new music.</p>
+            <h3>Running and BPM playlists</h3>
+            <p>Extend workout playlists with similar tracks verified at an exact BPM or range such as 170-175 BPM, from your library or new music.</p>
           </article>
         </div>
       </div>

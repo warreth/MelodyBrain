@@ -1,24 +1,21 @@
 # MelodyBrain
 
-Self-hosted music discovery for Jellyfin and Navidrome.
+Discover music outside your Jellyfin or Navidrome library, download the picks automatically, and clean up the ones you skip.
 
-A self-hosted library can do almost everything Spotify does. AudioMuse-AI is good at finding music you own. The missing piece is discovery: a good answer to "what should I play that is not in my library yet?"
-
-MelodyBrain is that piece. It runs an offline 1M or 5M track model, ranks the results with your own plays and skips, and works like a music app instead of a search page. Missing tracks can be cached for autoplay, or downloaded through MelodyBridge in your chosen quality when you add them to a playlist.
+MelodyBrain runs a local 1M or 5M track model ranked by your own plays, skips, and favorites. When paired with MelodyBridge, missing recommendations download quietly in the background. Heart or add a track to keep it; everything else expires automatically.
 
 ![Song Radio with real Lite model results](site/assets/screenshots/song-radio.png)
 
 ## What it does
 
-- Song Radio, Discover Weekly and Daily Mixes with true 0% to 100% Familiarity Mix balancing between library tracks and new discoveries.
-- Smart Queue (Autoplay) and Live Smart Shuffle in the Jellyfin plugin, controlled from MelodyBrain Overview or Settings -> Features.
-- Discovery outside your library from a local vector model. Lite covers 1M tracks, Deep covers 5M. No cloud account and no GPU at runtime.
-- Local personalization from plays, early skips, favorites, `Less like this` and full ListenBrainz or Spotify history imports (zip upload or background ListenBrainz sync with cancel and progress tracking).
-- Credential-free Hub API (`/api/v1/*`): thin Jellyfin and Navidrome plugins push library items, playlists and playback events directly to MelodyBrain with zero outbound server logins or API keys.
-- Smart Shuffle and playlist extender with explicit copy vs in-place safety and one-click snapshot Undo.
-- Running & BPM playlist generator: extend running or workout playlists with similar tracks verified at an exact BPM or tempo range (e.g. `170` or `170-175` BPM), choosing library-only, mixed, or new music only.
-- Missing tracks can be queued through MelodyBridge over your local network with zero API keys. Favorites and playlist tracks stay; previews are cleaned up. Any downloader that implements the open webhook contract works too.
-- Light and dark themes. The UI follows your system preference and remembers your choice.
+- **Auto-download and auto-clean**: missing recommendations queue to MelodyBridge with zero API keys. Favorites and playlist additions stay; unused previews are cleaned up by retention rules.
+- **Discovery outside your library**: Song Radio, Discover Weekly, Daily Mixes, and Running/BPM playlists powered by a local CPU vector model (1M Lite or 5M Deep).
+- **Smart Queue and Smart Shuffle**: injects fresh tracks into live sessions and synced playlists while excluding songs already in the queue or recently played. Playlist edits save a snapshot for one-click Undo.
+- **Finamp and AudioMuse-AI ready**: native `InstantMix` and `/AudioMuseAI/*` endpoints work out of the box and automatically suppress server-side Smart Queue for clients using AudioMuse-AI directly so you never get double queues.
+- **Local personalization**: plays, skips, favorites, `Less like this`, Spotify exports, and scheduled ListenBrainz sync stay on your hardware.
+- **Plain-text Activity log**: see every recommendation, queue choice, download, and sync decision clearly, with an optional developer toggle for raw payloads.
+- **Zero stored passwords**: thin Jellyfin and Navidrome plugins push metadata and events to your Hub URL without sharing server credentials.
+- **Themes and accents**: Auto, Light, and Dark modes with 9 shared accent palettes.
 
 
 ## Models

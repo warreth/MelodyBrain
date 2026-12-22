@@ -50,9 +50,15 @@ Zip and archive uploads stream entry by entry (`.json`, `.jsonl`, `.ndjson`, `.c
 
 Playlists synced from Jellyfin or Navidrome plugins can be extended or Smart Shuffled (`<name> (Extended)` or `<name> (Smart Shuffle)` by default). Updating an existing playlist in place is also supported and stores a reversible snapshot (`playlist_action_snapshots`). Clicking Undo queues a restore action for the connected server plugin without MelodyBrain holding server credentials.
 
-## Downloads
+## Live queues and AudioMuse-AI deduplication
 
-MelodyBrain talks to MelodyBridge over the local `/api/v1/tracks/request` contract without API keys. Missing tracks go to the `Downloads` playlist by default, or another playlist you choose. Favorites and playlist additions are kept while unused previews are cleaned up by MelodyBridge retention rules. MelodyBrain never deletes audio files.
+Smart Queue, Smart Shuffle, and AudioMuse-AI `/similar_tracks` requests exclude tracks already in the active queue, recently played tracks (last 6 hours), and previously injected tracks. On very small libraries where that leaves zero candidates, the Hub falls back to relaxing only the recent-play filter while still excluding explicit queue items.
+
+When a client such as Finamp calls `/AudioMuseAI/similar_tracks` directly, the Jellyfin plugin records that client/device as active and defers server-side Smart Queue injection for 45 minutes so the queue is never filled twice.
+
+## Downloads and automatic cleanup
+
+MelodyBrain sends missing recommendation requests to MelodyBridge over `/api/v1/tracks/request` with zero API keys. New tracks land in `Downloads` by default. Hearting a track or adding it to a playlist keeps it permanently; skipped previews expire automatically according to MelodyBridge retention rules. MelodyBrain never deletes audio files itself.
 
 ## Automation
 

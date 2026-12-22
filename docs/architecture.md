@@ -35,10 +35,10 @@ A radio request does the following in one process:
 
 1. Resolve the seed to a track or artist vector.
 2. Query USearch for nearby tracks.
-3. Filter seeds, recent plays and the library when configured.
+3. Filter seeds, queued items, recent plays, and the library when configured.
 4. Apply the personal reranker.
 5. Apply artist diversity and, when needed, the wider fallback pass.
-6. Return metadata, a reason and a library flag for each track.
+6. Return metadata, a reason, and a library flag for each track.
 
 The browser never sees the model files. It receives JSON and static assets only.
 

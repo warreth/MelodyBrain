@@ -8,27 +8,9 @@ MelodyBrain runs in one container as a credential-free local discovery Hub (`/ap
 - About 1 GB of free disk for the Lite model, or more for Deep.
 - A free port. The compose files use `8080` for MelodyBrain and `3333` for MelodyBridge.
 
-## Standalone
+## Quick start (full stack)
 
-Download the compose file and start it. The entrypoint creates the data and
-model folders and gives them to `PUID:PGID`, 1000 by default. No manual
-`mkdir` or `chown` is needed.
-
-```bash
-mkdir melodybrain && cd melodybrain
-wget https://brain.melodybridge.app/compose.yml
-docker compose up -d
-```
-
-Set `PUID` and `PGID` in a `.env` file when your host user has different ids.
-
-Open <http://localhost:8080>. A fresh install opens the first-install Setup guide automatically. Install the Lite 1M bundle, copy your local Hub URL into your Jellyfin or Navidrome plugin, and test optional MelodyBridge connectivity.
-
-The compose file tags the image as `:latest`. Change it to `:beta` if you want the beta channel. The exact version tags, such as `0.1.0-beta.1`, are also published.
-
-## Full stack
-
-The full stack adds MelodyBridge for downloads and FlareSolverr for the Lucida plugin:
+The full stack includes MelodyBrain, MelodyBridge (for automatic recommendation downloads and cleanup), and FlareSolverr:
 
 ```bash
 mkdir melodybrain && cd melodybrain
@@ -36,22 +18,21 @@ wget https://brain.melodybridge.app/compose-stack.yml
 docker compose -f compose-stack.yml up -d
 ```
 
-Open MelodyBrain on <http://localhost:8080> and MelodyBridge on
-<http://localhost:3333>. Both containers run without API keys on the shared
-local Docker network, and MelodyBrain is pre-wired to reach
-`http://melodybridge:3333`.
+Open MelodyBrain on <http://localhost:8080> and MelodyBridge on <http://localhost:3333>. They communicate over the local Docker network with zero API keys (`http://melodybridge:3333`). Point `./melodybridge/data/music` at your media server's music folder.
 
-Point `./melodybridge/data/music` at the folder Jellyfin or Navidrome reads. The container sees that folder as `/music`. MelodyBridge fixes ownership of its own data folders on start.
+## Standalone
 
-## Timezone
-
-Set `TZ` in the compose file or in a local `.env` file:
+If you do not need automatic downloads (or already run MelodyBridge):
 
 ```bash
-TZ=Europe/Brussels
+mkdir melodybrain && cd melodybrain
+wget https://brain.melodybridge.app/compose.yml
+docker compose up -d
 ```
 
-Any IANA zone works. The scheduler, Daily Mix times and the time-of-day reranker use it. UTC is the fallback. The runtime image includes `tzdata`, so .NET reads the zone correctly on Debian slim.
+Open <http://localhost:8080> and follow the Setup guide to install Lite 1M, copy your Hub URL into your Jellyfin or Navidrome plugin, and run the first sync.
+
+Use `:latest` for stable releases or `:beta` for beta builds. Set `PUID`, `PGID`, and `TZ` (for example `Europe/Brussels`) in `.env` if needed.
 
 ## Music server plugins
 

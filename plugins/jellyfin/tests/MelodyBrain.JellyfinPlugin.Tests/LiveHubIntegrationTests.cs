@@ -211,6 +211,113 @@ public sealed class LiveHubIntegrationTests : IDisposable
         Assert.Single(bridge.Deleted);
     }
 
+    [Fact]
+    public async Task FinampInstantMixAndAudioMuseCompat_WorkEndToEndAgainstRealHubApi()
+    {
+        using var http = _factory.CreateClient();
+        var cfg = new PluginConfiguration
+        {
+            MelodyBrainUrl = http.BaseAddress!.ToString().TrimEnd('/'),
+            ServerId = "jf-finamp-e2e",
+            ServerName = "Finamp E2E",
+            EnableInstantMix = true,
+            EnableAudioMuseCompatApi = true,
+        };
+        var client = new MelodyBrainClient(http, () => cfg, NullLogger<MelodyBrainClient>.Instance);
+        var search = await http.GetFromJsonAsync<List<SearchTrackRow>>("/api/v1/tracks/search?q=the&limit=10");
+        Assert.NotNull(search);
+        Assert.True(search!.Count >= 5);
+
+        var userId = Guid.NewGuid();
+        var tracks = search.Select(row => new JellyfinAudioTrack(
+            Guid.NewGuid(),
+            row.Title,
+            row.ArtistName,
+            "E2E Album",
+            2020,
+            210,
+            row.RecordingMbid)).ToList();
+
+        var bridge = new LiveRecordingBridge();
+        bridge.Tracks.AddRange(tracks);
+        var sync = new LibrarySyncCoordinator(bridge, client, () => cfg, NullLogger<LibrarySyncCoordinator>.Instance);
+        await sync.SyncAllAsync(CancellationToken.None);
+
+        var resolver = new LiveMixResolver(tracks);
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            new NoopSessionControlBridge(),
+            () => cfg,
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var middleware = new MelodyBrain.JellyfinPlugin.Api.InstantMixMiddleware(
+            _ => Task.CompletedTask,
+            NullLogger<MelodyBrain.JellyfinPlugin.Api.InstantMixMiddleware>.Instance);
+
+        var ctx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = $"/Items/{tracks[0].Id:N}/InstantMix";
+        ctx.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString($"?userId={userId:N}&limit=5");
+        ctx.Request.Headers["X-Emby-Client"] = "Finamp";
+        ctx.Request.Headers["X-Emby-Device-Id"] = "finamp-e2e";
+        ctx.User = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim("Jellyfin-UserId", userId.ToString("N"))], "Test"));
+        ctx.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(ctx, client, resolver, () => cfg, orchestrator);
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "finamp-e2e", "Finamp"));
+
+        var controller = new MelodyBrain.JellyfinPlugin.Api.AudioMuseCompatController(client, resolver, () => cfg, orchestrator, bridge)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = ctx },
+        };
+        var healthRes = await controller.Health(CancellationToken.None);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkResult>(healthRes);
+
+        var simRes = await controller.SimilarTracks(tracks[0].Id.ToString("N"), 5, true);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(simRes.Result);
+
+        var searchRes = controller.SearchTracks(tracks[0].Name, null, null, null);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(searchRes.Result);
+
+        var plRes = controller.GetPlaylists();
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(plRes.Result);
+    }
+
+    private sealed class LiveMixResolver(List<JellyfinAudioTrack> tracks) : IInstantMixResolver
+    {
+        public IReadOnlyList<HubSeedInput> ResolveMixSeeds(Guid itemId, Guid userId)
+        {
+            var t = tracks.FirstOrDefault(x => x.Id == itemId);
+            return t is null ? [] : [new HubSeedInput { ServerItemId = t.Id.ToString("N"), Mbid = t.Mbid, Artist = t.Artist, Title = t.Name }];
+        }
+        public JellyfinAudioTrack? GetAuthorizedTrack(Guid trackId, Guid userId) => tracks.FirstOrDefault(x => x.Id == trackId);
+        public IReadOnlyList<JellyfinAudioTrack> ResolveTracksByIds(IEnumerable<Guid> trackIds, Guid userId)
+            => trackIds.Select(id => tracks.FirstOrDefault(t => t.Id == id)).Where(t => t is not null).Cast<JellyfinAudioTrack>().ToList();
+        public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId)
+            => new MediaBrowser.Model.Querying.QueryResult<MediaBrowser.Model.Dto.BaseItemDto>(
+                ResolveTracksByIds(trackIds, userId).Select(t => new MediaBrowser.Model.Dto.BaseItemDto
+                {
+                    Id = t.Id,
+                    Name = t.Name,
+                    Artists = [t.Artist],
+                    Type = Jellyfin.Data.Enums.BaseItemKind.Audio,
+                }).ToList());
+        public IReadOnlyList<JellyfinAudioTrack> SearchAuthorizedTracks(string query, Guid userId, int limit)
+            => tracks.Where(t => ($"{t.Artist} {t.Name}").Contains(query, StringComparison.OrdinalIgnoreCase)).Take(limit).ToList();
+    }
+
+    private sealed class NoopSessionControlBridge : ISessionControlBridge
+    {
+        public Task SendPlayCommandAsync(
+            string sessionId,
+            Guid controllingUserId,
+            IReadOnlyList<Guid> itemIds,
+            MediaBrowser.Model.Session.PlayCommand command,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

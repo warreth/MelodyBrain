@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using MelodyBrain.Api.Configuration;
+using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Hub;
 using MelodyBrain.Api.Listening;
 
@@ -324,6 +325,273 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
             Assert.Single(claimed);
             Assert.Equal(actionId, claimed[0].Id);
             Assert.True(store.HasPendingPluginAction(serverId, "create_playlist"));
+        }
+        finally
+        {
+            try { File.Delete(dbPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RecommendSimilar_LibraryOnly_FamiliaritySplitsPlayedVsUnplayedAndLogsQueuedDownloads()
+    {
+        var serverId = $"jf-famsplit-{Guid.NewGuid():N}";
+        var userId = "user-famsplit";
+        var initial = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            SeedTrackId = 94,
+            Limit = 12,
+            IncludeMissing = true,
+        });
+        initial.EnsureSuccessStatusCode();
+        var pool = (await initial.Content.ReadFromJsonAsync<HubSimilarResponse>())!.Items;
+        Assert.True(pool.Count >= 6);
+
+        var playedTracks = pool.Take(2).ToList();
+        var unplayedTracks = pool.Skip(2).Take(2).ToList();
+
+        var sync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = playedTracks.Concat(unplayedTracks).Select(t => new HubLibraryItemInput
+            {
+                ServerItemId = Guid.NewGuid().ToString("N"),
+                Artist = t.ArtistName,
+                Title = t.Title,
+                Mbid = t.RecordingMbid,
+                Isrc = t.Isrc,
+            }).ToList(),
+        });
+        sync.EnsureSuccessStatusCode();
+
+        // Mark playedTracks as favorites so they are strictly "familiar/liked" in the taste profile.
+        var fav = await _client.PostAsJsonAsync("/api/v1/favorites/sync", new HubFavoritesSyncRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            Items = playedTracks.Select(t => new HubPlaylistTrackInput
+            {
+                ServerItemId = Guid.NewGuid().ToString("N"),
+                Artist = t.ArtistName,
+                Title = t.Title,
+                Mbid = t.RecordingMbid,
+                Isrc = t.Isrc,
+            }).ToList(),
+        });
+        fav.EnsureSuccessStatusCode();
+
+        // Enable AutoPrefetchMissing with a local unreachable MelodyBridge so DownloadQueue still enqueues jobs.
+        var settings = await _client.GetFromJsonAsync<AppSettings>("/api/v1/settings");
+        settings!.AutoPrefetchMissing = true;
+        settings.AutoPrefetchDailyLimit = 20;
+        settings.DownloaderProvider = "melodybridge";
+        settings.DownloaderUrl = "http://127.0.0.1:9";
+        (await _client.PutAsJsonAsync("/api/v1/settings", settings)).EnsureSuccessStatusCode();
+
+        // 100% familiarity: prioritizes liked/played library tracks and skips prefetching new tracks.
+        var fam100Res = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 2,
+            FamiliarityMix = 100,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            PrefetchMissingCount = 3,
+            RequestSource = "smart_queue_live",
+        });
+        fam100Res.EnsureSuccessStatusCode();
+        var fam100 = await fam100Res.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(fam100);
+        Assert.Equal(0, fam100!.PrefetchQueued);
+        Assert.All(fam100.Items, item => Assert.True(item.InLibrary));
+        Assert.Contains(fam100.Items, i => playedTracks.Any(p => p.TrackId == i.TrackId));
+
+        // 0% familiarity: prioritizes unplayed library tracks and queues missing discoveries to download.
+        var fam0Res = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 2,
+            FamiliarityMix = 0,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            PrefetchMissingCount = 2,
+            RequestSource = "smart_queue_live",
+        });
+        fam0Res.EnsureSuccessStatusCode();
+        var fam0 = await fam0Res.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(fam0);
+        Assert.All(fam0!.Items, item => Assert.True(item.InLibrary));
+        Assert.Contains(fam0.Items, i => unplayedTracks.Any(u => u.TrackId == i.TrackId));
+        Assert.True(fam0.PrefetchQueued > 0);
+
+        var activity = await _client.GetFromJsonAsync<List<ActivityEventRecord>>("/api/v1/activity?category=queue&limit=10");
+        Assert.NotNull(activity);
+        Assert.Contains(activity!, e => e.Tracks.Any(t => t.Status == "queued"));
+    }
+
+    [Fact]
+    public void ListeningEvents_CrossSourceDeduplication_HandlesTimezoneOffsetsLongTracksUnicodeAndUpgrade()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"mb-dedup-{Guid.NewGuid():N}.sqlite");
+        try
+        {
+            var store = new AppConfigStore(dbPath);
+            var baseUtc = new DateTimeOffset(2026, 12, 22, 19, 0, 0, TimeSpan.Zero);
+
+            // 1) Jellyfin play at 20:00:00+01:00 (= 19:00:00Z), then ListenBrainz play 4m15s later with Unicode dash in title.
+            var r1 = store.RecordOrUpgradeListeningEvent(new ListeningEventRecord
+            {
+                TrackId = 1001,
+                Artist = "a\u2010ha",
+                Title = "Take On Me",
+                ArtistKey = TextNormalizer.PrimaryArtistKey("a\u2010ha"),
+                StartedAt = baseUtc.ToOffset(TimeSpan.FromHours(1)),
+                DurationSeconds = 225,
+                ListenedSeconds = 220,
+                CompletionRatio = 0.98,
+                EventType = ListeningEventTypes.Completed,
+                HourOfDay = 20,
+                DayOfWeek = 2,
+                Source = "plugin:jellyfin",
+                CreatedAt = baseUtc,
+            });
+            Assert.Equal(AppConfigStore.ListeningEventWriteResult.Inserted, r1);
+
+            var lbDup = store.AddListeningEventsBatch(
+            [
+                new ListeningEventRecord
+                {
+                    TrackId = 1001,
+                    Artist = "a-ha",
+                    Title = "Take On Me",
+                    ArtistKey = TextNormalizer.PrimaryArtistKey("a-ha"),
+                    StartedAt = baseUtc.AddMinutes(4).AddSeconds(15),
+                    DurationSeconds = 225,
+                    ListenedSeconds = 225,
+                    CompletionRatio = 1.0,
+                    EventType = ListeningEventTypes.SyncedPlay,
+                    HourOfDay = 19,
+                    DayOfWeek = 2,
+                    Source = "listenbrainz_sync",
+                    CreatedAt = baseUtc,
+                },
+            ]);
+            Assert.Equal(0, lbDup);
+
+            // 2) Reverse order: ListenBrainz synced_play first, then Jellyfin completed upgrades in place.
+            var lbTime = baseUtc.AddHours(-2);
+            Assert.Equal(1, store.AddListeningEventsBatch(
+            [
+                new ListeningEventRecord
+                {
+                    TrackId = 2002,
+                    Artist = "David Bowie",
+                    Title = "\u201CHeroes\u201D",
+                    ArtistKey = TextNormalizer.PrimaryArtistKey("David Bowie"),
+                    StartedAt = lbTime,
+                    DurationSeconds = 365,
+                    ListenedSeconds = 365,
+                    CompletionRatio = 1.0,
+                    EventType = ListeningEventTypes.SyncedPlay,
+                    HourOfDay = 17,
+                    DayOfWeek = 2,
+                    Source = "listenbrainz_sync",
+                    CreatedAt = lbTime,
+                },
+            ]));
+
+            var upgraded = store.RecordOrUpgradeListeningEvent(new ListeningEventRecord
+            {
+                TrackId = 2002,
+                Artist = "David Bowie",
+                Title = "Heroes",
+                ArtistKey = TextNormalizer.PrimaryArtistKey("David Bowie"),
+                StartedAt = lbTime.AddMinutes(6).AddSeconds(10),
+                DurationSeconds = 365,
+                ListenedSeconds = 350,
+                CompletionRatio = 0.96,
+                EventType = ListeningEventTypes.Completed,
+                HourOfDay = 18,
+                DayOfWeek = 2,
+                Source = "plugin:jellyfin",
+                CreatedAt = lbTime.AddMinutes(6),
+            });
+            Assert.Equal(AppConfigStore.ListeningEventWriteResult.Upgraded, upgraded);
+
+            // 3) Same-source replay 3m10s apart stays as 2 separate rows.
+            var rReplay = store.RecordOrUpgradeListeningEvent(new ListeningEventRecord
+            {
+                TrackId = 1001,
+                Artist = "a\u2010ha",
+                Title = "Take On Me",
+                ArtistKey = TextNormalizer.PrimaryArtistKey("a\u2010ha"),
+                StartedAt = baseUtc.AddMinutes(3).AddSeconds(10),
+                DurationSeconds = 225,
+                ListenedSeconds = 225,
+                CompletionRatio = 1.0,
+                EventType = ListeningEventTypes.Replayed,
+                HourOfDay = 20,
+                DayOfWeek = 2,
+                Source = "plugin:jellyfin",
+                CreatedAt = baseUtc.AddMinutes(3),
+            });
+            Assert.Equal(AppConfigStore.ListeningEventWriteResult.Inserted, rReplay);
+
+            var all = store.ListListeningEvents(20);
+            Assert.Equal(3, all.Count);
+            var bowie = Assert.Single(all, e => e.TrackId == 2002);
+            Assert.Equal("plugin:jellyfin", bowie.Source);
+            Assert.Equal(ListeningEventTypes.Completed, bowie.EventType);
+
+            // 4) Startup migration cleans pre-existing duplicate cross-source rows inserted directly.
+            store.AddListeningEvent(new ListeningEventRecord
+            {
+                TrackId = 3003,
+                Artist = "Spin Doctors",
+                Title = "Two Princes",
+                ArtistKey = TextNormalizer.PrimaryArtistKey("Spin Doctors"),
+                StartedAt = baseUtc.AddHours(-5),
+                DurationSeconds = 256,
+                ListenedSeconds = 256,
+                CompletionRatio = 1.0,
+                EventType = ListeningEventTypes.SyncedPlay,
+                HourOfDay = 14,
+                DayOfWeek = 2,
+                Source = "listenbrainz_sync",
+                CreatedAt = baseUtc.AddHours(-5),
+            });
+            store.AddListeningEvent(new ListeningEventRecord
+            {
+                TrackId = 3003,
+                Artist = "Spin Doctors",
+                Title = "Two Princes",
+                ArtistKey = TextNormalizer.PrimaryArtistKey("Spin Doctors"),
+                StartedAt = baseUtc.AddHours(-5).ToOffset(TimeSpan.FromHours(1)).AddMinutes(3),
+                DurationSeconds = 256,
+                ListenedSeconds = 250,
+                CompletionRatio = 0.98,
+                EventType = ListeningEventTypes.Completed,
+                HourOfDay = 15,
+                DayOfWeek = 2,
+                Source = "plugin:jellyfin",
+                CreatedAt = baseUtc.AddHours(-5),
+            });
+            using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+            {
+                conn.Open();
+                using var reset = conn.CreateCommand();
+                reset.CommandText = "DELETE FROM settings WHERE key = 'listening_dedup_v1'";
+                reset.ExecuteNonQuery();
+            }
+            var reopened = new AppConfigStore(dbPath);
+            var spinRows = reopened.ListListeningEvents(50).Where(e => e.TrackId == 3003).ToList();
+            Assert.Single(spinRows);
+            Assert.Equal("plugin:jellyfin", spinRows[0].Source);
         }
         finally
         {

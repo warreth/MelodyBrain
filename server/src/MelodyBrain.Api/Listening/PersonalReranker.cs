@@ -17,7 +17,8 @@ public sealed record RerankResult(
     double RawScore,
     string Reason,
     bool InLibrary,
-    bool IsKnown);
+    bool IsKnown,
+    bool IsPlayedOrLiked = false);
 
 public sealed record FamiliarityMixInfo(
     int FamiliarityMix,
@@ -43,6 +44,7 @@ public sealed class RerankRequest
     public bool AllowRecent { get; init; }
     public bool TimeOfDayAwareness { get; init; } = true;
     public bool? LibrarySynced { get; init; }
+    public bool LibraryOnly { get; init; }
     public DateTimeOffset Now { get; init; } = DateTimeOffset.UtcNow;
 }
 
@@ -197,13 +199,16 @@ public sealed class PersonalReranker
             {
                 continue;
             }
+            var isPlayedOrLiked = profile.KnownTracks.Contains(candidate.Track.TrackId)
+                                  || profile.BoostedTracks.Contains(candidate.Track.TrackId);
             results.Add(new RerankResult(
                 candidate.Track,
                 ScoreCalibration.Calibrate(score),
                 score,
                 reason,
                 candidate.InLibrary,
-                candidate.InLibrary || profile.KnownTracks.Contains(candidate.Track.TrackId)));
+                candidate.InLibrary || profile.KnownTracks.Contains(candidate.Track.TrackId),
+                isPlayedOrLiked));
         }
 
         var ordered = results
@@ -219,9 +224,11 @@ public sealed class PersonalReranker
 
         var useStrictLibrarySplit = request.LibrarySynced == true
             || (request.LibrarySynced is null && hasLibraryInCandidates);
-        bool IsFamiliar(RerankResult item) => request.LibrarySynced == false
-            ? false
-            : (useStrictLibrarySplit ? item.InLibrary : item.IsKnown);
+        bool IsFamiliar(RerankResult item) => request.LibraryOnly
+            ? item.IsPlayedOrLiked
+            : (request.LibrarySynced == false
+                ? false
+                : (useStrictLibrarySplit ? item.InLibrary : item.IsKnown));
 
         // Apply a sensible relevance floor when mixing two pools via quota so
         // unrelated tracks are never forced to satisfy a pool quota.

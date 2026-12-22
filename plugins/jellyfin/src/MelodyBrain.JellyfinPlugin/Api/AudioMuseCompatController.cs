@@ -21,23 +21,38 @@ public sealed class AudioMuseCompatController : ControllerBase
         "GET /AudioMuseAI/similar_artists",
         "GET /AudioMuseAI/search_tracks",
         "GET /AudioMuseAI/find_path",
+        "GET /AudioMuseAI/max_distance",
+        "GET /AudioMuseAI/playlists",
+        "POST /AudioMuseAI/create_playlist",
     ];
 
     private readonly IMelodyBrainClient _client;
     private readonly IInstantMixResolver _resolver;
     private readonly Func<PluginConfiguration> _getConfig;
     private readonly LiveQueueOrchestrator? _queueOrchestrator;
+    private readonly IJellyfinBridge? _bridge;
 
     public AudioMuseCompatController(
         IMelodyBrainClient client,
         IInstantMixResolver resolver,
         Func<PluginConfiguration> getConfig,
-        LiveQueueOrchestrator? queueOrchestrator = null)
+        LiveQueueOrchestrator? queueOrchestrator = null,
+        IJellyfinBridge? bridge = null)
     {
         _client = client;
         _resolver = resolver;
         _getConfig = getConfig;
         _queueOrchestrator = queueOrchestrator;
+        _bridge = bridge;
+    }
+
+    public sealed class CreatePlaylistRequest
+    {
+        [JsonPropertyName("playlist_name")]
+        public string PlaylistName { get; set; } = string.Empty;
+
+        [JsonPropertyName("track_ids")]
+        public List<string> TrackIds { get; set; } = new();
     }
 
     public sealed class CompatInfoResponse
@@ -117,6 +132,8 @@ public sealed class AudioMuseCompatController : ControllerBase
         [FromQuery(Name = "item_id")] string? itemIdRaw,
         [FromQuery(Name = "n")] int count = 10,
         [FromQuery(Name = "eliminate_duplicates")] bool eliminateDuplicates = true,
+        [FromQuery(Name = "title")] string? title = null,
+        [FromQuery(Name = "artist")] string? artist = null,
         CancellationToken cancellationToken = default)
     {
         var cfg = _getConfig();
@@ -124,23 +141,45 @@ public sealed class AudioMuseCompatController : ControllerBase
         {
             return NotFound();
         }
-        if (string.IsNullOrWhiteSpace(itemIdRaw) || !Guid.TryParse(itemIdRaw.Trim(), out var itemId) || itemId == Guid.Empty)
-        {
-            return BadRequest(new { message = "A valid item_id query parameter is required." });
-        }
 
         var userId = ResolveUserId();
-        var seedTrack = _resolver.GetAuthorizedTrack(itemId, userId);
-        if (seedTrack is null)
+        var itemId = Guid.Empty;
+        JellyfinAudioTrack? seedTrack = null;
+        if (!string.IsNullOrWhiteSpace(itemIdRaw))
         {
-            return NotFound(new { message = "Audio track not found." });
+            if (!Guid.TryParse(itemIdRaw.Trim(), out itemId) || itemId == Guid.Empty)
+            {
+                return BadRequest(new { message = "A valid item_id query parameter is required." });
+            }
+            seedTrack = _resolver.GetAuthorizedTrack(itemId, userId);
+            if (seedTrack is null)
+            {
+                return NotFound(new { message = "Audio track not found." });
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(artist))
+        {
+            var matched = _resolver.SearchAuthorizedTracks(title, artist, null, userId, 1);
+            if (matched.Count > 0)
+            {
+                seedTrack = matched[0];
+                itemId = seedTrack.Id;
+            }
+        }
+        else
+        {
+            return BadRequest(new { message = "A valid item_id query parameter (or title/artist) is required." });
         }
 
         var clientName = ResolveClientName();
         var deviceId = ResolveDeviceId();
         _queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "audiomuse_similar_tracks");
 
-        var excludedSet = new HashSet<Guid> { itemId };
+        var excludedSet = new HashSet<Guid>();
+        if (itemId != Guid.Empty)
+        {
+            excludedSet.Add(itemId);
+        }
         if (_queueOrchestrator is not null)
         {
             foreach (var excludedId in _queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
@@ -151,22 +190,30 @@ public sealed class AudioMuseCompatController : ControllerBase
 
         var clamped = Math.Clamp(count, 1, 100);
         var hubLimit = eliminateDuplicates ? Math.Min(100, clamped * 3) : clamped;
-        var res = await _client.RecommendSimilarAsync(new HubSimilarRequest
-        {
-            ServerId = cfg.NormalizedServerId(),
-            UserId = userId != Guid.Empty ? userId.ToString("N") : null,
-            Seed = new HubSeedInput
+        var seed = seedTrack is not null
+            ? new HubSeedInput
             {
                 ServerItemId = seedTrack.Id.ToString("N"),
                 Mbid = seedTrack.Mbid,
                 Artist = seedTrack.Artist,
                 Title = seedTrack.Name,
                 Query = $"{seedTrack.Artist} {seedTrack.Name}".Trim(),
-            },
+            }
+            : new HubSeedInput
+            {
+                Artist = artist?.Trim(),
+                Title = title?.Trim(),
+                Query = $"{artist} {title}".Trim(),
+            };
+        var res = await _client.RecommendSimilarAsync(new HubSimilarRequest
+        {
+            ServerId = cfg.NormalizedServerId(),
+            UserId = userId != Guid.Empty ? userId.ToString("N") : null,
+            Seed = seed,
             LibraryOnly = true,
             IncludeMissing = false,
             Limit = hubLimit,
-            PrefetchMissingCount = cfg.AutoPrefetchMissing ? 3 : 0,
+            PrefetchMissingCount = 3,
             RequestSource = "audiomuse_similar_tracks",
             ClientName = clientName,
             ExcludeServerItemIds = excludedSet.Take(500).Select(g => g.ToString("N")).ToList(),
@@ -311,6 +358,7 @@ public sealed class AudioMuseCompatController : ControllerBase
     [Authorize]
     public async Task<ActionResult<IReadOnlyList<object>>> SimilarArtists(
         [FromQuery(Name = "artist")] string? artistQuery,
+        [FromQuery(Name = "artist_id")] string? artistIdRaw,
         [FromQuery(Name = "item_id")] string? itemIdRaw,
         [FromQuery(Name = "n")] int count = 10,
         CancellationToken cancellationToken = default)
@@ -337,13 +385,21 @@ public sealed class AudioMuseCompatController : ControllerBase
                 };
             }
         }
+        if (seed is null && Guid.TryParse(artistIdRaw?.Trim(), out var artistId) && artistId != Guid.Empty)
+        {
+            var resolvedArtist = _resolver.TryGetArtistNameById(artistId, userId);
+            if (!string.IsNullOrWhiteSpace(resolvedArtist))
+            {
+                seed = new HubSeedInput { Artist = resolvedArtist.Trim(), Query = resolvedArtist.Trim() };
+            }
+        }
         if (seed is null && !string.IsNullOrWhiteSpace(artistQuery))
         {
             seed = new HubSeedInput { Artist = artistQuery.Trim(), Query = artistQuery.Trim() };
         }
         if (seed is null)
         {
-            return BadRequest(new { message = "artist or item_id query parameter is required." });
+            return BadRequest(new { message = "artist, artist_id, or item_id query parameter is required." });
         }
 
         var clamped = Math.Clamp(count, 1, 50);
@@ -371,9 +427,11 @@ public sealed class AudioMuseCompatController : ControllerBase
             }
             if (seen.Add(name))
             {
+                var foundArtistId = _resolver.TryFindArtistIdByName(name, userId);
                 artists.Add(new
                 {
                     artist = name,
+                    artist_id = foundArtistId?.ToString("N") ?? string.Empty,
                     distance = Math.Round(Math.Clamp(1.0 - item.Score, 0.0, 1.0), 4),
                     sample_item_id = item.ServerItemId ?? string.Empty,
                 });
@@ -391,6 +449,8 @@ public sealed class AudioMuseCompatController : ControllerBase
     public ActionResult<IReadOnlyList<CompatSimilarTrackDto>> SearchTracks(
         [FromQuery(Name = "q")] string? q,
         [FromQuery(Name = "query")] string? query,
+        [FromQuery(Name = "title")] string? title,
+        [FromQuery(Name = "artist")] string? artist,
         [FromQuery(Name = "n")] int count = 20)
     {
         var cfg = _getConfig();
@@ -399,12 +459,12 @@ public sealed class AudioMuseCompatController : ControllerBase
             return NotFound();
         }
         var term = !string.IsNullOrWhiteSpace(q) ? q.Trim() : (query ?? string.Empty).Trim();
-        if (term.Length == 0)
+        if (term.Length == 0 && string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(artist))
         {
-            return BadRequest(new { message = "Query parameter q is required." });
+            return BadRequest(new { message = "Query parameter q, title, or artist is required." });
         }
         var userId = ResolveUserId();
-        var tracks = _resolver.SearchAuthorizedTracks(term, userId, Math.Clamp(count, 1, 100));
+        var tracks = _resolver.SearchAuthorizedTracks(title, artist, term, userId, Math.Clamp(count, 1, 100));
         var output = tracks.Select(tr => new CompatSimilarTrackDto
         {
             Author = tr.Artist,
@@ -413,6 +473,100 @@ public sealed class AudioMuseCompatController : ControllerBase
             Title = tr.Name,
         }).ToList();
         return Ok(output);
+    }
+
+    [HttpGet("max_distance")]
+    [Authorize]
+    public ActionResult<object> MaxDistance([FromQuery(Name = "item_id")] string? itemIdRaw)
+    {
+        var cfg = _getConfig();
+        if (!cfg.EnableAudioMuseCompatApi)
+        {
+            return NotFound();
+        }
+        if (string.IsNullOrWhiteSpace(itemIdRaw) || !Guid.TryParse(itemIdRaw.Trim(), out var itemId) || itemId == Guid.Empty)
+        {
+            return BadRequest(new { message = "A valid item_id query parameter is required." });
+        }
+        var userId = ResolveUserId();
+        if (_resolver.GetAuthorizedTrack(itemId, userId) is null)
+        {
+            return NotFound(new { message = "Audio track not found." });
+        }
+        return Ok(new { item_id = itemId.ToString("N"), max_distance = 1.0 });
+    }
+
+    [HttpGet("playlists")]
+    [Authorize]
+    public ActionResult<IReadOnlyList<object>> GetPlaylists()
+    {
+        var cfg = _getConfig();
+        if (!cfg.EnableAudioMuseCompatApi)
+        {
+            return NotFound();
+        }
+        if (_bridge is null)
+        {
+            return Ok(Array.Empty<object>());
+        }
+        var userId = ResolveUserId();
+        var isAdmin = userId != Guid.Empty && _bridge.IsUserAdmin(userId);
+        var playlists = isAdmin || userId == Guid.Empty
+            ? _bridge.GetAllPlaylists()
+            : _bridge.GetPlaylistsForUser(userId);
+        return Ok(playlists.Select(p => new
+        {
+            id = p.Id.ToString("N"),
+            name = p.Name,
+            track_count = p.Tracks.Count,
+        }).ToList());
+    }
+
+    [HttpPost("create_playlist")]
+    [Authorize]
+    public async Task<ActionResult<object>> CreatePlaylist(
+        [FromBody] CreatePlaylistRequest? request,
+        CancellationToken cancellationToken = default)
+    {
+        var cfg = _getConfig();
+        if (!cfg.EnableAudioMuseCompatApi)
+        {
+            return NotFound();
+        }
+        if (_bridge is null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Playlist bridge unavailable." });
+        }
+        var name = (request?.PlaylistName ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            return BadRequest(new { message = "playlist_name is required." });
+        }
+        var userId = ResolveUserId();
+        if (userId == Guid.Empty)
+        {
+            userId = _bridge.GetUsers().FirstOrDefault()?.Id ?? Guid.Empty;
+        }
+        if (userId == Guid.Empty)
+        {
+            return BadRequest(new { message = "Could not resolve a Jellyfin user for playlist creation." });
+        }
+        var guids = (request?.TrackIds ?? new List<string>())
+            .Select(raw => Guid.TryParse(raw?.Trim(), out var g) ? g : Guid.Empty)
+            .Where(g => g != Guid.Empty)
+            .Distinct()
+            .ToList();
+        var createdId = await _bridge.CreatePlaylistAsync(name, userId, guids, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(createdId))
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = "Failed to create Jellyfin playlist." });
+        }
+        return Ok(new
+        {
+            playlist_id = createdId,
+            playlist_name = name,
+            track_count = guids.Count,
+        });
     }
 
     private string? ResolveClientName()

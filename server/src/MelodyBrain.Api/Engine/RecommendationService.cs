@@ -705,9 +705,9 @@ public sealed class RecommendationService
             throw new RecommendationException("Cannot combine libraryOnly and excludeLibrary.");
         }
         var warnings = new List<string>();
-        var familiarity = request.LibraryOnly
-            ? 100
-            : (request.ExcludeLibrary ? 0 : (request.FamiliarityMix ?? 60));
+        var familiarity = request.ExcludeLibrary
+            ? 0
+            : (request.FamiliarityMix ?? (request.LibraryOnly ? 60 : 60));
         return new RequestOptions(
             Math.Clamp(request.Limit, 1, 500),
             Math.Clamp(request.Adventure, 0.0, 1.0),
@@ -910,6 +910,7 @@ public sealed class RecommendationService
                 UsePersonalization = options.UsePersonalization,
                 AllowRecent = options.AllowRecent,
                 LibrarySynced = options.Library.Count > 0,
+                LibraryOnly = options.LibraryOnly,
             });
         return reranked
             .Where(item => byId.ContainsKey(item.Track.TrackId))
@@ -919,6 +920,7 @@ public sealed class RecommendationService
                 Score = item.RawScore,
                 Reason = item.Reason,
                 InLibrary = item.InLibrary,
+                IsPlayedOrLiked = item.IsPlayedOrLiked,
                 Vector = byId[item.Track.TrackId].Vector,
             })
             .ToList();
@@ -992,7 +994,7 @@ public sealed class RecommendationService
         Func<IReadOnlyList<Candidate>> expand,
         RequestOptions options,
         List<string> warnings) =>
-        SelectWithFallback(initial, expand, options.Limit, warnings, options.FamiliarityMix, options.Library.Count > 0);
+        SelectWithFallback(initial, expand, options.Limit, warnings, options.FamiliarityMix, options.Library.Count > 0, options.LibraryOnly);
 
     private static List<RecommendationItem> SelectWithFallback(
         IReadOnlyList<Candidate> initial,
@@ -1000,7 +1002,8 @@ public sealed class RecommendationService
         int limit,
         List<string> warnings,
         int? familiarityMix = null,
-        bool librarySynced = false)
+        bool librarySynced = false,
+        bool libraryOnly = false)
     {
         List<RecommendationItem> PickDiverse(IReadOnlyList<Candidate> pool, int maxPerArtist, bool allowAdjacent)
         {
@@ -1014,8 +1017,12 @@ public sealed class RecommendationService
                 0,
                 limit);
             var freshQuota = limit - famQuota;
-            var famPool = pool.Where(c => c.InLibrary).ToList();
-            var freshPool = pool.Where(c => !c.InLibrary).ToList();
+            var famPool = libraryOnly
+                ? pool.Where(c => c.IsPlayedOrLiked).ToList()
+                : pool.Where(c => c.InLibrary).ToList();
+            var freshPool = libraryOnly
+                ? pool.Where(c => !c.IsPlayedOrLiked).ToList()
+                : pool.Where(c => !c.InLibrary).ToList();
             return SelectDiverseWithMix(famPool, freshPool, limit, famQuota, freshQuota, maxPerArtist, allowAdjacent);
         }
 
@@ -1539,6 +1546,7 @@ public sealed class RecommendationService
         public double Score { get; set; }
         public string Reason { get; set; } = "radio";
         public bool InLibrary { get; init; }
+        public bool IsPlayedOrLiked { get; set; }
         public sbyte[]? Vector { get; set; }
     }
 

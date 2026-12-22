@@ -150,34 +150,42 @@
               <div>
                 <span class="eyebrow">Playback</span>
                 <h2 class="feature-title">Smart Queue (Autoplay)</h2>
-                <p class="feature-desc">When playback nears the end of a queue in Finamp or Jellyfin Web or Desktop, add matching songs automatically.</p>
+                <p class="feature-desc">Automatically appends matching songs when your queue has 0 or 1 track left and the current song passes your trigger point. Works live on Jellyfin Web/Desktop and remote-controllable players; pauses automatically when Finamp drives its own Radio queue.</p>
               </div>
               <input type="checkbox" role="switch" id="ov-toggle-smart-queue" class="switch-input" aria-label="Toggle Smart Queue">
             </div>
             <div class="feature-card-foot">
-              <span id="ov-smart-queue-summary" class="muted small-text">Triggers at 50% · Adds 4 tracks</span>
+              <span id="ov-smart-queue-summary" class="muted small-text">Triggers when &lt;=1 track left (at 50% of last song) · Adds 4 tracks</span>
               <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-smart-queue" aria-expanded="false">Configure</button>
             </div>
             <form id="drawer-smart-queue" class="inline-drawer" hidden>
-              <div class="drawer-fields-3">
+              <div class="drawer-fields-2">
                 <div class="field-row">
-                  <label class="field-label" for="set-smart-queue-trigger">Trigger at</label>
+                  <label class="field-label" for="set-smart-queue-trigger">Trigger point in last song</label>
                   <div class="input-unit">
                     <input type="number" id="set-smart-queue-trigger" class="input" min="10" max="95" value="50">
-                    <span class="unit-label">%</span>
+                    <span class="unit-label">% played</span>
                   </div>
+                  <small class="muted">Triggers when 0 or 1 song remains in the queue and the current song passes this %.</small>
                 </div>
                 <div class="field-row">
-                  <label class="field-label" for="set-smart-queue-batch">Batch size</label>
+                  <label class="field-label" for="set-smart-queue-batch">Tracks to add</label>
                   <div class="input-unit">
                     <input type="number" id="set-smart-queue-batch" class="input" min="1" max="15" value="4">
                     <span class="unit-label">tracks</span>
                   </div>
+                  <small class="muted">Number of playable library tracks appended per trigger.</small>
                 </div>
-                <div class="field-row">
-                  <label class="field-label" for="set-smart-queue-fam">Familiarity <span id="set-smart-queue-fam-val" class="accent-text">50%</span></label>
-                  <input type="range" id="set-smart-queue-fam" class="slider" min="0" max="100" step="5" value="50">
+              </div>
+              <div class="field-row">
+                <label class="field-label" for="set-smart-queue-fam">Familiar vs fresh <span id="set-smart-queue-fam-val" class="accent-text">50%</span></label>
+                <input type="range" id="set-smart-queue-fam" class="slider" min="0" max="100" step="5" value="50">
+                <div class="slider-ticks">
+                  <span>0% Fresh / unplayed</span>
+                  <span>50% Balanced</span>
+                  <span>100% Familiar favorites</span>
                 </div>
+                <small class="muted">Live queues can only play tracks already in your library. Lower values pick more unplayed library tracks and freshly auto-downloaded discoveries (and prefetch more via MelodyBridge); higher values stick to favorites.</small>
               </div>
               <div class="drawer-actions">
                 <button type="submit" class="btn btn-primary btn-sm">Save Smart Queue</button>
@@ -190,12 +198,12 @@
               <div>
                 <span class="eyebrow">Playlists</span>
                 <h2 class="feature-title">Smart Shuffle</h2>
-                <p class="feature-desc">Inject recommended tracks between songs when shuffling a playlist, like Spotify Smart Shuffle (live on supported Jellyfin clients, or as a Smart Shuffle playlist for any player).</p>
+                <p class="feature-desc">Inject recommended tracks between songs when shuffling a playlist, like Spotify Smart Shuffle. Works live on remote-controllable Jellyfin players, or build Smart Shuffle playlists directly in the MelodyBrain UI for any player.</p>
               </div>
               <input type="checkbox" role="switch" id="ov-toggle-smart-shuffle" class="switch-input" aria-label="Toggle live Smart Shuffle">
             </div>
             <div class="feature-card-foot">
-              <span id="ov-smart-shuffle-summary" class="muted small-text">Every 3 tracks · 60% library mix</span>
+              <span id="ov-smart-shuffle-summary" class="muted small-text">Every 3 tracks · 60% familiar</span>
               <div class="btn-group">
                 <button type="button" id="ov-open-playlists-btn" class="btn btn-ghost btn-sm">Playlist Studio</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-smart-shuffle" aria-expanded="false">Configure</button>
@@ -211,10 +219,16 @@
                   </div>
                 </div>
                 <div class="field-row">
-                  <label class="field-label" for="set-smart-shuffle-fam">Familiarity <span id="set-smart-shuffle-fam-val" class="accent-text">60%</span></label>
+                  <label class="field-label" for="set-smart-shuffle-fam">Familiar vs fresh <span id="set-smart-shuffle-fam-val" class="accent-text">60%</span></label>
                   <input type="range" id="set-smart-shuffle-fam" class="slider" min="0" max="100" step="5" value="60">
+                  <div class="slider-ticks">
+                    <span>0% Fresh / unplayed</span>
+                    <span>50% Balanced</span>
+                    <span>100% Familiar favorites</span>
+                  </div>
                 </div>
               </div>
+              <small class="muted">Live injection picks playable tracks from your library, balancing favorites against unplayed or freshly downloaded picks while prefetching new discoveries via MelodyBridge.</small>
               <div class="drawer-actions">
                 <button type="submit" class="btn btn-primary btn-sm">Save Smart Shuffle</button>
               </div>
@@ -710,6 +724,7 @@
           <div class="card">
             <h2>Sync directly from ListenBrainz</h2>
             <p class="muted">Imports your ListenBrainz listening history with incremental pagination.</p>
+            <p class="muted small-text">Safe to enable alongside Jellyfin or Navidrome plugins. Plays from both sources are automatically deduplicated by track and timestamp.</p>
             <form id="lb-sync-form" class="form-stack">
               <div class="field-row">
                 <label class="field-label" for="lb-username">ListenBrainz username</label>
@@ -914,6 +929,14 @@
                     <li>Enable the plugin in Navidrome <strong>Settings &gt; Plugins</strong> and allow local HTTP access.</li>
                     <li>Paste your Hub URL and save. Symfonium and Tempus sonic similarity work automatically.</li>
                   </ol>
+                </div>
+
+                <div class="guide-box mt-12">
+                  <h3>Supported apps &amp; players</h3>
+                  <ul class="setup-steps">
+                    <li><strong>Native support (Finamp Desktop &amp; Mobile, Jellyfin Web/Desktop, Symfonium, Feishin, Tempus):</strong> Finamp Radio modes (<code>Similar</code>, <code>Continuous</code>, <code>Album Mix</code>) and Jellyfin <code>Instant Mix</code> / <code>More Like This</code> connect directly through the plugin (<code>/Items/*/InstantMix</code>, <code>/Albums/*/Similar</code>, <code>/AudioMuseAI/*</code>, and Navidrome OpenSubsonic <code>sonicSimilarity</code>).</li>
+                    <li><strong>Other apps without AudioMuse or sonic similarity:</strong> Players with Jellyfin remote queue control receive live Smart Queue and Smart Shuffle automatically. For apps that do not support AudioMuse or remote queue control at all, use the <strong>MelodyBrain UI</strong> (Playlists, Explore, Discover Weekly, Daily Mixes) to add recommendations directly into playlists that show up in every player.</li>
+                  </ul>
                 </div>
 
                 <h3 class="sub-heading">Connected servers</h3>
@@ -1156,6 +1179,14 @@
             <li>Enable the plugin in Navidrome <strong>Settings -> Plugins</strong> and allow local HTTP host permission.</li>
             <li>Paste your Hub URL (<code>http://melodybrain:8080</code> or <code>http://localhost:8080</code>) and Save. Enables Symfonium and Tempus sonic similarity automatically.</li>
           </ol>
+        </div>
+
+        <div class="guide-box mt-12">
+          <h3>Supported apps &amp; players</h3>
+          <ul class="setup-steps">
+            <li><strong>Native support:</strong> Finamp Desktop &amp; Mobile (Radio modes: Similar, Continuous, Album Mix), Jellyfin Web/Desktop (Instant Mix, More Like This, live Smart Queue/Shuffle), and Navidrome clients (Symfonium, Feishin, Tempus).</li>
+            <li><strong>Any other app:</strong> Apps without AudioMuse or sonic similarity still work through the <strong>MelodyBrain UI</strong> by generating Discover Weekly, Daily Mixes, Extended, and Smart Shuffle playlists directly on your server.</li>
+          </ul>
         </div>
 
         <div id="ob-connected-servers" class="import-status-box mt-12"></div>

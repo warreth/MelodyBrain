@@ -489,6 +489,7 @@ public sealed partial class AppConfigStore
         }
 
         InitializeHubTables(connection);
+        NormalizeAndDeduplicateListeningEvents(connection);
     }
 
     private SqliteConnection Open()
@@ -943,47 +944,395 @@ public sealed partial class AppConfigStore
         return result;
     }
 
+    public enum ListeningEventWriteResult
+    {
+        Inserted,
+        Upgraded,
+        Deduplicated,
+    }
+
+    private static string FormatUtc(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+    private static bool IsRichPluginSource(string? source) =>
+        !string.IsNullOrWhiteSpace(source)
+        && source.Trim().StartsWith("plugin", StringComparison.OrdinalIgnoreCase);
+
+    private static int CrossSourceWindowSeconds(int? durationA, int? durationB)
+    {
+        var dur = Math.Max(durationA ?? 0, durationB ?? 0);
+        if (dur <= 0)
+        {
+            return 360;
+        }
+        return Math.Clamp(dur + 120, 300, 600);
+    }
+
+    private static bool IsDuplicateListeningIdentity(
+        long? candTrackId,
+        string? candMbid,
+        string? candArtistKey,
+        string candTitle,
+        string? candServerItemId,
+        ListeningEventRecord incoming)
+    {
+        if (incoming.TrackId is { } inTid && candTrackId is { } exTid && inTid == exTid)
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(incoming.TrackMbid)
+            && !string.IsNullOrWhiteSpace(candMbid)
+            && string.Equals(incoming.TrackMbid.Trim(), candMbid.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(incoming.ServerItemId)
+            && !string.IsNullOrWhiteSpace(candServerItemId)
+            && !string.Equals(incoming.ServerItemId.Trim(), "history_upload", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(incoming.ServerItemId.Trim(), candServerItemId.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        var inArtistKey = string.IsNullOrWhiteSpace(incoming.ArtistKey)
+            ? TextNormalizer.PrimaryArtistKey(incoming.Artist)
+            : incoming.ArtistKey;
+        if (!string.IsNullOrWhiteSpace(inArtistKey)
+            && !string.IsNullOrWhiteSpace(candArtistKey)
+            && string.Equals(inArtistKey, candArtistKey, StringComparison.OrdinalIgnoreCase))
+        {
+            var inTitle = TextNormalizer.Normalize(incoming.Title);
+            var exTitle = TextNormalizer.Normalize(candTitle);
+            if (inTitle.Length > 0 && string.Equals(inTitle, exTitle, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static (long Id, string Source, string EventType)? TryFindDuplicateListeningEvent(
+        SqliteConnection connection,
+        SqliteTransaction? tx,
+        ListeningEventRecord incoming)
+    {
+        var maxWindow = TimeSpan.FromMinutes(10);
+        var fromUtc = FormatUtc(incoming.StartedAt.Subtract(maxWindow));
+        var toUtc = FormatUtc(incoming.StartedAt.Add(maxWindow));
+        var inArtistKey = string.IsNullOrWhiteSpace(incoming.ArtistKey)
+            ? TextNormalizer.PrimaryArtistKey(incoming.Artist)
+            : incoming.ArtistKey;
+        var inItemId = string.IsNullOrWhiteSpace(incoming.ServerItemId)
+                       || string.Equals(incoming.ServerItemId.Trim(), "history_upload", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : incoming.ServerItemId.Trim();
+
+        using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            SELECT id, track_id, track_mbid, server_item_id, artist_key, title,
+                   started_at, duration_seconds, source, event_type
+            FROM listening_events
+            WHERE started_at BETWEEN $from AND $to
+              AND (
+                ($trackId IS NOT NULL AND track_id = $trackId)
+                OR ($mbid IS NOT NULL AND track_mbid IS NOT NULL AND lower(track_mbid) = lower($mbid))
+                OR ($itemId IS NOT NULL AND server_item_id = $itemId)
+                OR ($artistKey <> '' AND artist_key = $artistKey)
+              )
+            ORDER BY started_at DESC
+            LIMIT 50
+            """;
+        command.Parameters.AddWithValue("$from", fromUtc);
+        command.Parameters.AddWithValue("$to", toUtc);
+        command.Parameters.AddWithValue("$trackId", (object?)incoming.TrackId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$mbid", string.IsNullOrWhiteSpace(incoming.TrackMbid) ? DBNull.Value : incoming.TrackMbid.Trim());
+        command.Parameters.AddWithValue("$itemId", (object?)inItemId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$artistKey", inArtistKey);
+
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var id = reader.GetInt64(0);
+            var candTrackId = reader.IsDBNull(1) ? (long?)null : reader.GetInt64(1);
+            var candMbid = reader.IsDBNull(2) ? null : reader.GetString(2);
+            var candItemId = reader.IsDBNull(3) ? null : reader.GetString(3);
+            var candArtistKey = reader.IsDBNull(4) ? null : reader.GetString(4);
+            var candTitle = reader.IsDBNull(5) ? string.Empty : reader.GetString(5);
+            var candStartedAt = ParseTime(reader.GetString(6));
+            var candDuration = reader.IsDBNull(7) ? (int?)null : reader.GetInt32(7);
+            var candSource = reader.IsDBNull(8) ? string.Empty : reader.GetString(8);
+            var candEventType = reader.IsDBNull(9) ? string.Empty : reader.GetString(9);
+
+            if (!IsDuplicateListeningIdentity(candTrackId, candMbid, candArtistKey, candTitle, candItemId, incoming))
+            {
+                continue;
+            }
+
+            var diffSeconds = Math.Abs((candStartedAt - incoming.StartedAt).TotalSeconds);
+            var sameSource = string.Equals(candSource, incoming.Source, StringComparison.OrdinalIgnoreCase);
+            var thresholdSeconds = sameSource ? 120 : CrossSourceWindowSeconds(candDuration, incoming.DurationSeconds);
+            if (diffSeconds <= thresholdSeconds)
+            {
+                return (id, candSource, candEventType);
+            }
+        }
+        return null;
+    }
+
+    public ListeningEventWriteResult RecordOrUpgradeListeningEvent(ListeningEventRecord item)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            var existing = TryFindDuplicateListeningEvent(connection, tx, item);
+            if (existing is { } match)
+            {
+                if (IsRichPluginSource(item.Source) && !IsRichPluginSource(match.Source))
+                {
+                    using var update = connection.CreateCommand();
+                    update.Transaction = tx;
+                    update.CommandText = """
+                        UPDATE listening_events
+                        SET server_user_id = coalesce($serverUserId, server_user_id),
+                            track_id = coalesce($trackId, track_id),
+                            track_mbid = coalesce($trackMbid, track_mbid),
+                            server_item_id = coalesce($serverItemId, server_item_id),
+                            started_at = $startedAt,
+                            ended_at = coalesce($endedAt, ended_at),
+                            listened_seconds = $listenedSeconds,
+                            duration_seconds = coalesce($durationSeconds, duration_seconds),
+                            completion_ratio = $completionRatio,
+                            event_type = $eventType,
+                            source = $source,
+                            artist_key = $artistKey,
+                            updated_at = $updatedAt
+                        WHERE id = $id
+                        """;
+                    update.Parameters.AddWithValue("$id", match.Id);
+                    update.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$trackId", (object?)item.TrackId ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$trackMbid", (object?)item.TrackMbid ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$serverItemId", (object?)item.ServerItemId ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$startedAt", FormatUtc(item.StartedAt));
+                    update.Parameters.AddWithValue("$endedAt", item.EndedAt is { } e ? FormatUtc(e) : DBNull.Value);
+                    update.Parameters.AddWithValue("$listenedSeconds", item.ListenedSeconds);
+                    update.Parameters.AddWithValue("$durationSeconds", (object?)item.DurationSeconds ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$completionRatio", item.CompletionRatio);
+                    update.Parameters.AddWithValue("$eventType", item.EventType);
+                    update.Parameters.AddWithValue("$source", item.Source);
+                    update.Parameters.AddWithValue(
+                        "$artistKey",
+                        string.IsNullOrWhiteSpace(item.ArtistKey)
+                            ? TextNormalizer.PrimaryArtistKey(item.Artist)
+                            : item.ArtistKey);
+                    update.Parameters.AddWithValue("$updatedAt", FormatUtc(DateTimeOffset.UtcNow));
+                    update.ExecuteNonQuery();
+                    tx.Commit();
+                    return ListeningEventWriteResult.Upgraded;
+                }
+                tx.Commit();
+                return ListeningEventWriteResult.Deduplicated;
+            }
+
+            InsertListeningEventCore(connection, tx, item);
+            tx.Commit();
+            return ListeningEventWriteResult.Inserted;
+        }
+    }
+
+    private static long InsertListeningEventCore(
+        SqliteConnection connection,
+        SqliteTransaction? tx,
+        ListeningEventRecord item)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            INSERT INTO listening_events(
+                server_user_id, track_id, track_mbid, server_item_id, artist, title,
+                started_at, ended_at, listened_seconds, duration_seconds,
+                completion_ratio, event_type, hour_of_day, day_of_week, source,
+                artist_key, created_at, updated_at)
+            VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
+                $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
+                $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
+                $artistKey, $createdAt, $createdAt);
+            SELECT last_insert_rowid();
+            """;
+        command.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$trackId", (object?)item.TrackId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$trackMbid", (object?)item.TrackMbid ?? DBNull.Value);
+        command.Parameters.AddWithValue("$serverItemId", (object?)item.ServerItemId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$artist", item.Artist);
+        command.Parameters.AddWithValue("$title", item.Title);
+        command.Parameters.AddWithValue("$startedAt", FormatUtc(item.StartedAt));
+        command.Parameters.AddWithValue("$endedAt", item.EndedAt is { } e ? FormatUtc(e) : DBNull.Value);
+        command.Parameters.AddWithValue("$listenedSeconds", item.ListenedSeconds);
+        command.Parameters.AddWithValue("$durationSeconds", (object?)item.DurationSeconds ?? DBNull.Value);
+        command.Parameters.AddWithValue("$completionRatio", item.CompletionRatio);
+        command.Parameters.AddWithValue("$eventType", item.EventType);
+        command.Parameters.AddWithValue("$hourOfDay", item.HourOfDay);
+        command.Parameters.AddWithValue("$dayOfWeek", item.DayOfWeek);
+        command.Parameters.AddWithValue("$source", item.Source);
+        command.Parameters.AddWithValue(
+            "$artistKey",
+            string.IsNullOrWhiteSpace(item.ArtistKey)
+                ? TextNormalizer.PrimaryArtistKey(item.Artist)
+                : item.ArtistKey);
+        command.Parameters.AddWithValue("$createdAt", FormatUtc(item.CreatedAt));
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
     public long AddListeningEvent(ListeningEventRecord item)
     {
         lock (_writeGate)
         {
             using var connection = Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                INSERT INTO listening_events(
-                    server_user_id, track_id, track_mbid, server_item_id, artist, title,
-                    started_at, ended_at, listened_seconds, duration_seconds,
-                    completion_ratio, event_type, hour_of_day, day_of_week, source,
-                    artist_key, created_at, updated_at)
-                VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
-                    $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
-                    $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
-                    $artistKey, $createdAt, $createdAt);
-                SELECT last_insert_rowid();
-                """;
-            command.Parameters.AddWithValue("$serverUserId", (object?)item.ServerUserId ?? DBNull.Value);
-            command.Parameters.AddWithValue("$trackId", (object?)item.TrackId ?? DBNull.Value);
-            command.Parameters.AddWithValue("$trackMbid", (object?)item.TrackMbid ?? DBNull.Value);
-            command.Parameters.AddWithValue("$serverItemId", (object?)item.ServerItemId ?? DBNull.Value);
-            command.Parameters.AddWithValue("$artist", item.Artist);
-            command.Parameters.AddWithValue("$title", item.Title);
-            command.Parameters.AddWithValue("$startedAt", item.StartedAt.ToString("O"));
-            command.Parameters.AddWithValue("$endedAt", item.EndedAt?.ToString("O") ?? (object)DBNull.Value);
-            command.Parameters.AddWithValue("$listenedSeconds", item.ListenedSeconds);
-            command.Parameters.AddWithValue("$durationSeconds", (object?)item.DurationSeconds ?? DBNull.Value);
-            command.Parameters.AddWithValue("$completionRatio", item.CompletionRatio);
-            command.Parameters.AddWithValue("$eventType", item.EventType);
-            command.Parameters.AddWithValue("$hourOfDay", item.HourOfDay);
-            command.Parameters.AddWithValue("$dayOfWeek", item.DayOfWeek);
-            command.Parameters.AddWithValue("$source", item.Source);
-            command.Parameters.AddWithValue(
-                "$artistKey",
-                string.IsNullOrWhiteSpace(item.ArtistKey)
-                    ? TextNormalizer.PrimaryArtistKey(item.Artist)
-                    : item.ArtistKey);
-            command.Parameters.AddWithValue("$createdAt", item.CreatedAt.ToString("O"));
-            return Convert.ToInt64(command.ExecuteScalar());
+            return InsertListeningEventCore(connection, tx: null, item);
         }
+    }
+
+    private void NormalizeAndDeduplicateListeningEvents(SqliteConnection connection)
+    {
+        using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "SELECT value FROM settings WHERE key = 'listening_dedup_v1'";
+            if (string.Equals(check.ExecuteScalar() as string, "1", StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        using var tx = connection.BeginTransaction();
+        var rows = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string Title, DateTimeOffset StartedAt, string RawStartedAt, DateTimeOffset? EndedAt, string? RawEndedAt, int? DurationSeconds, string Source)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = """
+                SELECT id, track_id, track_mbid, artist_key, title, started_at, ended_at, duration_seconds, source
+                FROM listening_events
+                """;
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                var rawStart = reader.GetString(5);
+                var rawEnd = reader.IsDBNull(6) ? null : reader.GetString(6);
+                rows.Add((
+                    reader.GetInt64(0),
+                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                    reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                    ParseTime(rawStart),
+                    rawStart,
+                    rawEnd is null ? null : ParseTime(rawEnd),
+                    rawEnd,
+                    reader.IsDBNull(7) ? null : reader.GetInt32(7),
+                    reader.IsDBNull(8) ? string.Empty : reader.GetString(8)));
+            }
+        }
+
+        var utcUpdates = new List<(long Id, string StartedUtc, string? EndedUtc)>();
+        foreach (var row in rows)
+        {
+            var startUtc = FormatUtc(row.StartedAt);
+            var endUtc = row.EndedAt is { } e ? FormatUtc(e) : null;
+            if (!string.Equals(row.RawStartedAt, startUtc, StringComparison.Ordinal)
+                || !string.Equals(row.RawEndedAt, endUtc, StringComparison.Ordinal))
+            {
+                utcUpdates.Add((row.Id, startUtc, endUtc));
+            }
+        }
+
+        if (utcUpdates.Count > 0)
+        {
+            using var upd = connection.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = "UPDATE listening_events SET started_at = $start, ended_at = $end WHERE id = $id";
+            var pStart = upd.Parameters.Add("$start", SqliteType.Text);
+            var pEnd = upd.Parameters.Add("$end", SqliteType.Text);
+            var pId = upd.Parameters.Add("$id", SqliteType.Integer);
+            foreach (var u in utcUpdates)
+            {
+                pId.Value = u.Id;
+                pStart.Value = u.StartedUtc;
+                pEnd.Value = (object?)u.EndedUtc ?? DBNull.Value;
+                upd.ExecuteNonQuery();
+            }
+        }
+
+        var ordered = rows.OrderBy(r => r.StartedAt).ThenByDescending(r => IsRichPluginSource(r.Source)).ThenBy(r => r.Id).ToList();
+        var kept = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string NormTitle, DateTimeOffset StartedAt, int? DurationSeconds, string Source)>();
+        var deleteIds = new HashSet<long>();
+        foreach (var row in ordered)
+        {
+            var normTitle = TextNormalizer.Normalize(row.Title);
+            var duplicateIdx = -1;
+            for (var i = kept.Count - 1; i >= 0; i--)
+            {
+                var prev = kept[i];
+                var diff = (row.StartedAt - prev.StartedAt).TotalSeconds;
+                if (diff > 600)
+                {
+                    break;
+                }
+                if (string.Equals(prev.Source, row.Source, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var sameId = (row.TrackId is { } tid && prev.TrackId is { } ptid && tid == ptid)
+                             || (!string.IsNullOrWhiteSpace(row.Mbid) && !string.IsNullOrWhiteSpace(prev.Mbid) && string.Equals(row.Mbid.Trim(), prev.Mbid.Trim(), StringComparison.OrdinalIgnoreCase))
+                             || (!string.IsNullOrWhiteSpace(row.ArtistKey) && string.Equals(row.ArtistKey, prev.ArtistKey, StringComparison.OrdinalIgnoreCase) && normTitle.Length > 0 && string.Equals(normTitle, prev.NormTitle, StringComparison.Ordinal));
+                if (sameId && diff <= CrossSourceWindowSeconds(prev.DurationSeconds, row.DurationSeconds))
+                {
+                    duplicateIdx = i;
+                    break;
+                }
+            }
+
+            if (duplicateIdx >= 0)
+            {
+                var prev = kept[duplicateIdx];
+                if (IsRichPluginSource(row.Source) && !IsRichPluginSource(prev.Source))
+                {
+                    deleteIds.Add(prev.Id);
+                    kept[duplicateIdx] = (row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source);
+                }
+                else
+                {
+                    deleteIds.Add(row.Id);
+                }
+            }
+            else
+            {
+                kept.Add((row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source));
+            }
+        }
+
+        if (deleteIds.Count > 0)
+        {
+            using var del = connection.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM listening_events WHERE id = $id";
+            var pId = del.Parameters.Add("$id", SqliteType.Integer);
+            foreach (var id in deleteIds)
+            {
+                pId.Value = id;
+                del.ExecuteNonQuery();
+            }
+        }
+
+        using (var mark = connection.CreateCommand())
+        {
+            mark.Transaction = tx;
+            mark.CommandText = """
+                INSERT INTO settings(key, value) VALUES ('listening_dedup_v1', '1')
+                ON CONFLICT(key) DO UPDATE SET value = '1'
+                """;
+            mark.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     public void UpdateListeningEvent(
@@ -1007,11 +1356,11 @@ public sealed partial class AppConfigStore
                 WHERE id = $id
                 """;
             command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$endedAt", endedAt.ToString("O"));
+            command.Parameters.AddWithValue("$endedAt", FormatUtc(endedAt));
             command.Parameters.AddWithValue("$listenedSeconds", Math.Max(0, listenedSeconds));
             command.Parameters.AddWithValue("$completionRatio", Math.Clamp(completionRatio, 0, 1));
             command.Parameters.AddWithValue("$eventType", eventType);
-            command.Parameters.AddWithValue("$updatedAt", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$updatedAt", FormatUtc(DateTimeOffset.UtcNow));
             command.ExecuteNonQuery();
         }
     }
@@ -1044,7 +1393,7 @@ public sealed partial class AppConfigStore
             ORDER BY started_at DESC
             LIMIT $limit
             """;
-        command.Parameters.AddWithValue("$since", since?.ToString("O") ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$since", since is { } s ? FormatUtc(s) : DBNull.Value);
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
         using var reader = command.ExecuteReader();
         var rows = new List<ListeningEventRecord>();
@@ -1090,8 +1439,8 @@ public sealed partial class AppConfigStore
             LIMIT 1
             """;
         command.Parameters.AddWithValue("$item", serverItemId);
-        command.Parameters.AddWithValue("$from", at.Subtract(window).ToString("O"));
-        command.Parameters.AddWithValue("$to", at.Add(window).ToString("O"));
+        command.Parameters.AddWithValue("$from", FormatUtc(at.Subtract(window)));
+        command.Parameters.AddWithValue("$to", FormatUtc(at.Add(window)));
         command.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
         return command.ExecuteScalar() is not null;
     }
@@ -1107,8 +1456,8 @@ public sealed partial class AppConfigStore
             LIMIT 1
             """;
         command.Parameters.AddWithValue("$track", trackId);
-        command.Parameters.AddWithValue("$from", at.Subtract(window).ToString("O"));
-        command.Parameters.AddWithValue("$to", at.Add(window).ToString("O"));
+        command.Parameters.AddWithValue("$from", FormatUtc(at.Subtract(window)));
+        command.Parameters.AddWithValue("$to", FormatUtc(at.Add(window)));
         return command.ExecuteScalar() is not null;
     }
 
@@ -1160,14 +1509,14 @@ public sealed partial class AppConfigStore
                                               listening_aggregates.track_mbid),
                         artist = excluded.artist
                     """;
-                aggregate.Parameters.AddWithValue("$before", before.ToString("O"));
+                aggregate.Parameters.AddWithValue("$before", FormatUtc(before));
                 aggregate.ExecuteNonQuery();
             }
             using (var delete = connection.CreateCommand())
             {
                 delete.Transaction = transaction;
                 delete.CommandText = "DELETE FROM listening_events WHERE started_at < $before";
-                delete.Parameters.AddWithValue("$before", before.ToString("O"));
+                delete.Parameters.AddWithValue("$before", FormatUtc(before));
                 var removed = delete.ExecuteNonQuery();
                 transaction.Commit();
                 return removed;

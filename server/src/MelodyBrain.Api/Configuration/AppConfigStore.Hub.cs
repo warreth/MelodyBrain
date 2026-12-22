@@ -1406,90 +1406,34 @@ public sealed partial class AppConfigStore
             using var connection = Open();
             using var tx = connection.BeginTransaction();
 
-            using var dedupCmd = connection.CreateCommand();
-            dedupCmd.Transaction = tx;
-            dedupCmd.CommandText = """
-                SELECT 1 FROM listening_events
-                WHERE track_id = $track AND started_at BETWEEN $from AND $to
-                LIMIT 1
-                """;
-            var pDedupTrack = dedupCmd.Parameters.Add("$track", SqliteType.Integer);
-            var pDedupFrom = dedupCmd.Parameters.Add("$from", SqliteType.Text);
-            var pDedupTo = dedupCmd.Parameters.Add("$to", SqliteType.Text);
-
-            using var insertCmd = connection.CreateCommand();
-            insertCmd.Transaction = tx;
-            insertCmd.CommandText = """
-                INSERT INTO listening_events(
-                    server_user_id, track_id, track_mbid, server_item_id, artist, title,
-                    started_at, ended_at, listened_seconds, duration_seconds,
-                    completion_ratio, event_type, hour_of_day, day_of_week, source,
-                    artist_key, created_at, updated_at)
-                VALUES ($serverUserId, $trackId, $trackMbid, $serverItemId, $artist, $title,
-                    $startedAt, $endedAt, $listenedSeconds, $durationSeconds,
-                    $completionRatio, $eventType, $hourOfDay, $dayOfWeek, $source,
-                    $artistKey, $createdAt, $createdAt)
-                """;
-            var pUser = insertCmd.Parameters.Add("$serverUserId", SqliteType.Text);
-            var pTrack = insertCmd.Parameters.Add("$trackId", SqliteType.Integer);
-            var pMbid = insertCmd.Parameters.Add("$trackMbid", SqliteType.Text);
-            var pItemId = insertCmd.Parameters.Add("$serverItemId", SqliteType.Text);
-            var pArtist = insertCmd.Parameters.Add("$artist", SqliteType.Text);
-            var pTitle = insertCmd.Parameters.Add("$title", SqliteType.Text);
-            var pStarted = insertCmd.Parameters.Add("$startedAt", SqliteType.Text);
-            var pEnded = insertCmd.Parameters.Add("$endedAt", SqliteType.Text);
-            var pListened = insertCmd.Parameters.Add("$listenedSeconds", SqliteType.Integer);
-            var pDuration = insertCmd.Parameters.Add("$durationSeconds", SqliteType.Integer);
-            var pRatio = insertCmd.Parameters.Add("$completionRatio", SqliteType.Real);
-            var pEvent = insertCmd.Parameters.Add("$eventType", SqliteType.Text);
-            var pHour = insertCmd.Parameters.Add("$hourOfDay", SqliteType.Integer);
-            var pDow = insertCmd.Parameters.Add("$dayOfWeek", SqliteType.Integer);
-            var pSource = insertCmd.Parameters.Add("$source", SqliteType.Text);
-            var pArtistKey = insertCmd.Parameters.Add("$artistKey", SqliteType.Text);
-            var pCreated = insertCmd.Parameters.Add("$createdAt", SqliteType.Text);
-
             var inserted = 0;
-            var batchSeen = new HashSet<(long TrackId, long WindowBucket)>();
-            var window = TimeSpan.FromMinutes(2);
+            var batchSeenTrack = new HashSet<(long TrackId, long WindowBucket)>();
+            var batchSeenTitle = new HashSet<(string ArtistKey, string NormTitle, long WindowBucket)>();
             foreach (var item in items)
             {
                 if (item.TrackId is not { } trackId)
                 {
                     continue;
                 }
-                var bucket = item.StartedAt.ToUnixTimeSeconds() / 120;
-                if (!batchSeen.Add((trackId, bucket)))
+                var artistKey = string.IsNullOrWhiteSpace(item.ArtistKey)
+                    ? TextNormalizer.PrimaryArtistKey(item.Artist)
+                    : item.ArtistKey;
+                var normTitle = TextNormalizer.Normalize(item.Title);
+                var bucket = item.StartedAt.ToUniversalTime().ToUnixTimeSeconds() / 120;
+                if (!batchSeenTrack.Add((trackId, bucket)))
                 {
                     continue;
                 }
-                pDedupTrack.Value = trackId;
-                pDedupFrom.Value = item.StartedAt.Subtract(window).ToString("O", CultureInfo.InvariantCulture);
-                pDedupTo.Value = item.StartedAt.Add(window).ToString("O", CultureInfo.InvariantCulture);
-                if (dedupCmd.ExecuteScalar() is not null)
+                if (artistKey.Length > 0 && normTitle.Length > 0 && !batchSeenTitle.Add((artistKey, normTitle, bucket)))
+                {
+                    continue;
+                }
+                if (TryFindDuplicateListeningEvent(connection, tx, item) is not null)
                 {
                     continue;
                 }
 
-                pUser.Value = (object?)item.ServerUserId ?? DBNull.Value;
-                pTrack.Value = trackId;
-                pMbid.Value = (object?)item.TrackMbid ?? DBNull.Value;
-                pItemId.Value = (object?)item.ServerItemId ?? DBNull.Value;
-                pArtist.Value = item.Artist;
-                pTitle.Value = item.Title;
-                pStarted.Value = item.StartedAt.ToString("O", CultureInfo.InvariantCulture);
-                pEnded.Value = item.EndedAt?.ToString("O", CultureInfo.InvariantCulture) ?? (object)DBNull.Value;
-                pListened.Value = item.ListenedSeconds;
-                pDuration.Value = (object?)item.DurationSeconds ?? DBNull.Value;
-                pRatio.Value = item.CompletionRatio;
-                pEvent.Value = item.EventType;
-                pHour.Value = item.HourOfDay;
-                pDow.Value = item.DayOfWeek;
-                pSource.Value = item.Source;
-                pArtistKey.Value = string.IsNullOrWhiteSpace(item.ArtistKey)
-                    ? TextNormalizer.PrimaryArtistKey(item.Artist)
-                    : item.ArtistKey;
-                pCreated.Value = item.CreatedAt.ToString("O", CultureInfo.InvariantCulture);
-                insertCmd.ExecuteNonQuery();
+                InsertListeningEventCore(connection, tx, item);
                 inserted++;
             }
             tx.Commit();

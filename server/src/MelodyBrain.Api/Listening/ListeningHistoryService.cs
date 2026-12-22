@@ -75,17 +75,13 @@ public sealed class ListeningHistoryService
         {
             return false;
         }
-        if (_config.HasTrackEventNear(track.TrackId, playedAt, TimeSpan.FromMinutes(2)))
-        {
-            return false;
-        }
         var local = playedAt.ToLocalTime();
         var duration = durationSeconds ?? 0;
         var listened = Math.Max(0, listenedSeconds);
         var resolvedArtist = string.IsNullOrWhiteSpace(track.ArtistName)
             ? artist
             : track.ArtistName;
-        _config.AddListeningEvent(new ListeningEventRecord
+        var writeResult = _config.RecordOrUpgradeListeningEvent(new ListeningEventRecord
         {
             ServerUserId = serverUserId,
             TrackId = track.TrackId,
@@ -105,8 +101,12 @@ public sealed class ListeningHistoryService
             Source = source,
             CreatedAt = DateTimeOffset.UtcNow,
         });
-        InvalidateProfileCache();
-        return true;
+        if (writeResult == AppConfigStore.ListeningEventWriteResult.Inserted)
+        {
+            InvalidateProfileCache();
+            return true;
+        }
+        return false;
     }
 
     public int RecordSyncedPlaysBatch(

@@ -315,6 +315,15 @@ function renderActivityCards(container, items, { compact = false } = {}) {
 
     if (Array.isArray(ev.tracks) && ev.tracks.length > 0) {
       const tracksWrap = el('div', 'activity-tracks');
+      const statusLabels = {
+        in_library: 'In library',
+        queued: 'Queued to download',
+        downloading: 'Downloading',
+        downloaded: 'Downloaded',
+        recommended: 'New discovery',
+        injected: 'Added to queue',
+        failed: 'Failed',
+      };
       for (const tr of ev.tracks) {
         const trRow = el('div', 'activity-track-pill-row');
         trRow.appendChild(el('span', 'activity-track-name', `${tr.artist} - ${tr.title}`));
@@ -322,7 +331,8 @@ function renderActivityCards(container, items, { compact = false } = {}) {
           : tr.status === 'queued' || tr.status === 'downloading' ? 'pill-warn'
             : tr.status === 'downloaded' || tr.status === 'in_library' || tr.status === 'injected' ? 'pill-ok'
               : 'pill-muted';
-        trRow.appendChild(el('span', `pill ${stClass}`, tr.status));
+        const stLabel = statusLabels[tr.status] || tr.status;
+        trRow.appendChild(el('span', `pill ${stClass}`, stLabel));
         tracksWrap.appendChild(trRow);
       }
       card.appendChild(tracksWrap);
@@ -493,7 +503,7 @@ function renderOverviewFeatures() {
   if ($('ov-toggle-smart-queue')) $('ov-toggle-smart-queue').checked = Boolean(s.smartQueueEnabled);
   if ($('ov-smart-queue-summary')) {
     $('ov-smart-queue-summary').textContent = s.smartQueueEnabled
-      ? `Active · Adds ${s.smartQueueBatchSize} songs at ${s.smartQueueTriggerPercent}% (${s.smartQueueFamiliarityMix}% familiar)`
+      ? `Active · Adds ${s.smartQueueBatchSize} tracks when <=1 left (at ${s.smartQueueTriggerPercent}% of last song · ${s.smartQueueFamiliarityMix}% familiar)`
       : 'Off · Toggle on to add songs near the end of Jellyfin playback';
   }
 

@@ -13,7 +13,7 @@ Thin Jellyfin 12.4 plugin that connects Jellyfin to your local MelodyBrain Hub A
 - **Debounced Read-Only Sync**: Pushes audio item metadata, playlists, and favorites on scheduled tasks and debounced library updates. Never writes files to disk and never calls Jellyfin library refresh APIs.
 - **Safe Playlist Extend, Smart Shuffle & Undo**: Applies queued changes from MelodyBrain's Web UI and exposes direct **Extend playlist**, **Smart shuffle**, and **Undo** actions in Dashboard (**Plugins -> MelodyBrain**) and via `/MelodyBrain/*` plugin API routes.
 - **Optional Web UI Action Script**: Serves a lightweight client helper at `/MelodyBrain/web/melodybrain-jellyfin.js` compatible with Jellyfin File Transformation. All playlist tools also work out of the box from the plugin's Dashboard settings page with zero Web UI injection.
-- **No Core Mutation**: Jellyfin 12.4 still has no official third-party Instant Mix plugin hook. The plugin exposes recommendations through `/MelodyBrain/similar` and playlist actions in Dashboard and the Web UI, without reflection or changes to Jellyfin assemblies.
+- **Native Finamp, Jellyfin Web, and AudioMuse-AI Support**: Intercepts `/Items/*/InstantMix` (returning the seed track first for Finamp and Jellyfin Web) and `/Albums/*/Similar` (for Finamp Album Mix), registers `ILocalSimilarItemsProvider` for Jellyfin's **More Like This** row, and serves `/AudioMuseAI/*` compatibility routes (`health`, `info`, `similar_tracks`, `similar_artists`, `search_tracks`, `find_path`, `max_distance`, `playlists`, `create_playlist`) without reflection or changes to Jellyfin assemblies. Server-side Smart Queue automatically pauses for 45 minutes when a client queries recommendations directly.
 
 ## Install From The Plugin Repository
 

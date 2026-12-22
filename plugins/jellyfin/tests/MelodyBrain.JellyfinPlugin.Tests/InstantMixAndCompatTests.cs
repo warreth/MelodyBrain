@@ -18,9 +18,13 @@ public sealed class InstantMixAndCompatTests
     {
         public Dictionary<Guid, JellyfinAudioTrack> Tracks { get; } = new();
         public Dictionary<Guid, IReadOnlyList<HubSeedInput>> ContainerSeeds { get; } = new();
+        public Dictionary<Guid, string> Artists { get; } = new();
         public HashSet<Guid> DeniedForUser { get; } = new();
         public Guid LastSeedsUserId { get; private set; }
         public Guid LastResultUserId { get; private set; }
+        public InstantMixDtoRequest? LastDtoRequest { get; private set; }
+        public Guid LastSimilarAlbumSeed { get; private set; }
+        public List<Guid> LastSimilarAlbumTrackIds { get; } = new();
 
         public IReadOnlyList<HubSeedInput> ResolveMixSeeds(Guid itemId, Guid userId)
         {
@@ -53,8 +57,12 @@ public sealed class InstantMixAndCompatTests
         }
 
         public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId)
+            => BuildInstantMixResult(trackIds, userId, null);
+
+        public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId, InstantMixDtoRequest? dtoRequest)
         {
             LastResultUserId = userId;
+            LastDtoRequest = dtoRequest;
             var items = ResolveTracksByIds(trackIds, userId)
                 .Select(t => new BaseItemDto
                 {
@@ -68,6 +76,47 @@ public sealed class InstantMixAndCompatTests
                 ? null
                 : new QueryResult<BaseItemDto>(items);
         }
+
+        public bool IsAudioTrack(Guid itemId, Guid userId) => GetAuthorizedTrack(itemId, userId) is not null;
+
+        public object? BuildSimilarAlbumsResult(
+            Guid seedAlbumId,
+            IEnumerable<Guid> similarTrackIds,
+            Guid userId,
+            int limit,
+            IReadOnlyCollection<Guid>? excludeArtistIds,
+            InstantMixDtoRequest? dtoRequest)
+        {
+            LastSimilarAlbumSeed = seedAlbumId;
+            LastDtoRequest = dtoRequest;
+            LastSimilarAlbumTrackIds.Clear();
+            LastSimilarAlbumTrackIds.AddRange(similarTrackIds);
+            var albumId = Guid.NewGuid();
+            return new QueryResult<BaseItemDto>(
+            [
+                new BaseItemDto
+                {
+                    Id = albumId,
+                    Name = "Similar Album Result",
+                    Type = BaseItemKind.MusicAlbum,
+                },
+            ]);
+        }
+
+        public IReadOnlyList<JellyfinAudioTrack> SearchAuthorizedTracks(string query, Guid userId, int limit)
+            => Tracks.Values
+                .Where(t => !DeniedForUser.Contains(t.Id)
+                            && ($"{t.Artist} {t.Name}").Contains(query, StringComparison.OrdinalIgnoreCase))
+                .Take(limit)
+                .ToList();
+
+        public Guid? TryFindArtistIdByName(string artistName, Guid userId)
+            => Artists.FirstOrDefault(kv => string.Equals(kv.Value, artistName, StringComparison.OrdinalIgnoreCase)).Key is { } id && id != Guid.Empty
+                ? id
+                : null;
+
+        public string? TryGetArtistNameById(Guid artistId, Guid userId)
+            => Artists.TryGetValue(artistId, out var name) ? name : null;
     }
 
     private sealed class StubCompatClient : IMelodyBrainClient
@@ -154,9 +203,11 @@ public sealed class InstantMixAndCompatTests
         Assert.Equal(200, ctx.Response.StatusCode);
         ctx.Response.Body.Position = 0;
         using var doc = await JsonDocument.ParseAsync(ctx.Response.Body);
-        Assert.Equal(2, doc.RootElement.GetProperty("TotalRecordCount").GetInt32());
+        Assert.Equal(3, doc.RootElement.GetProperty("TotalRecordCount").GetInt32());
         Assert.Equal("Audio", doc.RootElement.GetProperty("Items")[0].GetProperty("Type").GetString());
-        Assert.Equal(rec1.ToString("N"), doc.RootElement.GetProperty("Items")[0].GetProperty("Id").GetString());
+        Assert.Equal(seedId.ToString("N"), doc.RootElement.GetProperty("Items")[0].GetProperty("Id").GetString());
+        Assert.Equal(rec1.ToString("N"), doc.RootElement.GetProperty("Items")[1].GetProperty("Id").GetString());
+        Assert.Equal(rec2.ToString("N"), doc.RootElement.GetProperty("Items")[2].GetProperty("Id").GetString());
         Assert.True(client.SimilarCalls[0].LibraryOnly);
 
         // Legacy /Users/{userId}/Items/{itemId}/InstantMix route is also intercepted.
@@ -239,9 +290,12 @@ public sealed class InstantMixAndCompatTests
         // /AudioMuseAI/info
         var infoOk = Assert.IsType<OkObjectResult>(controller.Info().Result);
         var info = Assert.IsType<AudioMuseCompatController.CompatInfoResponse>(infoOk.Value);
-        Assert.Equal(6, info.AvailableEndpoints.Length);
+        Assert.Equal(9, info.AvailableEndpoints.Length);
         Assert.Contains("GET /AudioMuseAI/similar_artists", info.AvailableEndpoints);
         Assert.Contains("GET /AudioMuseAI/search_tracks", info.AvailableEndpoints);
+        Assert.Contains("GET /AudioMuseAI/max_distance", info.AvailableEndpoints);
+        Assert.Contains("GET /AudioMuseAI/playlists", info.AvailableEndpoints);
+        Assert.Contains("POST /AudioMuseAI/create_playlist", info.AvailableEndpoints);
 
         // /AudioMuseAI/health
         Assert.IsType<OkResult>(await controller.Health(CancellationToken.None));
@@ -381,6 +435,176 @@ public sealed class InstantMixAndCompatTests
         Assert.NotNull(second.Value);
         Assert.Contains(s2.ToString("N"), client.SimilarCalls[1].ExcludeServerItemIds!);
         Assert.Contains(s3.ToString("N"), client.SimilarCalls[1].ExcludeServerItemIds!);
+    }
+
+    [Fact]
+    public async Task FinampRadioModes_InstantMixAndSimilarAlbums_ForwardDtoOptionsAndSuppressDoubleQueue()
+    {
+        var userId = Guid.NewGuid();
+        var seedTrack = Guid.NewGuid();
+        var seedAlbum = Guid.NewGuid();
+        var rec1 = Guid.NewGuid();
+        var rec2 = Guid.NewGuid();
+
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[seedTrack] = new JellyfinAudioTrack(seedTrack, "Two Princes", "Spin Doctors", "Pocket Full of Kryptonite", 1991, 256, null);
+        resolver.Tracks[rec1] = new JellyfinAudioTrack(rec1, "Under the Bridge", "Red Hot Chili Peppers", "Blood Sugar Sex Magik", 1991, 264, null);
+        resolver.Tracks[rec2] = new JellyfinAudioTrack(rec2, "What's Up", "4 Non Blondes", "Bigger, Better, Faster, More!", 1992, 295, null);
+        resolver.ContainerSeeds[seedAlbum] = [new HubSeedInput { ServerItemId = seedTrack.ToString("N"), Artist = "Spin Doctors", Title = "Two Princes" }];
+
+        var client = new StubCompatClient
+        {
+            SimilarToReturn = new HubSimilarResponse
+            {
+                Items =
+                [
+                    new HubRecommendItem { ServerItemId = rec1.ToString("N"), ArtistName = "Red Hot Chili Peppers", Title = "Under the Bridge", Score = 0.90 },
+                    new HubRecommendItem { ServerItemId = rec2.ToString("N"), ArtistName = "4 Non Blondes", Title = "What's Up", Score = 0.85 },
+                ],
+            },
+        };
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            new NoopSessionControl(),
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+        var cfg = new PluginConfiguration { EnableInstantMix = true, ServerId = "jf-finamp" };
+        var middleware = new InstantMixMiddleware(_ => Task.CompletedTask, NullLogger<InstantMixMiddleware>.Instance);
+
+        // Finamp Similar/Continuous Radio request
+        var mixCtx = new DefaultHttpContext();
+        mixCtx.Request.Method = "GET";
+        mixCtx.Request.Path = $"/Items/{seedTrack:N}/InstantMix";
+        mixCtx.Request.QueryString = new QueryString($"?userId={userId:N}&limit=10&enableImages=true&enableImageTypes=Primary,Disc,Thumb,Art");
+        mixCtx.Request.Headers["X-Emby-Client"] = "Finamp";
+        mixCtx.Request.Headers["X-Emby-Device-Id"] = "finamp-desktop-1";
+        mixCtx.User = AuthUser(userId);
+        mixCtx.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(mixCtx, client, resolver, () => cfg, orchestrator);
+
+        Assert.Equal(200, mixCtx.Response.StatusCode);
+        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "finamp-desktop-1", "Finamp"));
+        Assert.NotNull(resolver.LastDtoRequest);
+        Assert.True(resolver.LastDtoRequest!.EnableImages);
+        Assert.Contains(MediaBrowser.Model.Entities.ImageType.Primary, resolver.LastDtoRequest.ImageTypes!);
+        Assert.Contains(MediaBrowser.Model.Entities.ImageType.Disc, resolver.LastDtoRequest.ImageTypes!);
+        Assert.Equal(3, client.SimilarCalls[0].PrefetchMissingCount);
+
+        mixCtx.Response.Body.Position = 0;
+        using var mixDoc = await JsonDocument.ParseAsync(mixCtx.Response.Body);
+        Assert.Equal(seedTrack.ToString("N"), mixDoc.RootElement.GetProperty("Items")[0].GetProperty("Id").GetString());
+        Assert.Equal(rec1.ToString("N"), mixDoc.RootElement.GetProperty("Items")[1].GetProperty("Id").GetString());
+
+        // Subsequent Continuous Radio call excludes previously recommended tracks.
+        var contCtx = new DefaultHttpContext();
+        contCtx.Request.Method = "GET";
+        contCtx.Request.Path = $"/Items/{rec2:N}/InstantMix";
+        contCtx.Request.QueryString = new QueryString($"?userId={userId:N}&limit=10");
+        contCtx.Request.Headers["X-Emby-Client"] = "Finamp";
+        contCtx.Request.Headers["X-Emby-Device-Id"] = "finamp-desktop-1";
+        contCtx.User = AuthUser(userId);
+        contCtx.Response.Body = new MemoryStream();
+        await middleware.InvokeAsync(contCtx, client, resolver, () => cfg, orchestrator);
+        Assert.Contains(rec1.ToString("N"), client.SimilarCalls[1].ExcludeServerItemIds!);
+
+        // Finamp Album Mix: GET /Albums/{albumId}/Similar
+        var albCtx = new DefaultHttpContext();
+        albCtx.Request.Method = "GET";
+        albCtx.Request.Path = $"/Albums/{seedAlbum:N}/Similar";
+        albCtx.Request.QueryString = new QueryString($"?userId={userId:N}&limit=5");
+        albCtx.User = AuthUser(userId);
+        albCtx.Response.Body = new MemoryStream();
+        await middleware.InvokeAsync(albCtx, client, resolver, () => cfg, orchestrator);
+        Assert.Equal(200, albCtx.Response.StatusCode);
+        Assert.Equal(seedAlbum, resolver.LastSimilarAlbumSeed);
+        Assert.Contains(rec1, resolver.LastSimilarAlbumTrackIds);
+    }
+
+    [Fact]
+    public async Task AudioMuseCompat_SupportsTitleArtistArtistIdMaxDistanceAndPlaylists()
+    {
+        var userId = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var s2 = Guid.NewGuid();
+        var artistId = Guid.NewGuid();
+        var kavinskyId = Guid.NewGuid();
+        var plId = Guid.NewGuid();
+
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[s1] = new JellyfinAudioTrack(s1, "One More Time", "Daft Punk", "Discovery", 2001, 320, null);
+        resolver.Tracks[s2] = new JellyfinAudioTrack(s2, "Nightcall", "Kavinsky", "OutRun", 2010, 258, null);
+        resolver.Artists[artistId] = "Daft Punk";
+        resolver.Artists[kavinskyId] = "Kavinsky";
+
+        var bridge = new StubCompatBridge(userId, plId);
+        var client = new StubCompatClient
+        {
+            SimilarToReturn = new HubSimilarResponse
+            {
+                Items = [new HubRecommendItem { ServerItemId = s2.ToString("N"), ArtistName = "Kavinsky", Title = "Nightcall", Score = 0.88 }],
+            },
+        };
+        var cfg = new PluginConfiguration { EnableAudioMuseCompatApi = true };
+        var controller = new AudioMuseCompatController(client, resolver, () => cfg, null, bridge)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = AuthUser(userId) } },
+        };
+
+        // similar_tracks via title + artist fallback
+        var simTitleRes = Assert.IsType<OkObjectResult>((await controller.SimilarTracks(null, 5, false, title: "One More Time", artist: "Daft Punk")).Result);
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<AudioMuseCompatController.CompatSimilarTrackDto>>(simTitleRes.Value));
+
+        // similar_artists via artist_id
+        var simArtistRes = Assert.IsType<OkObjectResult>((await controller.SimilarArtists(null, artistId.ToString("N"), null, 5)).Result);
+        var artistJson = JsonSerializer.Serialize(simArtistRes.Value);
+        Assert.Contains("Kavinsky", artistJson);
+        Assert.Contains(kavinskyId.ToString("N"), artistJson);
+
+        // search_tracks via title + artist
+        var searchRes = Assert.IsType<OkObjectResult>(controller.SearchTracks(null, null, title: "Nightcall", artist: "Kavinsky").Result);
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<AudioMuseCompatController.CompatSimilarTrackDto>>(searchRes.Value));
+
+        // max_distance
+        var maxRes = Assert.IsType<OkObjectResult>(controller.MaxDistance(s1.ToString("N")).Result);
+        Assert.Contains("\"max_distance\":1", JsonSerializer.Serialize(maxRes.Value));
+
+        // playlists & create_playlist
+        var plRes = Assert.IsType<OkObjectResult>(controller.GetPlaylists().Result);
+        Assert.Contains("Existing Mix", JsonSerializer.Serialize(plRes.Value));
+
+        var createRes = Assert.IsType<OkObjectResult>((await controller.CreatePlaylist(new AudioMuseCompatController.CreatePlaylistRequest
+        {
+            PlaylistName = "AudioMuse Generated",
+            TrackIds = [s1.ToString("N"), s2.ToString("N")],
+        })).Result);
+        Assert.Contains("AudioMuse Generated", JsonSerializer.Serialize(createRes.Value));
+        Assert.Equal("AudioMuse Generated", bridge.LastCreatedName);
+        Assert.Equal(2, bridge.LastCreatedTrackCount);
+    }
+
+    private sealed class StubCompatBridge(Guid userId, Guid playlistId) : IJellyfinBridge
+    {
+        public string? LastCreatedName { get; private set; }
+        public int LastCreatedTrackCount { get; private set; }
+
+        public IReadOnlyList<JellyfinUserRef> GetUsers() => [new(userId, "tester")];
+        public bool IsUserAdmin(Guid uid) => uid == userId;
+        public IReadOnlyList<JellyfinAudioTrack> GetAllAudioTracks() => [];
+        public JellyfinAudioTrack? TryGetAudioTrack(Guid itemId) => null;
+        public IReadOnlyList<JellyfinPlaylistSummary> GetAllPlaylists() => [new(playlistId, "Existing Mix", userId, [])];
+        public IReadOnlyList<JellyfinPlaylistSummary> GetPlaylistsForUser(Guid uid) => GetAllPlaylists();
+        public bool CanUserAccessPlaylist(Guid pid, Guid uid, bool requireEdit) => true;
+        public JellyfinPlaylistSummary? GetPlaylist(Guid pid) => GetAllPlaylists().FirstOrDefault(p => p.Id == pid);
+        public IReadOnlyList<JellyfinAudioTrack> GetFavoriteAudioTracks(Guid uid) => [];
+        public Task<string?> CreatePlaylistAsync(string name, Guid uid, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken)
+        {
+            LastCreatedName = name;
+            LastCreatedTrackCount = trackIds.Count;
+            return Task.FromResult<string?>(Guid.NewGuid().ToString("N"));
+        }
+        public Task ReplacePlaylistTracksAsync(Guid pid, IReadOnlyList<Guid> trackIds, CancellationToken cancellationToken) => Task.CompletedTask;
+        public bool DeletePlaylistOnly(Guid pid) => true;
     }
 
     private sealed class NoopSessionControl : ISessionControlBridge

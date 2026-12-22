@@ -110,6 +110,9 @@ public sealed class JellyfinInstantMixResolver : IInstantMixResolver
     }
 
     public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId)
+        => BuildInstantMixResult(trackIds, userId, null);
+
+    public object? BuildInstantMixResult(IEnumerable<Guid> trackIds, Guid userId, InstantMixDtoRequest? dtoRequest)
     {
         var ordered = ResolveOrderedBaseItems(trackIds, userId);
         if (ordered.Count == 0)
@@ -117,7 +120,89 @@ public sealed class JellyfinInstantMixResolver : IInstantMixResolver
             return null;
         }
         var user = userId != Guid.Empty ? _userManager.GetUserById(userId) : null;
-        var dtos = _dtoService.GetBaseItemDtos(ordered, new DtoOptions(), user);
+        var dtos = _dtoService.GetBaseItemDtos(ordered, BuildDtoOptions(dtoRequest), user);
+        return dtos.Count == 0 ? null : new QueryResult<BaseItemDto>(dtos);
+    }
+
+    public bool IsAudioTrack(Guid itemId, Guid userId)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return false;
+        }
+        return _libraryManager.GetItemById(itemId) is Audio && GetAuthorizedTrack(itemId, userId) is not null;
+    }
+
+    public object? BuildSimilarAlbumsResult(
+        Guid seedAlbumId,
+        IEnumerable<Guid> similarTrackIds,
+        Guid userId,
+        int limit,
+        IReadOnlyCollection<Guid>? excludeArtistIds,
+        InstantMixDtoRequest? dtoRequest)
+    {
+        var orderedTracks = ResolveOrderedBaseItems(similarTrackIds, userId).OfType<Audio>().ToList();
+        if (orderedTracks.Count == 0)
+        {
+            return null;
+        }
+
+        var albumIds = new List<Guid>();
+        var seen = new HashSet<Guid>();
+        foreach (var track in orderedTracks)
+        {
+            var albumId = track.AlbumEntity?.Id ?? Guid.Empty;
+            if (albumId == Guid.Empty || albumId == seedAlbumId || !seen.Add(albumId))
+            {
+                continue;
+            }
+            albumIds.Add(albumId);
+        }
+        if (albumIds.Count == 0)
+        {
+            return null;
+        }
+
+        var user = userId != Guid.Empty ? _userManager.GetUserById(userId) : null;
+        var query = user is not null
+            ? new InternalItemsQuery(user)
+            {
+                ItemIds = albumIds.ToArray(),
+                IncludeItemTypes = [BaseItemKind.MusicAlbum],
+                ExcludeArtistIds = excludeArtistIds is { Count: > 0 } ? excludeArtistIds.ToArray() : [],
+                IsVirtualItem = false,
+            }
+            : new InternalItemsQuery
+            {
+                ItemIds = albumIds.ToArray(),
+                IncludeItemTypes = [BaseItemKind.MusicAlbum],
+                ExcludeArtistIds = excludeArtistIds is { Count: > 0 } ? excludeArtistIds.ToArray() : [],
+                IsVirtualItem = false,
+            };
+
+        var albums = _libraryManager.GetItemList(query);
+        if (albums.Count == 0)
+        {
+            return null;
+        }
+        var byId = albums.ToDictionary(a => a.Id);
+        var orderedAlbums = new List<BaseItem>();
+        foreach (var id in albumIds)
+        {
+            if (byId.TryGetValue(id, out var found))
+            {
+                orderedAlbums.Add(found);
+                if (orderedAlbums.Count >= Math.Max(1, limit))
+                {
+                    break;
+                }
+            }
+        }
+        if (orderedAlbums.Count == 0)
+        {
+            return null;
+        }
+        var dtos = _dtoService.GetBaseItemDtos(orderedAlbums, BuildDtoOptions(dtoRequest), user);
         return dtos.Count == 0 ? null : new QueryResult<BaseItemDto>(dtos);
     }
 
@@ -151,6 +236,84 @@ public sealed class JellyfinInstantMixResolver : IInstantMixResolver
             .Where(t => t is not null)
             .Cast<JellyfinAudioTrack>()
             .ToList();
+    }
+
+    public IReadOnlyList<JellyfinAudioTrack> SearchAuthorizedTracks(string? title, string? artist, string? query, Guid userId, int limit)
+    {
+        var clamped = Math.Clamp(limit, 1, 100);
+        var cleanTitle = (title ?? string.Empty).Trim();
+        var cleanArtist = (artist ?? string.Empty).Trim();
+        var cleanQuery = (query ?? string.Empty).Trim();
+        if (cleanQuery.Length > 0 && cleanTitle.Length == 0 && cleanArtist.Length == 0)
+        {
+            return SearchAuthorizedTracks(cleanQuery, userId, clamped);
+        }
+        var searchTerm = cleanTitle.Length > 0 ? cleanTitle : (cleanArtist.Length > 0 ? cleanArtist : cleanQuery);
+        if (searchTerm.Length == 0)
+        {
+            return Array.Empty<JellyfinAudioTrack>();
+        }
+        var candidates = SearchAuthorizedTracks(searchTerm, userId, Math.Min(100, Math.Max(clamped * 3, 30)));
+        if (cleanArtist.Length > 0 && cleanTitle.Length > 0)
+        {
+            var filtered = candidates
+                .Where(t => t.Artist.Contains(cleanArtist, StringComparison.OrdinalIgnoreCase)
+                            && t.Name.Contains(cleanTitle, StringComparison.OrdinalIgnoreCase))
+                .Take(clamped)
+                .ToList();
+            if (filtered.Count > 0)
+            {
+                return filtered;
+            }
+        }
+        return candidates.Take(clamped).ToList();
+    }
+
+    public Guid? TryFindArtistIdByName(string artistName, Guid userId)
+    {
+        var clean = (artistName ?? string.Empty).Trim();
+        if (clean.Length == 0)
+        {
+            return null;
+        }
+        var user = userId != Guid.Empty ? _userManager.GetUserById(userId) : null;
+        var q = user is not null
+            ? new InternalItemsQuery(user) { Name = clean, IncludeItemTypes = [BaseItemKind.MusicArtist], Recursive = true, Limit = 1 }
+            : new InternalItemsQuery { Name = clean, IncludeItemTypes = [BaseItemKind.MusicArtist], Recursive = true, Limit = 1 };
+        var found = _libraryManager.GetItemList(q).FirstOrDefault();
+        return found?.Id;
+    }
+
+    public string? TryGetArtistNameById(Guid artistId, Guid userId)
+    {
+        if (artistId == Guid.Empty)
+        {
+            return null;
+        }
+        var item = _libraryManager.GetItemById(artistId);
+        return item is MusicArtist artist ? artist.Name : null;
+    }
+
+    private static DtoOptions BuildDtoOptions(InstantMixDtoRequest? dtoRequest)
+    {
+        var options = new DtoOptions
+        {
+            EnableImages = dtoRequest?.EnableImages ?? true,
+            EnableUserData = dtoRequest?.EnableUserData ?? true,
+        };
+        if (dtoRequest?.ImageTypeLimit is > 0)
+        {
+            options.ImageTypeLimit = dtoRequest.ImageTypeLimit.Value;
+        }
+        if (dtoRequest?.Fields is { Length: > 0 } fields)
+        {
+            options.Fields = fields;
+        }
+        if (dtoRequest?.ImageTypes is { Length: > 0 } imageTypes)
+        {
+            options.ImageTypes = imageTypes;
+        }
+        return options;
     }
 
     private IReadOnlyList<BaseItem> ResolveOrderedBaseItems(IEnumerable<Guid> trackIds, Guid userId)

@@ -38,11 +38,13 @@ If the strict pass returns too few tracks, a second pass asks for 350 candidates
 - The current time slot, when time awareness is enabled.
 - Long-term aggregates older than 180 days.
 
-The profile produces a weighted taste vector, per-track and per-artist affinity, skip penalties, a familiarity mix and a short reason for each result, such as "Matches your recent plays" or "New discovery". The familiarity mix decides how many known and new tracks end up in the list.
+The profile produces a weighted taste vector, per-track and per-artist affinity, skip penalties, a familiarity mix and a short reason for each result, such as "Matches your recent plays" or "New discovery". In Explore and playlist builders, Familiarity splits library tracks against new tracks outside your library. In live queues (which can only play files already in your library), Familiarity balances played favorites against unplayed or freshly downloaded library tracks, while MelodyBridge queues new discoveries in the background when enabled.
 
 ## Listening history
 
-Events pushed from connected plugins live in `listening_events` with track, artist, start time, listened seconds, completion ratio and classifier result. You can also import full Spotify Extended Streaming History `.zip` archives or official ListenBrainz `.zip` exports up to 250 MB, or run an incremental ListenBrainz API sync with background progress and cancellation.
+Events pushed from connected plugins live in `listening_events` with track, artist, start time (normalized to UTC), listened seconds, completion ratio and classifier result. You can also import full Spotify Extended Streaming History `.zip` archives or official ListenBrainz `.zip` exports up to 250 MB, or run an incremental ListenBrainz API sync with background progress and cancellation.
+
+Same-source plays deduplicate within 2 minutes so legitimate replays still count. Cross-source plays (for example, Jellyfin or Navidrome plugins running alongside ListenBrainz) deduplicate by track ID, MBID, server item ID, or normalized artist/title within a 5 to 10 minute window scaled to track length, keeping the richer plugin event when both exist.
 
 Zip and archive uploads stream entry by entry (`.json`, `.jsonl`, `.ndjson`, `.csv`), enforce entry count, uncompressed byte limits, and path-traversal guards, and store plays in batches with deduplication. Raw events older than 180 days are folded into `listening_aggregates` so long-term taste survives pruning.
 
@@ -50,11 +52,11 @@ Zip and archive uploads stream entry by entry (`.json`, `.jsonl`, `.ndjson`, `.c
 
 Playlists synced from Jellyfin or Navidrome plugins can be extended or Smart Shuffled (`<name> (Extended)` or `<name> (Smart Shuffle)` by default). Updating an existing playlist in place is also supported and stores a reversible snapshot (`playlist_action_snapshots`). Clicking Undo queues a restore action for the connected server plugin without MelodyBrain holding server credentials.
 
-## Live queues and AudioMuse-AI deduplication
+## Live queues, Finamp, and AudioMuse-AI compatibility
 
-Smart Queue, Smart Shuffle, and AudioMuse-AI `/similar_tracks` requests exclude tracks already in the active queue, recently played tracks (last 6 hours), and previously injected tracks. On very small libraries where that leaves zero candidates, the Hub falls back to relaxing only the recent-play filter while still excluding explicit queue items.
+Smart Queue triggers when 0 or 1 song remains in the queue and the current song passes your trigger percentage. Smart Shuffle inserts a recommendation every N tracks during shuffled playback. Both exclude tracks already in the active queue, recently played tracks (last 6 hours), and previously injected tracks. On very small libraries where that leaves zero candidates, the Hub falls back to relaxing only the recent-play filter while still excluding explicit queue items.
 
-When a client such as Finamp calls `/AudioMuseAI/similar_tracks` directly, the Jellyfin plugin records that client/device as active and defers server-side Smart Queue injection for 45 minutes so the queue is never filled twice.
+The Jellyfin plugin supports Finamp Desktop and Mobile Radio modes (`Similar`, `Continuous`, and `Album Mix`) plus Jellyfin Web/Desktop (`InstantMix`, `More Like This`, and playlist tools) via `/Items/*/InstantMix`, `/Albums/*/Similar`, `ILocalSimilarItemsProvider`, and `/AudioMuseAI/*`. When a client queries `InstantMix` or `/AudioMuseAI/similar_tracks` directly, the plugin records that client/device as active and defers server-side Smart Queue injection for 45 minutes so the queue is never filled twice. Players without AudioMuse or remote queue support work through Discover Weekly, Daily Mixes, Extended, and Smart Shuffle playlists created directly in the MelodyBrain UI.
 
 ## Downloads and automatic cleanup
 

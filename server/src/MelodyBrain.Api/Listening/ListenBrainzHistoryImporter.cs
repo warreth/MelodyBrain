@@ -362,10 +362,11 @@ public sealed class ListenBrainzHistoryImporter
                     seenTotal += pageCount;
                     if (batch.Count > 0)
                     {
-                        var (batchImported, batchMatched, batchSkipped) = FlushBatch(batch, user, "listenbrainz_sync");
+                        var (batchImported, batchMatched, batchDuplicates, batchUnmatched) = FlushBatch(batch, user, "listenbrainz_sync");
                         imported += batchImported;
                         matched += batchMatched;
-                        skipped += batchSkipped;
+                        alreadyImported += batchDuplicates;
+                        skipped += batchUnmatched;
                     }
 
                     onProgress?.Invoke(new HistoryImportProgress(
@@ -1022,7 +1023,7 @@ public sealed class ListenBrainzHistoryImporter
         {
             return;
         }
-        var (imported, matched, skipped) = FlushBatch(state.Buffer, null, "history_upload");
+        var (imported, matched, _duplicates, unmatched) = FlushBatch(state.Buffer, null, "history_upload");
         foreach (var play in state.Buffer)
         {
             if (state.OldestDate is null || play.PlayedAt < state.OldestDate.Value)
@@ -1036,7 +1037,7 @@ public sealed class ListenBrainzHistoryImporter
         }
         state.Imported += imported;
         state.Matched += matched;
-        state.Skipped += skipped;
+        state.Skipped += unmatched;
         state.Buffer.Clear();
         onProgress?.Invoke(new HistoryImportProgress(
             state.Imported,
@@ -1051,13 +1052,13 @@ public sealed class ListenBrainzHistoryImporter
     private void FlushRemaining(StreamingImportState state, Action<HistoryImportProgress>? onProgress) =>
         FlushIfNeeded(state, force: true, onProgress);
 
-    private (int Imported, int Matched, int Skipped) FlushBatch(
+    private (int Imported, int Matched, int Duplicates, int Unmatched) FlushBatch(
         IReadOnlyList<ImportedPlay> plays,
         string? serverUserId,
         string source)
     {
         var resolvedBatch = new List<(TrackRecord Track, string Artist, string Title, DateTimeOffset PlayedAt, int? DurationSeconds, int ListenedSeconds, string? UserId, string? ItemId, string Source)>(plays.Count);
-        var skipped = 0;
+        var unmatched = 0;
         using (var lease = _store.Acquire())
         {
             var snapshot = lease.Snapshot;
@@ -1071,7 +1072,7 @@ public sealed class ListenBrainzHistoryImporter
                 });
                 if (resolved?.Track is null)
                 {
-                    skipped++;
+                    unmatched++;
                     continue;
                 }
                 var duration = play.DurationSeconds;
@@ -1090,7 +1091,8 @@ public sealed class ListenBrainzHistoryImporter
             }
         }
         var inserted = _history.RecordSyncedPlaysBatch(resolvedBatch);
-        return (inserted, resolvedBatch.Count, skipped + (resolvedBatch.Count - inserted));
+        var duplicates = Math.Max(0, resolvedBatch.Count - inserted);
+        return (inserted, resolvedBatch.Count, duplicates, unmatched);
     }
 
     private TimeSpan ComputeNextPageDelay(HttpResponseMessage response)

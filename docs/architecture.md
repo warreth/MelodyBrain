@@ -9,9 +9,10 @@ MelodyBrain is one ASP.NET Core service with a static web UI. A local SQLite dat
 - `RecommendationService` resolves seeds, runs USearch queries, applies diversity and returns the response.
 - `PersonalReranker` reorders candidates with local taste signals.
 - `AppConfigStore` persists settings, synced server library maps (`server_library_map`), synced playlists, playlist undo snapshots, and listening history in `app_config.sqlite`.
-- `HubService` handles `/api/v1/*` registration, plugin sync, playlist extend/Smart Shuffle action queuing, and snapshot Undo.
-- `HistoryImportJobService` runs background paginated ListenBrainz imports alongside streaming `.zip`/`.json`/`.csv` archive uploads.
-- `AutomationWorker` runs scheduled Discover Weekly and Daily Mixes.
+- `HubService` handles `/api/v1/*` registration, server block/unblock/delete management, plugin sync, playlist extend/Smart Shuffle action queuing, and snapshot Undo.
+- `ActivityService` records human-readable decisions and track statuses across recommendations, Smart Queue/Shuffle, downloads, playlists, and sync runs (with raw payloads available behind the Developer view switch).
+- `HistoryImportJobService` runs background paginated ListenBrainz imports alongside streaming `.zip`/`.json`/`.csv` archive uploads, persists the last status, and supports token validation.
+- `AutomationWorker` runs scheduled Discover Weekly, Daily Mixes, and incremental ListenBrainz syncs.
 - `ModelUpdater` downloads and verifies a model bundle from the manifest.
 
 ## Storage
@@ -20,7 +21,7 @@ MelodyBrain is one ASP.NET Core service with a static web UI. A local SQLite dat
 
 - Settings and automation schedules.
 - The library match cache.
-- Download jobs and queue actions.
+- Download jobs, queue actions, and activity events (capped at the latest 2,000 rows).
 - Listening events, aggregates and sync state.
 - User feedback and feedback undo state.
 

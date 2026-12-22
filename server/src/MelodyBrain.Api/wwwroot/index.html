@@ -11,25 +11,34 @@
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-inner">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <aside id="app-sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand">
         <a href="#overview" class="brand" data-brand-link>
           <img src="/assets/melodybrain-icon.svg" alt="" width="28" height="28">
           <span class="brand-name">MelodyBrain</span>
         </a>
+        <button type="button" id="sidebar-close-btn" class="icon-btn sidebar-close" aria-label="Close navigation">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
 
-        <nav class="main-nav" aria-label="Primary navigation">
-          <button type="button" class="nav-btn is-active" data-nav="overview" aria-current="page">Overview</button>
-          <button type="button" class="nav-btn" data-nav="explore">Explore</button>
-          <button type="button" class="nav-btn" data-nav="playlists">Playlists</button>
-          <button type="button" class="nav-btn" data-nav="taste">Taste &amp; History</button>
-          <button type="button" class="nav-btn" data-nav="settings">Settings</button>
-        </nav>
+      <nav class="sidebar-nav">
+        <span class="sidebar-section-label">Workspace</span>
+        <button type="button" class="nav-btn is-active" data-nav="overview" aria-current="page">Overview</button>
+        <button type="button" class="nav-btn" data-nav="activity">Activity</button>
+        <button type="button" class="nav-btn" data-nav="explore">Explore</button>
+        <button type="button" class="nav-btn" data-nav="playlists">Playlists</button>
+        <span class="sidebar-section-label">Library &amp; Setup</span>
+        <button type="button" class="nav-btn" data-nav="taste">Taste &amp; History</button>
+        <button type="button" class="nav-btn" data-nav="settings">Settings</button>
+      </nav>
 
-        <div class="topbar-actions">
-          <span id="nav-status-pill" class="status-pill is-neutral" title="Hub status">Loading...</span>
+      <div class="sidebar-foot">
+        <span id="nav-status-pill" class="status-pill is-neutral" title="Hub status">Loading...</span>
+        <div class="sidebar-foot-actions">
           <button type="button" id="open-setup-guide" class="btn btn-secondary btn-sm">Setup guide</button>
-          <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle theme">
+          <button type="button" id="theme-toggle" class="icon-btn" aria-label="Cycle color theme" title="Cycle theme (Auto / Light / Dark)">
             <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"></circle>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
@@ -40,9 +49,21 @@
           </button>
         </div>
       </div>
-    </header>
+    </aside>
 
-    <main class="main-content">
+    <div class="content-wrap">
+      <header class="mobile-topbar">
+        <button type="button" id="mobile-menu-btn" class="icon-btn" aria-label="Open navigation">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+        </button>
+        <a href="#overview" class="brand" data-brand-link>
+          <img src="/assets/melodybrain-icon.svg" alt="" width="24" height="24">
+          <span class="brand-name">MelodyBrain</span>
+        </a>
+        <span class="mobile-topbar-spacer"></span>
+      </header>
+
+      <main class="main-content">
       <!-- ================================================================ OVERVIEW -->
       <section id="view-overview" class="view-panel is-active" aria-labelledby="overview-heading">
         <div class="page-head">
@@ -268,9 +289,9 @@
             <form id="drawer-auto-download" class="inline-drawer" hidden>
               <div class="drawer-fields-2">
                 <div class="field-row">
-                  <label class="field-label" for="set-auto-prefetch-limit">Daily download cap</label>
+                  <label class="field-label" for="ov-auto-prefetch-limit">Daily download cap</label>
                   <div class="input-unit">
-                    <input type="number" id="set-auto-prefetch-limit" class="input" min="0" max="200" value="20">
+                    <input type="number" id="ov-auto-prefetch-limit" class="input" min="0" max="200" value="20">
                     <span class="unit-label">tracks</span>
                   </div>
                 </div>
@@ -285,6 +306,20 @@
             </form>
           </article>
         </div>
+
+        <!-- RECENT ACTIVITY PREVIEW -->
+        <section class="card" aria-label="Recent activity">
+          <div class="card-header">
+            <div>
+              <h2>Recent activity</h2>
+              <p class="muted small-text">Latest recommendations, Smart Queue/Shuffle actions, downloads, and sync updates.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-goto-nav="activity">View all activity</button>
+          </div>
+          <div id="ov-recent-activity" class="compact-list">
+            <p class="empty-state">No recent activity recorded yet.</p>
+          </div>
+        </section>
 
         <!-- SCHEDULED MIXES & TASTE SNAPSHOT -->
         <div class="overview-lower-grid">
@@ -682,20 +717,77 @@
               </div>
               <div class="field-row">
                 <label class="field-label" for="lb-token">Auth token (optional)</label>
-                <input type="password" id="lb-token" class="input" placeholder="Used to import your full history faster, optional" autocomplete="off">
-                <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
+                <input type="password" id="lb-token" class="input" placeholder="Paste user token (leave blank to keep saved token)" autocomplete="off">
+                <small id="lb-token-status" class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
+                <label id="lb-clear-token-row" class="toggle-line compact-toggle mt-6" hidden>
+                  <input type="checkbox" id="lb-clear-token">
+                  <span>Clear saved token on save</span>
+                </label>
               </div>
-              <label class="toggle-line">
-                <input type="checkbox" role="switch" id="lb-incremental" class="switch-input" checked>
-                <span>Incremental sync (skip listens already imported)</span>
-              </label>
+              <div class="form-grid-2">
+                <label class="toggle-line">
+                  <input type="checkbox" role="switch" id="lb-incremental" class="switch-input" checked>
+                  <span>Incremental sync (skip already imported)</span>
+                </label>
+                <div class="field-row">
+                  <label class="field-label" for="lb-sync-freq">Auto-sync frequency</label>
+                  <select id="lb-sync-freq" class="select">
+                    <option value="0">Off (manual only)</option>
+                    <option value="6">Every 6 hours</option>
+                    <option value="12">Every 12 hours</option>
+                    <option value="24">Daily (every 24 hours)</option>
+                    <option value="168">Weekly</option>
+                  </select>
+                </div>
+              </div>
               <div class="btn-group">
-                <button type="submit" id="lb-start-btn" class="btn btn-primary">Start full sync</button>
+                <button type="button" id="lb-save-btn" class="btn btn-secondary">Save settings</button>
+                <button type="button" id="lb-test-btn" class="btn btn-secondary">Test connection</button>
+                <button type="submit" id="lb-start-btn" class="btn btn-primary">Sync now</button>
                 <button type="button" id="lb-cancel-btn" class="btn btn-ghost" hidden>Cancel</button>
+              </div>
+              <div id="lb-progress-wrap" class="progress-track" hidden>
+                <div id="lb-progress-fill" class="progress-fill"></div>
               </div>
               <div id="lb-progress-box" class="status-banner" hidden></div>
             </form>
           </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ ACTIVITY -->
+      <section id="view-activity" class="view-panel" aria-labelledby="activity-heading" hidden>
+        <div class="page-head">
+          <div>
+            <h1 id="activity-heading">Activity</h1>
+            <p class="subtitle">See every request, what the AI decided and why, and which tracks are queued, downloading, or ready.</p>
+          </div>
+          <div class="btn-group">
+            <label class="toggle-line compact-toggle">
+              <input type="checkbox" role="switch" id="act-dev-mode" class="switch-input">
+              <span>Developer view (raw requests)</span>
+            </label>
+            <button type="button" id="act-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+        </div>
+
+        <section class="card activity-toolbar-card">
+          <div class="activity-filters" role="tablist" aria-label="Activity categories">
+            <button type="button" class="seg-btn is-active" data-act-cat="all">All</button>
+            <button type="button" class="seg-btn" data-act-cat="recommendations">Recommendations &amp; AudioMuse</button>
+            <button type="button" class="seg-btn" data-act-cat="queue">Smart Queue &amp; Shuffle</button>
+            <button type="button" class="seg-btn" data-act-cat="downloads">Downloads</button>
+            <button type="button" class="seg-btn" data-act-cat="playlists">Playlists &amp; Mixes</button>
+            <button type="button" class="seg-btn" data-act-cat="sync">ListenBrainz &amp; Sync</button>
+            <button type="button" class="seg-btn" data-act-cat="servers">Servers</button>
+          </div>
+          <div class="activity-search-row">
+            <input type="search" id="act-search-input" class="input" placeholder="Search artist, track, client, or decision...">
+          </div>
+        </section>
+
+        <div id="act-events-list" class="activity-events-list">
+          <p class="empty-state">Loading activity...</p>
         </div>
       </section>
 
@@ -711,12 +803,45 @@
         <div class="settings-layout">
           <aside class="settings-rail" aria-label="Settings categories">
             <button type="button" class="rail-btn is-active" data-settings-cat="model">Model &amp; Updates</button>
+            <button type="button" class="rail-btn" data-settings-cat="appearance">Appearance</button>
             <button type="button" class="rail-btn" data-settings-cat="plugins">Server Plugins</button>
             <button type="button" class="rail-btn" data-settings-cat="downloader">MelodyBridge</button>
             <button type="button" class="rail-btn" data-settings-cat="system">System &amp; Setup Guide</button>
           </aside>
 
           <div class="settings-panels">
+            <!-- APPEARANCE -->
+            <div id="settings-sec-appearance" class="settings-section" hidden>
+              <section class="card">
+                <h2>Appearance</h2>
+                <p class="muted">Shares the same color tokens and accent palettes as MelodyBridge.</p>
+                <div class="form-stack mt-12">
+                  <div class="field-row">
+                    <label class="field-label">Theme mode</label>
+                    <div class="btn-group" id="set-theme-mode-group">
+                      <button type="button" class="btn btn-secondary btn-sm" data-theme-pref-btn="auto">Auto (system)</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-theme-pref-btn="light">Light</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-theme-pref-btn="dark">Dark</button>
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <label class="field-label">Accent palette</label>
+                    <div class="accent-swatch-grid" id="set-accent-swatch-group">
+                      <button type="button" class="swatch-btn" data-accent-btn="teal"><span class="swatch-dot" data-accent-swatch="teal"></span>Teal</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="cyan"><span class="swatch-dot" data-accent-swatch="cyan"></span>Cyan</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="blue"><span class="swatch-dot" data-accent-swatch="blue"></span>Blue</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="green"><span class="swatch-dot" data-accent-swatch="green"></span>Green</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="violet"><span class="swatch-dot" data-accent-swatch="violet"></span>Violet</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="rose"><span class="swatch-dot" data-accent-swatch="rose"></span>Rose</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="orange"><span class="swatch-dot" data-accent-swatch="orange"></span>Orange</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="amber"><span class="swatch-dot" data-accent-swatch="amber"></span>Amber</button>
+                      <button type="button" class="swatch-btn" data-accent-btn="slate"><span class="swatch-dot" data-accent-swatch="slate"></span>Slate</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
             <!-- MODEL & UPDATES -->
             <div id="settings-sec-model" class="settings-section">
               <section class="card">
@@ -753,18 +878,45 @@
             <div id="settings-sec-plugins" class="settings-section" hidden>
               <section class="card">
                 <h2>Server Plugins</h2>
-                <p class="muted">MelodyBrain never stores Jellyfin or Navidrome credentials. Point your server plugin at the local Hub URL below. Native client apps including Finamp, Symfonium, and Tempus work automatically through Jellyfin Instant Mix, the optional compatibility API, and Navidrome OpenSubsonic sonicSimilarity.</p>
-                <div class="copy-row">
-                  <input type="text" id="set-hub-url" class="input mono-input" readonly aria-label="Local Hub API URL">
-                  <button type="button" id="set-copy-hub-url" class="btn btn-primary">Copy Hub URL</button>
+                <p class="muted">Pick your media server to follow the right setup steps. MelodyBrain never stores Jellyfin or Navidrome passwords.</p>
+
+                <div class="segmented mb-12 mt-10" role="tablist" aria-label="Choose server plugin guide">
+                  <button type="button" class="seg-btn is-active" data-set-plugin-guide="jellyfin" role="tab" aria-selected="true">Jellyfin</button>
+                  <button type="button" class="seg-btn" data-set-plugin-guide="navidrome" role="tab" aria-selected="false">Navidrome</button>
                 </div>
-                <p class="small-text muted">Docker Compose tip: use <code>http://melodybrain:8080</code> inside containerized Jellyfin or Navidrome.</p>
-                <div class="copy-row mt-10">
-                  <input type="text" id="set-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json" aria-label="Jellyfin Plugin Repository Manifest URL">
-                  <button type="button" id="set-copy-jf-manifest" class="btn btn-secondary">Copy Jellyfin Manifest</button>
+
+                <div class="field-row mb-10">
+                  <label class="field-label" for="set-hub-url">Local Hub API URL</label>
+                  <div class="copy-row">
+                    <input type="text" id="set-hub-url" class="input mono-input" readonly aria-label="Local Hub API URL">
+                    <button type="button" id="set-copy-hub-url" class="btn btn-primary">Copy Hub URL</button>
+                  </div>
+                  <small class="muted">Docker Compose tip: use <code>http://melodybrain:8080</code> inside containerized Jellyfin or Navidrome.</small>
                 </div>
-                <p class="small-text muted">After adding the repository in Jellyfin and installing MelodyBrain, restart Jellyfin so plugin configuration and client endpoints load.</p>
-                <h3 class="sub-heading">Registered media servers</h3>
+
+                <div id="set-guide-jellyfin" class="guide-box">
+                  <h3>Jellyfin setup (12.4.x)</h3>
+                  <div class="copy-row mt-8 mb-10">
+                    <input type="text" id="set-jf-manifest-url" class="input mono-input" readonly value="https://brain.melodybridge.app/plugins/jellyfin/manifest.json" aria-label="Jellyfin Plugin Repository Manifest URL">
+                    <button type="button" id="set-copy-jf-manifest" class="btn btn-secondary">Copy Manifest</button>
+                  </div>
+                  <ol class="setup-steps">
+                    <li>Open Jellyfin: <strong>Dashboard &gt; Plugins &gt; Repositories &gt; Add</strong> and paste the Manifest URL above.</li>
+                    <li>Install <strong>MelodyBrain</strong> from the plugin catalog and restart Jellyfin.</li>
+                    <li>Open <strong>Dashboard &gt; Plugins &gt; MelodyBrain</strong>, paste your Hub URL, and save.</li>
+                  </ol>
+                </div>
+
+                <div id="set-guide-navidrome" class="guide-box" hidden>
+                  <h3>Navidrome setup (.ndp)</h3>
+                  <ol class="setup-steps mt-8">
+                    <li>Download <code>melodybrain.ndp</code> from the latest GitHub release and put it in your Navidrome <code>plugins/</code> folder.</li>
+                    <li>Enable the plugin in Navidrome <strong>Settings &gt; Plugins</strong> and allow local HTTP access.</li>
+                    <li>Paste your Hub URL and save. Symfonium and Tempus sonic similarity work automatically.</li>
+                  </ol>
+                </div>
+
+                <h3 class="sub-heading">Connected servers</h3>
                 <div id="set-plugins-list" class="compact-list"></div>
               </section>
             </div>
@@ -806,6 +958,10 @@
                       </div>
                     </div>
                   </div>
+                  <label class="toggle-line">
+                    <input type="checkbox" role="switch" id="set-auto-refresh-download" class="switch-input" checked>
+                    <span>Refresh MelodyBridge Jellyfin folder and Jellyfin library automatically after downloads finish</span>
+                  </label>
 
                   <details class="advanced-box">
                     <summary>Advanced options</summary>
@@ -856,8 +1012,7 @@
               </section>
 
               <details id="downloads-cleanup-card" class="card advanced-box" hidden>
-                <summary>Downloads cleanup</summary>
-                <h2>Downloads cleanup</h2>
+                <summary>Downloads cleanup limits</summary>
                 <p class="muted mt-8">Configure retention limits on your connected MelodyBridge Downloads playlist.</p>
                 <form id="settings-cleanup-form" class="form-stack mt-12">
                   <div class="form-grid-2">
@@ -915,7 +1070,8 @@
           </div>
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   </div>
 
   <!-- FIRST-INSTALL ONBOARDING MODAL -->

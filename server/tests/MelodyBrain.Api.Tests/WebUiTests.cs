@@ -34,7 +34,10 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.Contains("<h1 id=\"settings-heading\">Settings</h1>", html);
         Assert.Contains("<h2>Scheduled mixes</h2>", html);
         Assert.Contains("<h2>MelodyBridge downloader</h2>", html);
-        Assert.Contains("<h2>Downloads cleanup</h2>", html);
+        Assert.Contains("<summary>Downloads cleanup limits</summary>", html);
+        Assert.Contains("<h1 id=\"activity-heading\">Activity</h1>", html);
+        Assert.Contains("id=\"act-dev-mode\"", html);
+        Assert.Contains("data-accent-swatch=\"teal\"", html);
         Assert.Contains("download-target-playlist", html);
         Assert.Contains("downloader-public-url", html);
         Assert.Contains("Taste &amp; history", html);

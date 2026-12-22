@@ -50,6 +50,19 @@ export const api = {
   status: () => request('/api/v1/status'),
   model: () => request('/api/v1/model'),
   activityDownloads: () => request('/api/v1/activity/downloads'),
+  activity: (params = {}) => request(`/api/v1/activity${buildQuery(params)}`),
+  servers: () => request('/api/v1/servers'),
+  blockServer: (serverId) => request(`/api/v1/servers/${encodeURIComponent(serverId)}/block`, {
+    method: 'POST',
+    body: '{}',
+  }),
+  unblockServer: (serverId) => request(`/api/v1/servers/${encodeURIComponent(serverId)}/unblock`, {
+    method: 'POST',
+    body: '{}',
+  }),
+  deleteServer: (serverId) => request(`/api/v1/servers/${encodeURIComponent(serverId)}`, {
+    method: 'DELETE',
+  }),
   pluginConfig: (serverId) => request(`/api/v1/plugins/${encodeURIComponent(serverId)}/config`),
   heartbeat: (body) => request('/api/v1/servers/heartbeat', {
     method: 'POST',
@@ -122,6 +135,10 @@ export const api = {
     method: 'DELETE',
   }),
 
+  testListenBrainz: (body) => request('/api/v1/history/listenbrainz/test', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
   importListenBrainz: (body) => request('/api/v1/history/import/listenbrainz', {
     method: 'POST',
     body: JSON.stringify(body),

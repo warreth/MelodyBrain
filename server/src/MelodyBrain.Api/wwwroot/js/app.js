@@ -5,12 +5,15 @@ import {
   describeFamiliarityMix,
 } from './explore-modules.js';
 
-const STORAGE_THEME = 'melodybrain.theme';
 const STORAGE_ONBOARDING_DONE = 'melodybrain.onboarding.dismissed';
 const DEFAULT_JF_MANIFEST_URL = 'https://brain.melodybridge.app/plugins/jellyfin/manifest.json';
 
 const state = {
   view: 'overview',
+  activityCategory: 'all',
+  activitySearch: '',
+  activityDevMode: false,
+  settingsPluginGuide: 'jellyfin',
   exploreTab: 'radio',
   settingsCategory: 'model',
   status: null,
@@ -117,28 +120,60 @@ function isMelodyBridgeConfigured() {
     && Boolean((state.settings?.downloaderUrl || '').trim());
 }
 
-function setTheme(theme) {
-  const next = theme === 'dark' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = next;
-  localStorage.setItem(STORAGE_THEME, next);
-  const btn = $('theme-toggle');
-  if (btn) {
-    btn.setAttribute('aria-pressed', String(next === 'dark'));
+function syncThemeUi() {
+  const apiTheme = window.melodyTheme;
+  const pref = apiTheme ? apiTheme.getThemePreference() : 'auto';
+  const accent = apiTheme ? apiTheme.getAccent() : 'teal';
+  for (const btn of document.querySelectorAll('[data-theme-pref-btn]')) {
+    const active = btn.dataset.themePrefBtn === pref;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll('[data-accent-btn]')) {
+    const active = btn.dataset.accentBtn === accent;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  const toggleBtn = $('theme-toggle');
+  if (toggleBtn) {
+    toggleBtn.title = `Theme: ${pref} (click to cycle Auto / Light / Dark)`;
   }
 }
 
+function setTheme(theme) {
+  if (window.melodyTheme) {
+    window.melodyTheme.setTheme(theme);
+  } else {
+    document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+  }
+  syncThemeUi();
+}
+
 function initTheme() {
-  const saved = localStorage.getItem(STORAGE_THEME);
-  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  setTheme(saved || (prefersDark ? 'dark' : 'light'));
+  document.addEventListener('mb-theme', syncThemeUi);
+  document.addEventListener('mb-accent', syncThemeUi);
+  syncThemeUi();
+}
+
+function closeMobileSidebar() {
+  $('app-sidebar')?.classList.remove('is-open');
+  const backdrop = $('sidebar-backdrop');
+  if (backdrop) backdrop.hidden = true;
+}
+
+function openMobileSidebar() {
+  $('app-sidebar')?.classList.add('is-open');
+  const backdrop = $('sidebar-backdrop');
+  if (backdrop) backdrop.hidden = false;
 }
 
 function setView(viewName, settingsCat = null) {
-  const valid = ['overview', 'explore', 'playlists', 'taste', 'settings'].includes(viewName)
+  const valid = ['overview', 'activity', 'explore', 'playlists', 'taste', 'settings'].includes(viewName)
     ? viewName
     : 'overview';
   const changed = state.view !== valid;
   state.view = valid;
+  closeMobileSidebar();
 
   if (changed && typeof window.scrollTo === 'function') {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -158,6 +193,8 @@ function setView(viewName, settingsCat = null) {
 
   if (valid === 'explore') {
     setExploreTab(state.exploreTab);
+  } else if (valid === 'activity') {
+    refreshActivityView();
   } else if (valid === 'playlists') {
     refreshPlaylistsView();
   } else if (valid === 'taste') {
@@ -171,6 +208,7 @@ function setView(viewName, settingsCat = null) {
     setSettingsCategory(settingsCat || state.settingsCategory);
   } else if (valid === 'overview') {
     refreshOverview();
+    refreshOverviewActivityPreview();
   }
 }
 
@@ -197,7 +235,7 @@ function setExploreTab(tabId) {
 }
 
 function setSettingsCategory(cat) {
-  const allowed = ['model', 'plugins', 'downloader', 'system'];
+  const allowed = ['model', 'appearance', 'plugins', 'downloader', 'system'];
   const valid = allowed.includes(cat) ? cat : 'model';
   state.settingsCategory = valid;
 
@@ -209,12 +247,126 @@ function setSettingsCategory(cat) {
     if (sec) sec.hidden = name !== valid;
   }
 
-  if (valid === 'plugins') {
+  if (valid === 'appearance') {
+    syncThemeUi();
+  } else if (valid === 'plugins') {
     renderPluginsSection();
   } else if (valid === 'downloader') {
     refreshMelodyBridgeSettingsUi();
   } else if (valid === 'model') {
     renderModelSummary();
+  }
+}
+
+function setPluginGuideTab(kind) {
+  state.settingsPluginGuide = kind === 'navidrome' ? 'navidrome' : 'jellyfin';
+  for (const btn of document.querySelectorAll('[data-set-plugin-guide]')) {
+    const active = btn.dataset.setPluginGuide === state.settingsPluginGuide;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  if ($('set-guide-jellyfin')) $('set-guide-jellyfin').hidden = state.settingsPluginGuide !== 'jellyfin';
+  if ($('set-guide-navidrome')) $('set-guide-navidrome').hidden = state.settingsPluginGuide !== 'navidrome';
+}
+
+function renderActivityCards(container, items, { compact = false } = {}) {
+  if (!container) return;
+  container.innerHTML = '';
+  if (!Array.isArray(items) || items.length === 0) {
+    container.appendChild(el('p', 'empty-state', compact ? 'No recent activity recorded yet.' : 'No matching activity entries yet.'));
+    return;
+  }
+  for (const ev of items) {
+    if (compact) {
+      const row = el('div', 'compact-row');
+      const main = el('div', 'compact-main');
+      const titleLine = el('div', 'track-title-line');
+      titleLine.appendChild(el('strong', '', ev.summary || ev.category));
+      if (ev.clientName) titleLine.appendChild(el('span', 'pill pill-muted', ev.clientName));
+      main.appendChild(titleLine);
+      main.appendChild(el('span', 'subtle', `${ev.decision || ev.source} · ${formatRelativeTime(ev.createdAt)}`));
+      row.appendChild(main);
+      const pillClass = ev.status === 'error' ? 'pill-err' : ev.status === 'warn' || ev.status === 'skipped' ? 'pill-warn' : 'pill-ok';
+      row.appendChild(el('span', `pill ${pillClass}`, ev.status || 'ok'));
+      container.appendChild(row);
+      continue;
+    }
+
+    const card = el('article', 'card activity-event-card');
+    const head = el('div', 'activity-event-head');
+    const titleWrap = el('div', 'activity-event-title');
+    titleWrap.appendChild(el('strong', '', ev.summary || ev.category));
+    const badges = el('div', 'activity-event-badges');
+    badges.appendChild(el('span', 'pill pill-muted', ev.category));
+    if (ev.clientName) badges.appendChild(el('span', 'pill pill-info', ev.clientName));
+    else if (ev.source) badges.appendChild(el('span', 'pill pill-muted', ev.source));
+    const pillClass = ev.status === 'error' ? 'pill-err' : ev.status === 'warn' || ev.status === 'skipped' ? 'pill-warn' : 'pill-ok';
+    badges.appendChild(el('span', `pill ${pillClass}`, ev.status || 'ok'));
+    head.appendChild(titleWrap);
+    head.appendChild(badges);
+    card.appendChild(head);
+
+    if (ev.decision || ev.reason) {
+      const meta = el('div', 'activity-event-meta');
+      if (ev.decision) meta.appendChild(el('span', 'activity-decision', ev.decision));
+      if (ev.reason) meta.appendChild(el('p', 'muted small-text activity-reason', ev.reason));
+      card.appendChild(meta);
+    }
+
+    if (Array.isArray(ev.tracks) && ev.tracks.length > 0) {
+      const tracksWrap = el('div', 'activity-tracks');
+      for (const tr of ev.tracks) {
+        const trRow = el('div', 'activity-track-pill-row');
+        trRow.appendChild(el('span', 'activity-track-name', `${tr.artist} - ${tr.title}`));
+        const stClass = tr.status === 'failed' ? 'pill-err'
+          : tr.status === 'queued' || tr.status === 'downloading' ? 'pill-warn'
+            : tr.status === 'downloaded' || tr.status === 'in_library' || tr.status === 'injected' ? 'pill-ok'
+              : 'pill-muted';
+        trRow.appendChild(el('span', `pill ${stClass}`, tr.status));
+        tracksWrap.appendChild(trRow);
+      }
+      card.appendChild(tracksWrap);
+    }
+
+    card.appendChild(el('div', 'activity-event-foot muted small-text', formatRelativeTime(ev.createdAt)));
+
+    if (state.activityDevMode && ev.rawJson) {
+      const details = el('details', 'activity-raw-box');
+      details.appendChild(el('summary', '', 'Raw request JSON'));
+      let formatted = ev.rawJson;
+      try { formatted = JSON.stringify(JSON.parse(ev.rawJson), null, 2); } catch {}
+      details.appendChild(el('pre', 'activity-raw-pre', formatted));
+      card.appendChild(details);
+    }
+
+    container.appendChild(card);
+  }
+}
+
+async function refreshOverviewActivityPreview() {
+  const box = $('ov-recent-activity');
+  if (!box) return;
+  try {
+    const items = await api.activity({ limit: 5 });
+    renderActivityCards(box, items, { compact: true });
+  } catch {
+    // Ignore transient errors.
+  }
+}
+
+async function refreshActivityView() {
+  const list = $('act-events-list');
+  if (!list) return;
+  try {
+    const items = await api.activity({
+      category: state.activityCategory,
+      q: state.activitySearch,
+      limit: 120,
+    });
+    renderActivityCards(list, items, { compact: false });
+  } catch (err) {
+    list.innerHTML = '';
+    list.appendChild(el('p', 'empty-state', err.message || 'Could not load activity.'));
   }
 }
 
@@ -1588,9 +1740,22 @@ function syncSettingsForms() {
   if ($('download-target-playlist')) $('download-target-playlist').value = s.downloadTargetPlaylist || 'downloads';
   if ($('set-auto-prefetch')) $('set-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
   if ($('set-auto-prefetch-limit')) $('set-auto-prefetch-limit').value = s.autoPrefetchDailyLimit ?? 20;
+  if ($('ov-auto-prefetch-limit')) $('ov-auto-prefetch-limit').value = s.autoPrefetchDailyLimit ?? 20;
+  if ($('set-auto-refresh-download')) $('set-auto-refresh-download').checked = s.autoRefreshAfterDownload !== false;
 
   if ($('lb-username') && s.listenBrainzUsername && !$('lb-username').value) $('lb-username').value = s.listenBrainzUsername;
   if ($('ob-lb-username') && s.listenBrainzUsername && !$('ob-lb-username').value) $('ob-lb-username').value = s.listenBrainzUsername;
+  if ($('lb-incremental')) $('lb-incremental').checked = s.listenBrainzIncremental !== false;
+  if ($('lb-sync-freq')) {
+    $('lb-sync-freq').value = s.listenBrainzAutoSyncEnabled ? String(s.listenBrainzSyncIntervalHours || 24) : '0';
+  }
+  if ($('lb-token-status')) {
+    $('lb-token-status').textContent = s.hasListenBrainzToken
+      ? `Saved token (${s.listenBrainzTokenHint || 'saved'}). Leave blank to keep it.`
+      : 'Optional user token from listenbrainz.org/settings for higher rate limits.';
+  }
+  if ($('lb-clear-token-row')) $('lb-clear-token-row').hidden = !s.hasListenBrainzToken;
+  if ($('lb-clear-token')) $('lb-clear-token').checked = false;
   if ($('ob-mb-url')) $('ob-mb-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
 
   const a = state.automation?.config;
@@ -1695,6 +1860,7 @@ function renderPluginsSection() {
   if ($('ob-hub-url')) $('ob-hub-url').value = origin;
   if ($('ob-hub-url-nd')) $('ob-hub-url-nd').value = origin;
   if ($('ob-jf-manifest-url')) $('ob-jf-manifest-url').value = DEFAULT_JF_MANIFEST_URL;
+  setPluginGuideTab(state.settingsPluginGuide);
 
   const list = $('set-plugins-list');
   if (!list) return;
@@ -1705,11 +1871,15 @@ function renderPluginsSection() {
     return;
   }
   for (const srv of servers) {
-    const row = el('div', 'compact-row');
+    const row = el('div', 'compact-row server-mgmt-row');
     const main = el('div', 'compact-main');
     const line = el('div', 'track-title-line');
     line.appendChild(el('strong', '', srv.serverName));
-    line.appendChild(el('span', `pill ${srv.isConnected ? 'pill-ok' : 'pill-warn'}`, srv.isConnected ? 'Connected' : 'Offline'));
+    if (srv.isBlocked) {
+      line.appendChild(el('span', 'pill pill-err', 'Blocked'));
+    } else {
+      line.appendChild(el('span', `pill ${srv.isConnected ? 'pill-ok' : 'pill-warn'}`, srv.isConnected ? 'Connected' : 'Offline'));
+    }
     line.appendChild(el('span', 'pill pill-muted', `${srv.serverType}${srv.pluginVersion ? ` v${srv.pluginVersion}` : ''}`));
     main.appendChild(line);
     main.appendChild(
@@ -1720,6 +1890,39 @@ function renderPluginsSection() {
       ),
     );
     row.appendChild(main);
+
+    const actions = el('div', 'btn-group');
+    const toggleBtn = el('button', 'btn btn-secondary btn-sm', srv.isBlocked ? 'Unblock' : 'Block');
+    toggleBtn.type = 'button';
+    toggleBtn.addEventListener('click', async () => {
+      try {
+        if (srv.isBlocked) await api.unblockServer(srv.serverId);
+        else await api.blockServer(srv.serverId);
+        showToast(srv.isBlocked ? `${srv.serverName} unblocked.` : `${srv.serverName} blocked.`, 'ok');
+        await refreshStatus();
+        renderPluginsSection();
+      } catch (err) {
+        showToast(err.message || 'Could not update server state.', 'err');
+      }
+    });
+    const delBtn = el('button', 'btn btn-ghost btn-sm', 'Delete');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`Remove '${srv.serverName}' and its synced library cache? Use Block instead if you want to prevent it from re-registering.`)) {
+        return;
+      }
+      try {
+        await api.deleteServer(srv.serverId);
+        showToast(`${srv.serverName} removed.`, 'ok');
+        await refreshStatus();
+        renderPluginsSection();
+      } catch (err) {
+        showToast(err.message || 'Could not remove server.', 'err');
+      }
+    });
+    actions.appendChild(toggleBtn);
+    actions.appendChild(delBtn);
+    row.appendChild(actions);
     list.appendChild(row);
   }
 }
@@ -1830,54 +2033,84 @@ async function installOnboardingModel() {
   }
 }
 
+async function saveListenBrainzSettings({ showToastOnSuccess = true } = {}) {
+  if (!state.settings) return;
+  const freqVal = Number($('lb-sync-freq')?.value ?? 0);
+  const autoEnabled = freqVal > 0;
+  const rawToken = ($('lb-token')?.value || '').trim();
+  const clearToken = Boolean($('lb-clear-token')?.checked);
+  const payload = {
+    ...state.settings,
+    listenBrainzUsername: ($('lb-username')?.value || '').trim() || null,
+    listenBrainzToken: rawToken || null,
+    clearListenBrainzToken: clearToken,
+    listenBrainzIncremental: Boolean($('lb-incremental')?.checked),
+    listenBrainzAutoSyncEnabled: autoEnabled,
+    listenBrainzSyncIntervalHours: autoEnabled ? freqVal : (state.settings.listenBrainzSyncIntervalHours || 24),
+  };
+  state.settings = await api.saveSettings(payload);
+  if ($('lb-token')) $('lb-token').value = '';
+  syncSettingsForms();
+  if (showToastOnSuccess) showToast('ListenBrainz settings saved.', 'ok');
+}
+
+function setListenBrainzBusy(busy) {
+  for (const id of ['lb-start-btn', 'lb-save-btn', 'lb-test-btn', 'ob-lb-sync-btn']) {
+    if ($(id)) $(id).disabled = busy;
+  }
+  if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = !busy;
+}
+
+function updateListenBrainzProgressBar(st) {
+  const wrap = $('lb-progress-wrap');
+  const fill = $('lb-progress-fill');
+  if (!wrap || !fill) return;
+  const pct = typeof st?.progressPercent === 'number' ? Math.max(0, Math.min(100, st.progressPercent)) : null;
+  if (pct === null && (st?.state || '').toLowerCase() !== 'running') {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  fill.style.width = pct === null ? '15%' : `${pct}%`;
+}
+
 async function startListenBrainzImport({ username, token, incremental = true, statusNode = null }) {
   const cleanUser = (username || '').trim();
   if (!cleanUser) {
     setBanner(statusNode, 'Enter a ListenBrainz username first.', 'warn');
     return;
   }
-  if (state.settings && state.settings.listenBrainzUsername !== cleanUser) {
-    try {
-      state.settings = await api.saveSettings({
-        ...state.settings,
-        listenBrainzUsername: cleanUser,
-      });
-      syncSettingsForms();
-    } catch {
-      // Non-fatal preference save.
-    }
-  }
+  setListenBrainzBusy(true);
   try {
     const res = await api.importListenBrainz({
       username: cleanUser,
       token: (token || '').trim() || null,
       incremental,
     });
-    setBanner(statusNode, `Import started (${res.state || res.status || 'running'})...`, 'info');
+    setBanner(statusNode, `Import started (${res.state || 'running'})...`, 'info');
     pollListenBrainzStatus(statusNode);
   } catch (err) {
+    setListenBrainzBusy(false);
     setBanner(statusNode, err.message || 'Could not start ListenBrainz import.', 'err');
   }
 }
 
 function pollListenBrainzStatus(statusNode) {
   window.clearInterval(state.lbTimer);
-  const cancelBtn = $('lb-cancel-btn');
-  if (cancelBtn) cancelBtn.hidden = false;
+  setListenBrainzBusy(true);
   state.lbTimer = window.setInterval(async () => {
     try {
       const st = await api.importStatus();
       const box = statusNode || $('lb-progress-box');
       const importState = (st.state || '').toLowerCase();
+      updateListenBrainzProgressBar(st);
       if (importState === 'running') {
-        setBanner(
-          box,
-          `Syncing ListenBrainz... ${formatNumber(st.imported || 0)} listens imported (${formatNumber(st.matched || 0)} matched).`,
-          'info',
-        );
+        const pctLabel = typeof st.progressPercent === 'number' ? ` (${st.progressPercent}%)` : '';
+        const detail = st.message || `Page ${st.pagesFetched || 0}: ${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`;
+        setBanner(box, `Syncing ListenBrainz${pctLabel}... ${detail}`, 'info');
       } else {
         window.clearInterval(state.lbTimer);
-        if (cancelBtn) cancelBtn.hidden = true;
+        setListenBrainzBusy(false);
         if (importState === 'failed') {
           setBanner(box, st.message || 'ListenBrainz sync failed.', 'err');
         } else if (importState === 'cancelled') {
@@ -1885,7 +2118,7 @@ function pollListenBrainzStatus(statusNode) {
         } else {
           setBanner(
             box,
-            st.message || `ListenBrainz sync complete: ${formatNumber(st.imported || 0)} imported, ${formatNumber(st.matched || 0)} matched.`,
+            st.message || `ListenBrainz sync complete: ${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`,
             'ok',
           );
         }
@@ -1893,6 +2126,7 @@ function pollListenBrainzStatus(statusNode) {
       }
     } catch {
       window.clearInterval(state.lbTimer);
+      setListenBrainzBusy(false);
     }
   }, 1500);
 }
@@ -2052,11 +2286,51 @@ function wireEvents() {
   }
 
   $('theme-toggle')?.addEventListener('click', () => {
-    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    const order = ['auto', 'light', 'dark'];
+    const cur = window.melodyTheme ? window.melodyTheme.getThemePreference() : 'auto';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setTheme(next);
   });
   $('set-toggle-theme-btn')?.addEventListener('click', () => {
-    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    const cur = window.melodyTheme ? window.melodyTheme.getTheme() : 'dark';
+    setTheme(cur === 'dark' ? 'light' : 'dark');
   });
+  $('mobile-menu-btn')?.addEventListener('click', openMobileSidebar);
+  $('sidebar-close-btn')?.addEventListener('click', closeMobileSidebar);
+  $('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
+  for (const btn of document.querySelectorAll('[data-theme-pref-btn]')) {
+    btn.addEventListener('click', () => setTheme(btn.dataset.themePrefBtn));
+  }
+  for (const btn of document.querySelectorAll('[data-accent-btn]')) {
+    btn.addEventListener('click', () => {
+      if (window.melodyTheme) window.melodyTheme.setAccent(btn.dataset.accentBtn);
+      syncThemeUi();
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-goto-nav]')) {
+    btn.addEventListener('click', () => setView(btn.dataset.gotoNav));
+  }
+  for (const btn of document.querySelectorAll('[data-set-plugin-guide]')) {
+    btn.addEventListener('click', () => setPluginGuideTab(btn.dataset.setPluginGuide));
+  }
+  for (const btn of document.querySelectorAll('[data-act-cat]')) {
+    btn.addEventListener('click', () => {
+      state.activityCategory = btn.dataset.actCat || 'all';
+      for (const b of document.querySelectorAll('[data-act-cat]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+      refreshActivityView();
+    });
+  }
+  $('act-search-input')?.addEventListener('input', (e) => {
+    state.activitySearch = e.target.value || '';
+    refreshActivityView();
+  });
+  $('act-dev-mode')?.addEventListener('change', (e) => {
+    state.activityDevMode = Boolean(e.target.checked);
+    refreshActivityView();
+  });
+  $('act-refresh-btn')?.addEventListener('click', refreshActivityView);
 
   $('open-setup-guide')?.addEventListener('click', () => openOnboarding(1));
   $('set-open-guide-btn')?.addEventListener('click', () => openOnboarding(1));
@@ -2196,7 +2470,7 @@ function wireEvents() {
   $('drawer-auto-download')?.addEventListener('submit', (e) => {
     e.preventDefault();
     saveQuickSettings({
-      autoPrefetchDailyLimit: Number($('set-auto-prefetch-limit')?.value || 20),
+      autoPrefetchDailyLimit: Number($('ov-auto-prefetch-limit')?.value || 20),
     }, 'Daily download cap saved.');
   });
 
@@ -2300,8 +2574,33 @@ function wireEvents() {
   $('mix-save-playlist-btn')?.addEventListener('click', sendCurrentMixToServer);
 
   // Taste & History
-  $('lb-sync-form')?.addEventListener('submit', (e) => {
+  $('lb-save-btn')?.addEventListener('click', async () => {
+    try {
+      await saveListenBrainzSettings({ showToastOnSuccess: true });
+    } catch (err) {
+      showToast(err.message || 'Could not save ListenBrainz settings.', 'err');
+    }
+  });
+  $('lb-test-btn')?.addEventListener('click', async () => {
+    const box = $('lb-progress-box');
+    setBanner(box, 'Testing ListenBrainz connection...', 'info');
+    try {
+      const res = await api.testListenBrainz({
+        username: $('lb-username')?.value || '',
+        token: ($('lb-token')?.value || '').trim() || null,
+      });
+      setBanner(box, res.message || (res.ok ? 'Connected.' : 'Failed.'), res.ok ? 'ok' : 'err');
+    } catch (err) {
+      setBanner(box, err.message || 'Connection test failed.', 'err');
+    }
+  });
+  $('lb-sync-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    try {
+      await saveListenBrainzSettings({ showToastOnSuccess: false });
+    } catch {
+      // Non-fatal.
+    }
     startListenBrainzImport({
       username: $('lb-username')?.value,
       token: $('lb-token')?.value,
@@ -2493,15 +2792,6 @@ function wireEvents() {
     try {
       const res = await api.testDownloader({ provider, url });
       setBanner(msg, res.message || (res.ok ? 'Connected.' : 'Failed.'), res.ok ? 'ok' : 'err');
-      if (res.ok && provider === 'melodybridge' && state.settings) {
-        state.settings = await api.saveSettings({
-          ...state.settings,
-          downloaderProvider: 'melodybridge',
-          downloaderUrl: url,
-        });
-        await refreshStatus();
-        await refreshMelodyBridgeSettingsUi();
-      }
     } catch (err) {
       setBanner(msg, err.message || 'Connection test failed.', 'err');
     }
@@ -2528,6 +2818,7 @@ function wireEvents() {
         downloadTargetPlaylist: selectedPlaylist,
         autoPrefetchMissing: Boolean(url) && Boolean($('set-auto-prefetch')?.checked),
         autoPrefetchDailyLimit: Number($('set-auto-prefetch-limit')?.value || 20),
+        autoRefreshAfterDownload: Boolean($('set-auto-refresh-download')?.checked),
       });
       await refreshAll();
       await refreshMelodyBridgeSettingsUi();

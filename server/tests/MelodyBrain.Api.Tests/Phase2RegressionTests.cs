@@ -4,15 +4,19 @@ using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Engine;
 using MelodyBrain.Api.Hub;
 using MelodyBrain.Api.Listening;
+using MelodyBrain.Api.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MelodyBrain.Api.Tests;
 
 public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
 {
+    private readonly ApiFactory _factory;
     private readonly HttpClient _client;
 
     public Phase2RegressionTests(ApiFactory factory)
     {
+        _factory = factory;
         _client = factory.CreateClient();
     }
 
@@ -597,5 +601,243 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
         {
             try { File.Delete(dbPath); } catch { }
         }
+    }
+
+    [Fact]
+    public async Task AutoDownloadedTrack_IsMappedAndPrioritizedInLiveQueuesUntilPlayed()
+    {
+        var serverId = "jf-autodl-" + Guid.NewGuid().ToString("N")[..6];
+        var userId = "u-autodl-" + Guid.NewGuid().ToString("N")[..6];
+
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "AutoDownload Jellyfin",
+            PluginVersion = "0.2.0",
+        });
+
+        var store = _factory.Services.GetRequiredService<BrainStore>();
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+        var recService = _factory.Services.GetRequiredService<RecommendationService>();
+
+        // Pick a seed and gather a realistic pool of library tracks so favorites outscore
+        // a newly downloaded track, plus one missing discovery track that gets auto-downloaded.
+        List<TrackRecord> pool;
+        using (var lease = store.Acquire())
+        {
+            var raw = recService.Radio(new RadioRequest
+            {
+                SeedTrackIds = [94],
+                Limit = 60,
+                UsePersonalization = false,
+            });
+            Assert.True(raw.Items.Count >= 35, "Expected at least 35 neighbors in smoke bundle.");
+            pool = raw.Items
+                .Select(i => lease.Snapshot.GetTrack(i.TrackId))
+                .Where(t => t is not null)
+                .Cast<TrackRecord>()
+                .ToList();
+        }
+
+        // Sync first 25 neighbors as existing library tracks, and hold neighbor #26 as the
+        // track that MelodyBrain auto-downloads (similar to the seed, but not the #1 closest).
+        var existingLibrary = pool.Take(25).ToList();
+        var downloadedTrack = pool[25];
+
+        var syncItems = existingLibrary.Select((t, idx) => new HubLibraryItemInput
+        {
+            ServerItemId = $"lib-{idx}",
+            Mbid = t.RecordingMbid,
+            Isrc = t.Isrc,
+            Artist = t.ArtistName,
+            Title = t.Title,
+        }).ToList();
+
+        var initialSync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = syncItems,
+        });
+        initialSync.EnsureSuccessStatusCode();
+
+        // Mark the first 15 existing library tracks as liked/played favorites so personal reranking
+        // strongly favors them over any unplayed track.
+        var favItems = existingLibrary.Take(15).Select((t, idx) => new HubPlaylistTrackInput
+        {
+            ServerItemId = $"lib-{idx}",
+            TrackId = t.TrackId,
+            Artist = t.ArtistName,
+            Title = t.Title,
+        }).ToList();
+        var favRes = await _client.PostAsJsonAsync("/api/v1/favorites/sync", new HubFavoritesSyncRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            Items = favItems,
+        });
+        favRes.EnsureSuccessStatusCode();
+
+        // Record a completed auto-download job and request for downloadedTrack.
+        var jobId = "dl-" + Guid.NewGuid().ToString("N")[..8];
+        var dlTime = DateTimeOffset.UtcNow.AddMinutes(-3);
+        config.SaveDownloadJob(new DownloadJobRecord
+        {
+            Id = jobId,
+            TrackId = downloadedTrack.TrackId,
+            RecordingMbid = downloadedTrack.RecordingMbid,
+            Isrc = downloadedTrack.Isrc,
+            Artist = downloadedTrack.ArtistName,
+            Title = downloadedTrack.Title,
+            Source = "autoplay",
+            Status = "completed",
+            CreatedAt = dlTime.AddSeconds(-20),
+            UpdatedAt = dlTime,
+        });
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = jobId,
+            ServerId = serverId,
+            TrackId = downloadedTrack.TrackId,
+            TrackMbid = downloadedTrack.RecordingMbid,
+            Isrc = downloadedTrack.Isrc,
+            Artist = downloadedTrack.ArtistName,
+            Title = downloadedTrack.Title,
+            TargetPlaylist = "downloads",
+            RequestedAt = dlTime.AddSeconds(-20),
+            BridgeStatus = "completed",
+            ProgressPercent = 100,
+            CompletedAt = dlTime,
+        });
+
+        // Simulate Jellyfin scanning the downloaded file WITHOUT MBID/ISRC and with a YouTube-style suffix.
+        var downloadedItemId = Guid.NewGuid().ToString("N");
+        var incSync = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Items =
+            [
+                new HubLibraryItemInput
+                {
+                    ServerItemId = downloadedItemId,
+                    Mbid = null,
+                    Isrc = null,
+                    Artist = downloadedTrack.ArtistName,
+                    Title = $"{downloadedTrack.Title} (Official Audio)",
+                },
+            ],
+        });
+        incSync.EnsureSuccessStatusCode();
+
+        // 1. Smart Queue must include the freshly auto-downloaded track even with FamiliarityMix=70.
+        var sqRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 70,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            RequestSource = "smart_queue_live",
+        });
+        sqRes.EnsureSuccessStatusCode();
+        var sq = await sqRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(sq);
+        var sqHit = sq!.Items.FirstOrDefault(i => i.TrackId == downloadedTrack.TrackId);
+        Assert.NotNull(sqHit);
+        Assert.Equal(downloadedItemId, sqHit!.ServerItemId);
+        Assert.Equal("New auto-downloaded discovery", sqHit.Reason);
+
+        // 2. Smart Shuffle live only injects Items[0], so the auto-downloaded track must be at slot 0.
+        var ssRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 70,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            RequestSource = "smart_shuffle_live",
+        });
+        ssRes.EnsureSuccessStatusCode();
+        var ss = await ssRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(ss);
+        Assert.NotEmpty(ss!.Items);
+        Assert.Equal(downloadedTrack.TrackId, ss.Items[0].TrackId);
+
+        // 3. Jellyfin Instant Mix must also surface the freshly auto-downloaded track.
+        var imRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 70,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            RequestSource = "jellyfin_instant_mix",
+        });
+        imRes.EnsureSuccessStatusCode();
+        var im = await imRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(im);
+        Assert.Contains(im!.Items, i => i.TrackId == downloadedTrack.TrackId);
+
+        // 4. FamiliarityMix=100 respects familiar-only preference and does not force unplayed downloads.
+        var fam100Res = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 100,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            RequestSource = "smart_queue_live",
+        });
+        fam100Res.EnsureSuccessStatusCode();
+        var fam100 = await fam100Res.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(fam100);
+        Assert.DoesNotContain(fam100!.Items, i => i.Reason == "New auto-downloaded discovery");
+
+        // 5. Once the user plays the auto-downloaded track, it stops being treated as an unplayed download.
+        config.RecordOrUpgradeListeningEvent(new ListeningEventRecord
+        {
+            ServerUserId = userId,
+            TrackId = downloadedTrack.TrackId,
+            ServerItemId = downloadedItemId,
+            Artist = downloadedTrack.ArtistName,
+            Title = downloadedTrack.Title,
+            ArtistKey = TextNormalizer.PrimaryArtistKey(downloadedTrack.ArtistName),
+            StartedAt = DateTimeOffset.UtcNow.AddSeconds(-30),
+            DurationSeconds = 200,
+            ListenedSeconds = 195,
+            CompletionRatio = 0.975,
+            EventType = ListeningEventTypes.Completed,
+            HourOfDay = DateTimeOffset.UtcNow.Hour,
+            DayOfWeek = (int)DateTimeOffset.UtcNow.DayOfWeek,
+            Source = $"plugin:{serverId}",
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        var afterPlayRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 70,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            ExcludeRecentPlayed = false,
+            RequestSource = "smart_queue_live",
+        });
+        afterPlayRes.EnsureSuccessStatusCode();
+        var afterPlay = await afterPlayRes.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(afterPlay);
+        Assert.DoesNotContain(afterPlay!.Items, i => i.TrackId == downloadedTrack.TrackId && i.Reason == "New auto-downloaded discovery");
     }
 }

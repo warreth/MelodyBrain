@@ -251,26 +251,90 @@ public sealed partial class AppConfigStore
         return command.ExecuteScalar() is not null;
     }
 
-    public HashSet<long> GetRecentlyAutoDownloadedTrackIds(DateTimeOffset since)
+    public HashSet<long> GetRecentlyAutoDownloadedTrackIds(DateTimeOffset since, string? userId = null)
     {
-        var ids = new HashSet<long>();
+        var jobCreatedByTrack = new Dictionary<long, DateTimeOffset>();
         using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT DISTINCT track_id
-            FROM download_jobs
-            WHERE track_id IS NOT NULL
-              AND status = 'completed'
-              AND source IN ('autoplay', 'smart_shuffle')
-              AND updated_at >= $since
-            """;
-        command.Parameters.AddWithValue("$since", since.ToString("O", CultureInfo.InvariantCulture));
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
+        using (var command = connection.CreateCommand())
         {
-            if (!reader.IsDBNull(0))
+            command.CommandText = """
+                SELECT dj.track_id, dj.created_at, dj.updated_at
+                FROM download_jobs dj
+                LEFT JOIN download_requests dr ON dr.id = dj.id
+                WHERE dj.track_id IS NOT NULL
+                  AND dj.source IN ('autoplay', 'smart_shuffle')
+                  AND (dj.status = 'completed' OR dr.bridge_status = 'completed')
+                  AND (dj.updated_at >= $since OR (dr.completed_at IS NOT NULL AND dr.completed_at >= $since))
+                """;
+            command.Parameters.AddWithValue("$since", since.ToString("O", CultureInfo.InvariantCulture));
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
             {
-                ids.Add(reader.GetInt64(0));
+                if (reader.IsDBNull(0)) continue;
+                var trackId = reader.GetInt64(0);
+                var created = reader.IsDBNull(1) ? since : ParseTime(reader.GetString(1));
+                var updated = reader.IsDBNull(2) ? created : ParseTime(reader.GetString(2));
+                var baseline = created != DateTimeOffset.MinValue ? created : updated;
+                if (!jobCreatedByTrack.TryGetValue(trackId, out var existing) || baseline > existing)
+                {
+                    jobCreatedByTrack[trackId] = baseline;
+                }
+            }
+        }
+
+        if (jobCreatedByTrack.Count == 0)
+        {
+            return new HashSet<long>();
+        }
+
+        var filterUser = !string.IsNullOrWhiteSpace(userId)
+            && !string.Equals(userId.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+            ? userId.Trim()
+            : null;
+
+        // Exclude auto-downloaded tracks that have already been played since they were queued.
+        var playedTrackIds = new HashSet<long>();
+        var trackIds = jobCreatedByTrack.Keys.ToList();
+        foreach (var chunk in trackIds.Chunk(400))
+        {
+            using var playedCmd = connection.CreateCommand();
+            var placeholders = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                placeholders[i] = "$t" + i;
+                playedCmd.Parameters.AddWithValue(placeholders[i], chunk[i]);
+            }
+            playedCmd.CommandText = $"""
+                SELECT track_id, server_user_id, started_at
+                FROM listening_events
+                WHERE track_id IN ({string.Join(',', placeholders)})
+                """;
+            using var reader = playedCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.IsDBNull(0)) continue;
+                var tid = reader.GetInt64(0);
+                var evUser = reader.IsDBNull(1) ? null : reader.GetString(1);
+                if (filterUser is not null
+                    && !string.IsNullOrWhiteSpace(evUser)
+                    && !string.Equals(evUser.Trim(), filterUser, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var startedAt = reader.IsDBNull(2) ? DateTimeOffset.MinValue : ParseTime(reader.GetString(2));
+                if (jobCreatedByTrack.TryGetValue(tid, out var dlBaseline) && startedAt >= dlBaseline)
+                {
+                    playedTrackIds.Add(tid);
+                }
+            }
+        }
+
+        var ids = new HashSet<long>();
+        foreach (var tid in jobCreatedByTrack.Keys)
+        {
+            if (!playedTrackIds.Contains(tid))
+            {
+                ids.Add(tid);
             }
         }
         return ids;

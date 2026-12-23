@@ -96,6 +96,8 @@ public sealed class RecommendationItem
     public int MatchPercent { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal double RawScore { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal double BaseScore { get; init; }
     public bool InLibrary { get; init; }
     public string Reason { get; init; } = "radio";
     public double? Bpm { get; set; }

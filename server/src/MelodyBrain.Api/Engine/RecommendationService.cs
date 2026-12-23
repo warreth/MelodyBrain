@@ -1276,6 +1276,7 @@ public sealed class RecommendationService
             Score = calibrated,
             MatchPercent = ScoreCalibration.ToMatchPercent(calibrated),
             RawScore = candidate.Score,
+            BaseScore = candidate.BaseScore,
             InLibrary = candidate.InLibrary,
             Reason = candidate.Reason,
         };

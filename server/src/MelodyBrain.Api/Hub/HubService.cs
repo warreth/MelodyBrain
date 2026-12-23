@@ -163,6 +163,19 @@ public sealed class HubService
             using var readScope = snapshot.BeginReadScope();
             var existingCache = _config.GetServerLibraryResolutionCache(serverId);
             var batchCache = new Dictionary<(string Mbid, string Isrc, string Artist, string Title), TrackRecord?>();
+            var recentDownloads = _config.ListRecentDownloadRequests(200)
+                .Where(r => r.TrackId is not null
+                            && string.Equals(r.BridgeStatus, "completed", StringComparison.OrdinalIgnoreCase)
+                            && r.RequestedAt >= DateTimeOffset.UtcNow.AddDays(-14)
+                            && (string.IsNullOrWhiteSpace(r.ServerId)
+                                || string.Equals(r.ServerId, serverId, StringComparison.Ordinal)))
+                .Select(r => (
+                    TrackId: r.TrackId!.Value,
+                    Mbid: r.TrackMbid?.Trim() ?? string.Empty,
+                    Isrc: r.Isrc?.Trim() ?? string.Empty,
+                    ArtistKey: TextNormalizer.PrimaryArtistKey(r.Artist),
+                    TitleKey: TextNormalizer.Normalize(r.Title)))
+                .ToList();
             foreach (var item in request.Items)
             {
                 if (string.IsNullOrWhiteSpace(item.ServerItemId))
@@ -197,6 +210,39 @@ public sealed class HubService
                         Artist = item.Artist,
                         Title = item.Title,
                     }, allowArtistFallback: false)?.Track;
+
+                    // When a freshly downloaded file arrives with missing MBID/ISRC or slightly
+                    // decorated tags (e.g. "(Official Audio)"), bind it back to the exact TrackId
+                    // that MelodyBrain requested so auto-downloaded picks stay matched.
+                    if (recentDownloads.Count > 0)
+                    {
+                        var itemArtistKey = TextNormalizer.PrimaryArtistKey(normArtist);
+                        var itemTitleKey = TextNormalizer.Normalize(normTitle);
+                        foreach (var dl in recentDownloads)
+                        {
+                            var matchesDownload =
+                                (normMbid.Length > 0 && dl.Mbid.Length > 0 && string.Equals(normMbid, dl.Mbid, StringComparison.OrdinalIgnoreCase))
+                                || (normIsrc.Length > 0 && dl.Isrc.Length > 0 && string.Equals(normIsrc, dl.Isrc, StringComparison.OrdinalIgnoreCase))
+                                || (itemArtistKey.Length > 0 && itemTitleKey.Length > 0 && dl.ArtistKey == itemArtistKey
+                                    && (dl.TitleKey == itemTitleKey
+                                        || (dl.TitleKey.Length >= 4 && itemTitleKey.StartsWith(dl.TitleKey + " ", StringComparison.Ordinal))
+                                        || (itemTitleKey.Length >= 4 && dl.TitleKey.StartsWith(itemTitleKey + " ", StringComparison.Ordinal))));
+                            if (!matchesDownload)
+                            {
+                                continue;
+                            }
+                            if (resolvedTrack is null || resolvedTrack.TrackId != dl.TrackId)
+                            {
+                                var requestedTrack = snapshot.GetTrack(dl.TrackId);
+                                if (requestedTrack is not null)
+                                {
+                                    resolvedTrack = requestedTrack;
+                                }
+                            }
+                            break;
+                        }
+                    }
+
                     batchCache[key] = resolvedTrack;
                 }
                 if (resolvedTrack is not null)
@@ -719,23 +765,31 @@ public sealed class HubService
         if (libraryOnly
             && librarySet is not null
             && librarySet.Count > 0
-            && sourceLabel is "smart_queue_live" or "smart_shuffle_live" or "audiomuse_similar_tracks")
+            && appliedMix < 100
+            && sourceLabel is "smart_queue_live" or "smart_shuffle_live" or "audiomuse_similar_tracks" or "jellyfin_instant_mix")
         {
-            var recentAutoIds = _config.GetRecentlyAutoDownloadedTrackIds(DateTimeOffset.UtcNow.AddDays(-14));
+            var recentAutoIds = _config.GetRecentlyAutoDownloadedTrackIds(
+                DateTimeOffset.UtcNow.AddDays(-14),
+                request.UserId);
             if (recentAutoIds.Count > 0)
             {
                 recentAutoIds.IntersectWith(librarySet);
                 recentAutoIds.ExceptWith(combinedExcluded);
                 if (recentAutoIds.Count > 0)
                 {
-                    var topPickedScore = picked.Count > 0 ? picked[0].Score : 0;
-                    var minBoostScore = Math.Max(0.62, topPickedScore - 0.12);
-                    var maxBoost = Math.Max(1, limit / 3);
+                    // Gate on genuine seed similarity (BaseScore) rather than post-spread display
+                    // Score so unplayed downloads are not drowned out by liked/familiar boosts.
+                    var topBaseScore = result.Items.Count > 0
+                        ? result.Items.Max(i => i.BaseScore)
+                        : 0;
+                    var minBaseScore = Math.Max(0.15, topBaseScore - 0.35);
+                    var maxBoost = Math.Min(limit, Math.Max(1, (limit + 1) / 3));
                     var boosted = result.Items
-                        .Take(20)
                         .Where(item => recentAutoIds.Contains(item.TrackId)
                                        && !IsExplicitlyExcluded(item)
-                                       && item.Score >= minBoostScore)
+                                       && item.BaseScore >= minBaseScore)
+                        .OrderByDescending(item => item.BaseScore)
+                        .ThenByDescending(item => item.RawScore)
                         .Take(maxBoost)
                         .ToList();
                     if (boosted.Count > 0)
@@ -745,11 +799,21 @@ public sealed class HubService
                             freshBoostedIds.Add(b.TrackId);
                         }
                         var reordered = new List<RecommendationItem>(limit);
-                        if (picked.Count > 0 && picked[0].Score > boosted[0].Score && !freshBoostedIds.Contains(picked[0].TrackId))
+                        // Smart Shuffle live only injects Items[0], and tiny batches need slot 0.
+                        var keepLead = sourceLabel != "smart_shuffle_live"
+                            && limit >= 3
+                            && picked.Count > 0
+                            && !freshBoostedIds.Contains(picked[0].TrackId)
+                            && picked[0].BaseScore > boosted[0].BaseScore + 0.12;
+                        if (keepLead)
                         {
                             reordered.Add(picked[0]);
                         }
-                        reordered.AddRange(boosted);
+                        foreach (var b in boosted)
+                        {
+                            if (reordered.Count >= limit) break;
+                            reordered.Add(b);
+                        }
                         foreach (var item in picked)
                         {
                             if (reordered.Count >= limit) break;

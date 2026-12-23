@@ -8,7 +8,7 @@ MelodyBrain runs a local 1M or 5M track model ranked by your own plays, skips, a
 
 ## What it does
 
-- **Auto-download and auto-clean**: missing recommendations queue to MelodyBridge with zero API keys. Favorites and playlist additions stay; unused previews are cleaned up by retention rules.
+- **Auto-download and auto-clean**: MelodyBrain automatically detects a running MelodyBridge instance (including local Docker/host networks via `host.docker.internal`) with zero API keys. Missing recommendations queue to MelodyBridge; favorites and playlist additions stay while unused previews expire by retention rules.
 - **Discovery outside your library**: Song Radio, Discover Weekly, Daily Mixes, and Running/BPM playlists powered by a local CPU vector model (1M Lite or 5M Deep).
 - **Smart Queue and Smart Shuffle**: Smart Queue appends playable tracks when 0 or 1 song remains in the queue and playback passes your trigger percentage. Smart Shuffle weaves recommendations between shuffled songs. Both balance played favorites against unplayed or freshly downloaded library tracks, exclude queued or recent plays, and save snapshots for one-click playlist Undo.
 - **Native Finamp, Jellyfin Web, and Navidrome support**: `InstantMix`, `/Albums/*/Similar`, `More Like This`, and `/AudioMuseAI/*` work out of the box for Finamp (Similar, Continuous, Album Mix), Jellyfin Web/Desktop, and Symfonium. Navidrome adds OpenSubsonic `sonicSimilarity` for Symfonium, Feishin, and Tempus. Server-side Smart Queue automatically pauses when Finamp drives its own Radio queue so tracks are never queued twice.
@@ -16,7 +16,7 @@ MelodyBrain runs a local 1M or 5M track model ranked by your own plays, skips, a
 - **Local personalization with cross-source dedup**: plays, skips, favorites, `Less like this`, Spotify exports, and scheduled ListenBrainz sync stay on your hardware. Plays from Jellyfin/Navidrome plugins and ListenBrainz are automatically deduplicated by track and UTC timestamp so stats are never double-counted.
 - **Plain-text Activity log**: see every recommendation, queue choice, download, and sync decision clearly, with an optional developer toggle for raw payloads.
 - **Zero stored passwords**: thin Jellyfin and Navidrome plugins push metadata and events to your Hub URL without sharing server credentials.
-- **Themes and accents**: Auto, Light, and Dark modes with 9 shared accent palettes.
+- **Themes, live popovers, and visual setup**: 5 high-contrast themes (Midnight Navy, Glacier Light, Porcelain Rose, Charcoal Crimson, High Contrast) with accent colors, live `?` popovers that insert your active settings in plain English, a 4-step Setup guide, and a visual server plugin wizard.
 
 
 ## Models

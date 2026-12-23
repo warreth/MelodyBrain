@@ -51,10 +51,10 @@ MelodyBrain never stores Jellyfin or Navidrome passwords or API keys.
 
 ## MelodyBridge
 
-MelodyBridge owns downloads, the `Downloads` playlist, and retention cleanup. MelodyBrain only sends track requests to `POST /api/v1/tracks/request`.
+MelodyBrain owns discovery and automatically probes common local URLs on startup (including `http://melodybridge:3333` in the full stack and `http://host.docker.internal:3333` via `extra_hosts`). MelodyBridge owns downloads, the `Downloads` playlist, and retention cleanup. MelodyBrain only sends track requests to `POST /api/v1/tracks/request`.
 
-1. In MelodyBrain Settings, MelodyBridge, confirm the URL is `http://melodybridge:3333` in the full stack (or your LAN address).
-2. Click Test connection and save. No API key is needed.
+1. Open the 4-step Setup guide (Step 3) or Settings, MelodyBridge to confirm the detected URL.
+2. If auto-detection did not find your instance, enter its LAN address, click Test connection, and save. No API key is needed.
 
 ## Reverse proxy
 

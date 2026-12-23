@@ -111,7 +111,8 @@
 
         <section class="guide-section" id="shuffle">
           <h2>Smart Queue and Smart Shuffle</h2>
-          <p>Configure both from <strong>Overview</strong> or <strong>Settings</strong>. Smart Queue triggers when 0 or 1 track remains in the queue and the current song passes your trigger percentage. Smart Shuffle weaves recommendations into shuffled playback every N tracks. Both exclude tracks already in your queue or recently played.</p>
+          <p><strong>Smart Queue</strong> appends matching library tracks when 0 or 1 song remains and playback passes your trigger percentage. <strong>Live Smart Shuffle</strong> weaves recommendations into shuffled Jellyfin playback every N tracks. <strong>Smart Playlist Shuffle</strong> builds or updates a synced playlist for any player, including apps that lack remote queue control. Both exclude tracks already in your queue or recently played.</p>
+          <p>Every control includes a live <strong>?</strong> popover that explains what the setting does using your current numbers.</p>
           <p><strong>How Familiarity works:</strong> in <strong>Explore</strong> and playlist builders, Familiarity splits tracks in your library against new discoveries outside your library. In live queues (which can only play files already in your library), Familiarity balances played favorites against unplayed or freshly downloaded library tracks, while MelodyBridge quietly prefetches new discoveries in the background when auto-download is enabled.</p>
           <p>Under <strong>Playlists</strong>, pick any synced playlist to run <strong>Smart Shuffle</strong>, <strong>Extend</strong>, or <strong>Running / BPM</strong>, preview the picks, and save a copy or edit in place with one-click <strong>Undo</strong>.</p>
         </section>
@@ -128,7 +129,7 @@
 
         <section class="guide-section" id="bridge">
           <h2>Auto-download and cleanup with MelodyBridge</h2>
-          <p>MelodyBrain works standalone, or paired with MelodyBridge (pre-wired in the full stack at <code>http://melodybridge:3333</code> with zero API keys) to download missing recommendations into the <code>Downloads</code> playlist automatically.</p>
+          <p>MelodyBrain works standalone, or paired with MelodyBridge. On startup and inside Step 3 of the Setup guide, MelodyBrain automatically probes common local addresses (including <code>http://melodybridge:3333</code> in Docker and <code>host.docker.internal:3333</code>) and connects with zero API keys when found. Open the MelodyBridge UI from that card when you want full playlist downloads or multi-source syncing.</p>
           <div class="note"><strong>Keep what you love.</strong> Heart a track or add it to a playlist and MelodyBridge keeps it. Unused preview downloads expire automatically based on your retention rules. Make sure the Downloads folder is part of your Jellyfin or Navidrome music library so new tracks appear after a scan.</div>
         </section>
 

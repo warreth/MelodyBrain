@@ -9,6 +9,14 @@
     "imageUrl": "https://brain.melodybridge.app/assets/melodybrain-plugin-icon.png",
     "versions": [
       {
+        "version": "1.1.0.0",
+        "changelog": "MelodyBrain v1.1.0, plugin version 1.1.0.0.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/warreth/MelodyBrain/releases/download/v1.1.0/melodybrain-jellyfin-1.1.0.zip",
+        "checksum": "9c20a64a6db58a5cccef94a4ba096c84",
+        "timestamp": "2026-12-23T15:01:25Z"
+      },
+      {
         "version": "1.0.9.4",
         "changelog": "MelodyBrain v1.1.0-beta4, plugin version 1.0.9.4.",
         "targetAbi": "12.0.0.0",

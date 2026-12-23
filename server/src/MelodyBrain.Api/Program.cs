@@ -129,7 +129,13 @@ builder.Services.AddSingleton<AppConfigStore>(services =>
     return new AppConfigStore(PathHelpers.ResolvePath(configured, environment.ContentRootPath));
 });
 builder.Services.AddSingleton<DownloaderFactory>();
+builder.Services.AddSingleton(new MelodyBridgeAutoDetectOptions
+{
+    Enabled = !builder.Environment.IsEnvironment("Testing")
+              && Environment.GetEnvironmentVariable("MELODYBRAIN_DISABLE_AUTODETECT") != "1",
+});
 builder.Services.AddSingleton<MelodyBrain.Api.Services.ActivityService>();
+builder.Services.AddSingleton<MelodyBridgeAutoDetectService>();
 builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddSingleton<ListeningHistoryService>();
 builder.Services.AddSingleton<PersonalReranker>();
@@ -152,6 +158,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     // Tests exercise the scheduler service directly and must not start playlists.
     builder.Services.AddHostedService<AutomationWorker>();
+    if (Environment.GetEnvironmentVariable("MELODYBRAIN_DISABLE_AUTODETECT") != "1")
+    {
+        builder.Services.AddHostedService<MelodyBridgeStartupProbe>();
+    }
 }
 
 var app = builder.Build();

@@ -492,4 +492,127 @@ public sealed class ConnectorTests
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task MelodyBridgeAutoDetect_FindsHealthyEndpointAndIgnoresOtherApps()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-autodetect-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        using var decoy = StartLocalHealthListener(
+            """{"service":"something-else","status":"up"}""",
+            out var decoyUrl);
+        using var real = StartLocalHealthListener(
+            """{"status":"ok","version":"1.2.3","liked_playlist_id":"system-liked"}""",
+            out var realUrl);
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            var service = new MelodyBridgeAutoDetectService(
+                config,
+                new StubHttpClientFactory(new HttpClient()),
+                new MelodyBridgeAutoDetectOptions
+                {
+                    Enabled = true,
+                    CandidateUrls = new[] { decoyUrl, realUrl },
+                    ProbeTimeout = TimeSpan.FromSeconds(2),
+                },
+                NullLogger<MelodyBridgeAutoDetectService>.Instance);
+
+            var found = await service.TryAutoDetectAsync();
+            Assert.NotNull(found);
+            Assert.Equal(realUrl.TrimEnd('/'), found!.Url);
+            Assert.Equal("1.2.3", found.Version);
+            Assert.True(found.AutoDetected);
+
+            var saved = config.GetSettings();
+            Assert.Equal("melodybridge", saved.DownloaderProvider);
+            Assert.Equal(realUrl.TrimEnd('/'), saved.DownloaderUrl);
+            Assert.True(saved.DownloaderAutoDetected);
+            Assert.False(saved.DownloaderUserDisabled);
+        }
+        finally
+        {
+            decoy.Stop();
+            real.Stop();
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task MelodyBridgeAutoDetect_RespectsUserDisableUnlessForced()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-autodetect-dis-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        using var real = StartLocalHealthListener(
+            """{"status":"ok","version":"1.5.0"}""",
+            out var realUrl);
+        try
+        {
+            var config = new AppConfigStore(Path.Combine(root, "app_config.sqlite"));
+            config.SaveSettings(new AppSettings
+            {
+                DownloaderProvider = "none",
+                DownloaderUrl = null,
+                DownloaderUserDisabled = true,
+            });
+            var service = new MelodyBridgeAutoDetectService(
+                config,
+                new StubHttpClientFactory(new HttpClient()),
+                new MelodyBridgeAutoDetectOptions
+                {
+                    Enabled = true,
+                    CandidateUrls = new[] { realUrl },
+                    ProbeTimeout = TimeSpan.FromSeconds(2),
+                },
+                NullLogger<MelodyBridgeAutoDetectService>.Instance);
+
+            Assert.Null(await service.TryAutoDetectAsync(force: false));
+            Assert.Equal("none", config.GetSettings().DownloaderProvider);
+
+            var forced = await service.TryAutoDetectAsync(force: true);
+            Assert.NotNull(forced);
+            Assert.Equal(realUrl.TrimEnd('/'), forced!.Url);
+            Assert.False(config.GetSettings().DownloaderUserDisabled);
+            Assert.True(config.GetSettings().DownloaderAutoDetected);
+        }
+        finally
+        {
+            real.Stop();
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static HttpListener StartLocalHealthListener(string jsonBody, out string baseUrl)
+    {
+        using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        baseUrl = $"http://127.0.0.1:{port}";
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"{baseUrl}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                try
+                {
+                    var ctx = await listener.GetContextAsync();
+                    var bytes = Encoding.UTF8.GetBytes(jsonBody);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json";
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.Close();
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        });
+        return listener;
+    }
 }

@@ -11,6 +11,8 @@ services:
       - TZ=Europe/Brussels
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

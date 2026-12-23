@@ -106,6 +106,7 @@ public sealed class MelodyBridgeStatusDto
     public string? Url { get; init; }
     public string? PublicUrl { get; init; }
     public bool Reachable { get; init; }
+    public bool AutoDetected { get; init; }
     public string? Version { get; init; }
     public string Message { get; init; } = string.Empty;
 }

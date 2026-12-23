@@ -26,6 +26,7 @@ public sealed class HubService
     private readonly DownloaderFactory _downloaders;
     private readonly BpmLookupService _bpmLookup;
     private readonly ActivityService? _activity;
+    private readonly MelodyBridgeAutoDetectService? _autoDetect;
     private readonly ILogger<HubService> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _mixRefreshActivityAt = new(StringComparer.OrdinalIgnoreCase);
 
@@ -39,7 +40,8 @@ public sealed class HubService
         DownloaderFactory downloaders,
         BpmLookupService bpmLookup,
         ILogger<HubService> logger,
-        ActivityService? activity = null)
+        ActivityService? activity = null,
+        MelodyBridgeAutoDetectService? autoDetect = null)
     {
         _config = config;
         _store = store;
@@ -51,6 +53,7 @@ public sealed class HubService
         _bpmLookup = bpmLookup;
         _logger = logger;
         _activity = activity;
+        _autoDetect = autoDetect;
     }
 
     public async Task<HubStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -62,6 +65,16 @@ public sealed class HubService
 
         MelodyBridgeStatusDto bridgeStatus;
         var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+        if (provider == "none" && !settings.DownloaderUserDisabled && _autoDetect is not null)
+        {
+            var found = await _autoDetect.TryAutoDetectAsync(force: false, cancellationToken);
+            if (found is not null)
+            {
+                settings = _config.GetSettings();
+                provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
+            }
+        }
+
         if (provider != "melodybridge")
         {
             bridgeStatus = new MelodyBridgeStatusDto
@@ -70,6 +83,7 @@ public sealed class HubService
                 Url = settings.DownloaderUrl,
                 PublicUrl = settings.DownloaderPublicUrl,
                 Reachable = false,
+                AutoDetected = false,
                 Message = provider is "webhook" or "generic"
                     ? "Custom downloader webhook configured."
                     : "Not configured.",
@@ -87,12 +101,26 @@ public sealed class HubService
                 else
                 {
                     var test = await client.TestConnectionAsync(cancellationToken);
+                    if (!test.Ok && settings.DownloaderAutoDetected && _autoDetect is not null)
+                    {
+                        var rediscovered = await _autoDetect.TryAutoDetectAsync(force: false, cancellationToken);
+                        if (rediscovered is not null && !string.Equals(rediscovered.Url, settings.DownloaderUrl, StringComparison.OrdinalIgnoreCase))
+                        {
+                            settings = _config.GetSettings();
+                            client = _downloaders.CreateMelodyBridge(settings);
+                            if (client is not null)
+                            {
+                                test = await client.TestConnectionAsync(cancellationToken);
+                            }
+                        }
+                    }
                     bridgeStatus = new MelodyBridgeStatusDto
                     {
                         Configured = true,
                         Url = settings.DownloaderUrl,
                         PublicUrl = settings.DownloaderPublicUrl,
                         Reachable = test.Ok,
+                        AutoDetected = settings.DownloaderAutoDetected,
                         Version = test.Version,
                         Message = test.Message,
                     };
@@ -106,6 +134,7 @@ public sealed class HubService
                     Url = settings.DownloaderUrl,
                     PublicUrl = settings.DownloaderPublicUrl,
                     Reachable = false,
+                    AutoDetected = settings.DownloaderAutoDetected,
                     Message = exception.Message,
                 };
             }

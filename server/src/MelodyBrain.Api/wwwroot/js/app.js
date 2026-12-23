@@ -126,6 +126,18 @@ function isMelodyBridgeConfigured() {
     && Boolean((state.settings?.downloaderUrl || '').trim());
 }
 
+function resolveMelodyBridgePublicUrl() {
+  const configured = (state.status?.melodyBridge?.publicUrl || state.settings?.downloaderPublicUrl || '').trim();
+  const isDefaultLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:3333)?\/?$/i.test(configured);
+  const onRemoteHost = window.location.hostname
+    && window.location.hostname !== 'localhost'
+    && window.location.hostname !== '127.0.0.1';
+  if (configured && !(isDefaultLocal && onRemoteHost)) {
+    return configured.replace(/\/+$/, '');
+  }
+  return `${window.location.protocol}//${window.location.hostname}:3333`;
+}
+
 function syncThemeUi() {
   const apiTheme = window.melodyTheme;
   const pref = apiTheme ? apiTheme.getThemePreference() : 'auto';
@@ -2154,6 +2166,7 @@ function syncSettingsForms() {
   if ($('lb-clear-token-row')) $('lb-clear-token-row').hidden = !s.hasListenBrainzToken;
   if ($('lb-clear-token')) $('lb-clear-token').checked = false;
   if ($('ob-mb-url')) $('ob-mb-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
+  if ($('ob-mb-url-connected')) $('ob-mb-url-connected').value = s.downloaderUrl || '';
   if ($('ob-auto-prefetch')) $('ob-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
 
   const a = state.automation?.config;
@@ -2210,6 +2223,12 @@ function renderMelodyBridgePlaylistDropdown(items) {
 
 async function refreshMelodyBridgeSettingsUi() {
   renderMelodyBridgePlaylistDropdown(state.mbPlaylists);
+  const openBtn = $('set-open-mb-ui');
+  if (openBtn) {
+    const reachable = Boolean(state.status?.melodyBridge?.reachable);
+    openBtn.hidden = !reachable;
+    openBtn.href = resolveMelodyBridgePublicUrl();
+  }
   const cleanupCard = $('downloads-cleanup-card');
   const hint = $('mb-playlist-hint');
   if (!isMelodyBridgeConfigured()) {
@@ -2420,6 +2439,24 @@ function updateOnboardingUi() {
       readyBanner.textContent = `${(state.status?.activeTier || 'lite').toUpperCase()} bundle is ready (${formatNumber(tracks)} tracks). You can continue to Step 2.`;
     }
   }
+  const mb = state.status?.melodyBridge;
+  const mbReachable = Boolean(mb?.reachable);
+  const mbPublicUrl = resolveMelodyBridgePublicUrl();
+  if ($('ob-mb-connected-box')) $('ob-mb-connected-box').hidden = !mbReachable;
+  if ($('ob-mb-manual-box')) $('ob-mb-manual-box').hidden = mbReachable;
+  if ($('ob-open-mb-ui')) $('ob-open-mb-ui').href = mbPublicUrl;
+  if ($('ob-mb-connected-badge')) {
+    $('ob-mb-connected-badge').textContent = mb?.autoDetected ? 'Auto-detected & connected' : 'Connected';
+  }
+  if ($('ob-mb-connected-meta') && mbReachable) {
+    const ver = mb?.version ? ` (v${mb.version})` : '';
+    const how = mb?.autoDetected ? 'Auto-detected' : 'Connected';
+    $('ob-mb-connected-meta').textContent = `${how} at ${mb.url || mbPublicUrl}${ver}. New discoveries download into your Downloads playlist automatically when enabled.`;
+  }
+  if ($('ob-mb-url-connected') && mb?.url) {
+    $('ob-mb-url-connected').value = mb.url;
+  }
+
   renderOnboardingServers();
 }
 
@@ -2882,10 +2919,10 @@ function wireEvents() {
     setView('taste');
   });
 
-  $('ob-mb-test-btn')?.addEventListener('click', async () => {
-    const url = ($('ob-mb-url')?.value || '').trim();
+  const saveAndTestOnboardingMb = async (urlInputId, statusNode) => {
+    const url = ($(urlInputId)?.value || '').trim();
     if (!url) {
-      setBanner($('ob-mb-test-msg'), 'Leave blank to skip MelodyBridge setup.', 'info');
+      setBanner(statusNode, 'Leave blank to skip MelodyBridge setup.', 'info');
       return;
     }
     try {
@@ -2901,13 +2938,57 @@ function wireEvents() {
           await refreshStatus();
           syncSettingsForms();
           refreshOverview();
+          updateOnboardingUi();
         }
-        setBanner($('ob-mb-test-msg'), test.message || 'Connected to MelodyBridge and saved.', 'ok');
+        setBanner(statusNode, test.message || 'Connected to MelodyBridge and saved.', 'ok');
       } else {
-        setBanner($('ob-mb-test-msg'), test.message || 'Could not reach MelodyBridge.', 'err');
+        setBanner(statusNode, test.message || 'Could not reach MelodyBridge.', 'err');
       }
     } catch (err) {
-      setBanner($('ob-mb-test-msg'), err.message || 'MelodyBridge test failed.', 'err');
+      setBanner(statusNode, err.message || 'MelodyBridge test failed.', 'err');
+    }
+  };
+
+  $('ob-mb-test-btn')?.addEventListener('click', () => saveAndTestOnboardingMb('ob-mb-url', $('ob-mb-test-msg')));
+  $('ob-mb-retest-btn')?.addEventListener('click', () => saveAndTestOnboardingMb('ob-mb-url-connected', $('ob-mb-test-msg')));
+
+  $('ob-mb-autodetect-btn')?.addEventListener('click', async () => {
+    const msg = $('ob-mb-test-msg');
+    setBanner(msg, 'Searching Docker and localhost for MelodyBridge...', 'info');
+    try {
+      const res = await api.autoDetectDownloader();
+      if (res.ok) {
+        await refreshAll();
+        updateOnboardingUi();
+        showToast(res.message || 'MelodyBridge auto-detected.', 'ok');
+      } else {
+        setBanner(msg, res.message || 'No MelodyBridge instance found.', 'warn');
+      }
+    } catch (err) {
+      setBanner(msg, err.message || 'Auto-detect failed.', 'err');
+    }
+  });
+
+  $('ob-auto-prefetch')?.addEventListener('change', (e) => {
+    if (isMelodyBridgeConfigured()) {
+      saveQuickSettings({ autoPrefetchMissing: e.target.checked }, 'Auto-download updated.');
+    }
+  });
+
+  $('set-dl-autodetect-btn')?.addEventListener('click', async () => {
+    const msg = $('set-dl-test-result');
+    setBanner(msg, 'Searching Docker and localhost for MelodyBridge...', 'info');
+    try {
+      const res = await api.autoDetectDownloader();
+      if (res.ok) {
+        await refreshAll();
+        await refreshMelodyBridgeSettingsUi();
+        setBanner(msg, res.message || 'MelodyBridge auto-detected.', 'ok');
+      } else {
+        setBanner(msg, res.message || 'No MelodyBridge instance found.', 'warn');
+      }
+    } catch (err) {
+      setBanner(msg, err.message || 'Auto-detect failed.', 'err');
     }
   });
 

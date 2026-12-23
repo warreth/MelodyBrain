@@ -86,6 +86,10 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(body),
   }),
+  autoDetectDownloader: () => request('/api/v1/settings/autodetect/downloader', {
+    method: 'POST',
+    body: '{}',
+  }),
   melodyBridgePlaylists: () => request('/api/v1/settings/melodybridge/playlists'),
   melodyBridgeDownloads: () => request('/api/v1/settings/melodybridge/downloads-settings'),
   saveMelodyBridgeDownloads: (body) => request('/api/v1/settings/melodybridge/downloads-settings', {

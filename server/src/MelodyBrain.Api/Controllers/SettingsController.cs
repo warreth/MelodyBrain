@@ -14,13 +14,16 @@ public sealed class SettingsController : ControllerBase
 {
     private readonly AppConfigStore _config;
     private readonly DownloaderFactory _downloaders;
+    private readonly MelodyBridgeAutoDetectService _autoDetect;
 
     public SettingsController(
         AppConfigStore config,
-        DownloaderFactory downloaders)
+        DownloaderFactory downloaders,
+        MelodyBridgeAutoDetectService autoDetect)
     {
         _config = config;
         _downloaders = downloaders;
+        _autoDetect = autoDetect;
     }
 
     [HttpGet]
@@ -103,9 +106,12 @@ public sealed class SettingsController : ControllerBase
         if (settings.DownloaderProvider == "none")
         {
             settings.DownloaderUrl = null;
+            settings.DownloaderAutoDetected = false;
+            settings.DownloaderUserDisabled = true;
         }
         else
         {
+            settings.DownloaderUserDisabled = false;
             if (string.IsNullOrWhiteSpace(settings.DownloaderUrl)
                 && settings.DownloaderProvider == "webhook")
             {
@@ -120,11 +126,43 @@ public sealed class SettingsController : ControllerBase
                     return BadRequest(new { message = $"Downloader {error}" });
                 }
                 settings.DownloaderUrl = baseUrl;
+                var urlChanged = !string.Equals(
+                    existing.DownloaderUrl?.TrimEnd('/'),
+                    baseUrl.TrimEnd('/'),
+                    StringComparison.OrdinalIgnoreCase);
+                settings.DownloaderAutoDetected = existing.DownloaderAutoDetected && !urlChanged;
             }
         }
 
         _config.SaveSettings(settings);
         return Ok(SettingsResponse.From(settings));
+    }
+
+    [HttpPost("autodetect/downloader")]
+    [ProducesResponseType(typeof(ConnectionTestResult), StatusCodes.Status200OK)]
+    public async Task<IActionResult> AutoDetectDownloader(CancellationToken cancellationToken)
+    {
+        var result = await _autoDetect.TryAutoDetectAsync(force: true, cancellationToken);
+        if (result is null)
+        {
+            return Ok(new
+            {
+                ok = false,
+                url = (string?)null,
+                version = (string?)null,
+                message = "No MelodyBridge instance found on default Docker or localhost addresses.",
+            });
+        }
+        return Ok(new
+        {
+            ok = true,
+            url = result.Url,
+            version = result.Version,
+            autoDetected = true,
+            message = string.IsNullOrWhiteSpace(result.Version)
+                ? $"Detected and connected to MelodyBridge at {result.Url}."
+                : $"Detected and connected to MelodyBridge v{result.Version} at {result.Url}.",
+        });
     }
 
     [HttpPost("test/downloader")]

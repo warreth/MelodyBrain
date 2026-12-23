@@ -1123,9 +1123,11 @@
                   <label class="field-label" for="set-dl-url">MelodyBridge URL</label>
                   <div class="input-action-row">
                     <input type="url" id="set-dl-url" class="input" placeholder="http://melodybridge:3333">
+                    <button type="button" id="set-dl-autodetect-btn" class="btn btn-secondary">Auto-detect</button>
                     <button type="button" id="set-dl-test-btn" class="btn btn-secondary">Test</button>
+                    <a id="set-open-mb-ui" href="http://localhost:3333" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" hidden>Open MelodyBridge UI</a>
                   </div>
-                  <small class="muted">Example: <code>http://melodybridge:3333</code> (Docker) or <code>http://localhost:3333</code>.</small>
+                  <small class="muted">MelodyBrain automatically checks Docker and localhost addresses when left unconfigured.</small>
                 </div>
                 <div id="set-dl-test-result" class="status-banner" hidden></div>
 
@@ -1420,22 +1422,42 @@
         <div id="ob-connected-servers" class="import-status-box mt-6"></div>
       </div>
 
-      <!-- STEP 3: MELODYBRIDGE (OPTIONAL COMPANION) -->
+      <!-- STEP 3: MELODYBRIDGE (AUTO-DETECTED OR OPTIONAL COMPANION) -->
       <div id="ob-panel-3" class="ob-panel" hidden>
-        <div class="guide-box">
-          <strong>Recommended companion: MelodyBridge</strong>
-          <p class="muted small-text mt-6 mb-10">Automatically download new discoveries right into Jellyfin or Navidrome so you can actually play songs outside your current library. Leave blank to skip.</p>
-          <div class="field-row">
-            <label class="field-label" for="ob-mb-url">MelodyBridge URL</label>
-            <div class="input-action-row">
-              <input type="url" id="ob-mb-url" class="input" placeholder="http://melodybridge:3333">
-              <button type="button" id="ob-mb-test-btn" class="btn btn-primary">Test &amp; save</button>
-            </div>
+        <div id="ob-mb-connected-box" class="guide-box" hidden>
+          <div class="card-header mb-8">
+            <strong>MelodyBridge is ready</strong>
+            <span id="ob-mb-connected-badge" class="pill pill-ok">Detected &amp; connected</span>
+          </div>
+          <p id="ob-mb-connected-meta" class="muted small-text mb-10">Automatically connected and ready to download new discoveries into your Downloads playlist.</p>
+          <p class="small-text mb-10">Want advanced features like full Spotify playlist downloads and syncing? Open the MelodyBridge web UI.</p>
+          <div class="btn-group">
+            <a id="ob-open-mb-ui" href="http://localhost:3333" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Open MelodyBridge UI</a>
           </div>
           <label class="toggle-line mt-12">
             <input type="checkbox" role="switch" id="ob-auto-prefetch" class="switch-input">
             <span>Auto-download missing discoveries (up to daily cap)</span>
           </label>
+          <details class="advanced-box mt-10">
+            <summary>Change MelodyBridge URL</summary>
+            <div class="input-action-row mt-8">
+              <input type="url" id="ob-mb-url-connected" class="input" placeholder="http://melodybridge:3333">
+              <button type="button" id="ob-mb-retest-btn" class="btn btn-secondary btn-sm">Save &amp; test</button>
+            </div>
+          </details>
+        </div>
+
+        <div id="ob-mb-manual-box" class="guide-box">
+          <strong>Recommended companion: MelodyBridge</strong>
+          <p class="muted small-text mt-6 mb-10">Automatically download new discoveries right into Jellyfin or Navidrome so you can play songs outside your current library. Leave blank to skip.</p>
+          <div class="field-row">
+            <label class="field-label" for="ob-mb-url">MelodyBridge URL</label>
+            <div class="input-action-row">
+              <input type="url" id="ob-mb-url" class="input" placeholder="http://melodybridge:3333">
+              <button type="button" id="ob-mb-autodetect-btn" class="btn btn-secondary">Auto-detect</button>
+              <button type="button" id="ob-mb-test-btn" class="btn btn-primary">Test &amp; save</button>
+            </div>
+          </div>
           <div id="ob-mb-test-msg" class="status-banner mt-10" hidden></div>
         </div>
       </div>

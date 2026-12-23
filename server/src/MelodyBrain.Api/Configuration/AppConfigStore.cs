@@ -11,6 +11,8 @@ public sealed class AppSettings
     public string DownloaderProvider { get; set; } = "none";
     public string? DownloaderUrl { get; set; } = "http://melodybridge:3333";
     public string? DownloaderPublicUrl { get; set; } = "http://localhost:3333";
+    public bool DownloaderAutoDetected { get; set; }
+    public bool DownloaderUserDisabled { get; set; }
     public string DownloadFormat { get; set; } = "default";
     public string DownloadTarget { get; set; } = "discovery";
     public string DownloadTargetPlaylist { get; set; } = "downloads";
@@ -47,6 +49,7 @@ public sealed class SettingsResponse
     public string DownloaderProvider { get; init; } = "none";
     public string? DownloaderUrl { get; init; }
     public string? DownloaderPublicUrl { get; init; }
+    public bool DownloaderAutoDetected { get; init; }
     public string DownloadFormat { get; init; } = "default";
     public string DownloadTarget { get; init; } = "discovery";
     public string DownloadTargetPlaylist { get; init; } = "downloads";
@@ -92,6 +95,7 @@ public sealed class SettingsResponse
         DownloaderProvider = settings.DownloaderProvider,
         DownloaderUrl = settings.DownloaderUrl,
         DownloaderPublicUrl = settings.DownloaderPublicUrl,
+        DownloaderAutoDetected = settings.DownloaderAutoDetected,
         DownloadFormat = settings.DownloadFormat,
         DownloadTarget = settings.DownloadTarget,
         DownloadTargetPlaylist = settings.DownloadTargetPlaylist,

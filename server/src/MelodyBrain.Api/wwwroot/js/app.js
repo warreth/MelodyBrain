@@ -10,9 +10,13 @@ const DEFAULT_JF_MANIFEST_URL = 'https://brain.melodybridge.app/plugins/jellyfin
 
 const state = {
   view: 'overview',
+  overviewTab: 'activity',
   activityCategory: 'all',
   activitySearch: '',
   activityDevMode: false,
+  expandedActivityIds: new Set(),
+  recentActivityItems: [],
+  helpDrawerOpen: false,
   settingsPluginGuide: 'jellyfin',
   exploreTab: 'radio',
   settingsCategory: 'model',
@@ -123,9 +127,19 @@ function isMelodyBridgeConfigured() {
 function syncThemeUi() {
   const apiTheme = window.melodyTheme;
   const pref = apiTheme ? apiTheme.getThemePreference() : 'auto';
-  const accent = apiTheme ? apiTheme.getAccent() : 'teal';
+  const uiThemePref = apiTheme?.getUiThemePreference ? apiTheme.getUiThemePreference() : 'auto';
+  const uiTheme = apiTheme?.getUiTheme ? apiTheme.getUiTheme() : 'midnight-navy';
+  const uiLabel = apiTheme?.getUiThemeLabel ? apiTheme.getUiThemeLabel(uiTheme) : 'Midnight Navy';
+  const accent = apiTheme ? apiTheme.getAccent() : 'theme';
   for (const btn of document.querySelectorAll('[data-theme-pref-btn]')) {
     const active = btn.dataset.themePrefBtn === pref;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll('[data-ui-theme-btn]')) {
+    const active = uiThemePref === 'auto'
+      ? btn.dataset.uiThemeBtn === uiTheme
+      : btn.dataset.uiThemeBtn === uiThemePref;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
@@ -134,9 +148,13 @@ function syncThemeUi() {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
+  const toggleLabel = $('theme-toggle-label');
+  if (toggleLabel) {
+    toggleLabel.textContent = uiLabel;
+  }
   const toggleBtn = $('theme-toggle');
   if (toggleBtn) {
-    toggleBtn.title = `Theme: ${pref} (click to cycle Auto / Light / Dark)`;
+    toggleBtn.title = `Theme: ${uiLabel} (click to cycle all 5 presets)`;
   }
 }
 
@@ -147,6 +165,48 @@ function setTheme(theme) {
     document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
   }
   syncThemeUi();
+}
+
+function setUiTheme(themeName) {
+  if (window.melodyTheme?.setUiTheme) {
+    window.melodyTheme.setUiTheme(themeName);
+  }
+  syncThemeUi();
+}
+
+function setOverviewTab(tabId) {
+  const allowed = ['activity', 'controls', 'recent'];
+  const valid = allowed.includes(tabId) ? tabId : 'activity';
+  state.overviewTab = valid;
+  for (const btn of document.querySelectorAll('[data-ov-tab]')) {
+    const active = btn.dataset.ovTab === valid;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  for (const name of allowed) {
+    const panel = $(`ov-panel-${name}`);
+    if (panel) panel.hidden = name !== valid;
+  }
+}
+
+function openHelpDrawer(topic = null) {
+  const drawer = $('help-drawer');
+  if (!drawer) return;
+  drawer.hidden = false;
+  state.helpDrawerOpen = true;
+  for (const sec of drawer.querySelectorAll('[data-help-section]')) {
+    const match = Boolean(topic) && sec.dataset.helpSection === topic;
+    sec.classList.toggle('is-highlighted', match);
+    if (match) {
+      sec.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+}
+
+function closeHelpDrawer() {
+  const drawer = $('help-drawer');
+  if (drawer) drawer.hidden = true;
+  state.helpDrawerOpen = false;
 }
 
 function initTheme() {
@@ -269,6 +329,108 @@ function setPluginGuideTab(kind) {
   if ($('set-guide-navidrome')) $('set-guide-navidrome').hidden = state.settingsPluginGuide !== 'navidrome';
 }
 
+function classifyActivitySource(ev) {
+  const src = String(ev?.source || '').toLowerCase();
+  const cat = String(ev?.category || '').toLowerCase();
+  const sum = String(ev?.summary || '').toLowerCase();
+  if (src.includes('audiomuse') || sum.includes('audiomuse')) {
+    return { label: 'AudioMuse', cls: 'sig-audiomuse' };
+  }
+  if (src.includes('instantmix') || src.includes('instant_mix') || src.includes('instant mix') || sum.includes('instantmix') || sum.includes('instant mix')) {
+    return { label: 'Jellyfin InstantMix', cls: 'sig-audiomuse' };
+  }
+  if (src.includes('background') || sum.includes('background mix')) {
+    return { label: 'Finamp Background', cls: 'sig-warn' };
+  }
+  if (src.includes('smart_queue') || src.includes('smart queue') || sum.includes('smart queue')) {
+    return { label: 'Smart Queue', cls: 'sig-queue' };
+  }
+  if (src.includes('smart_shuffle') || src.includes('smart shuffle') || sum.includes('smart shuffle')) {
+    return { label: 'Smart Shuffle', cls: 'sig-shuffle' };
+  }
+  if (cat === 'downloads' || src.includes('download') || src.includes('melodybridge')) {
+    return { label: 'Downloads', cls: 'sig-queue' };
+  }
+  if (cat === 'playlists' || src.includes('playlist') || src.includes('mix')) {
+    return { label: 'Playlists', cls: 'sig-shuffle' };
+  }
+  if (cat === 'sync' || src.includes('listenbrainz')) {
+    return { label: 'ListenBrainz', cls: 'sig-neutral' };
+  }
+  if (cat === 'servers' || src.includes('plugin') || src.includes('server')) {
+    return { label: 'Server', cls: 'sig-neutral' };
+  }
+  if (cat === 'queue') {
+    return { label: 'Smart Queue', cls: 'sig-queue' };
+  }
+  if (src.includes('similar') || cat === 'recommendations') {
+    return { label: 'Similar Radio', cls: 'sig-audiomuse' };
+  }
+  return { label: ev?.source || 'Web UI', cls: 'sig-neutral' };
+}
+
+function dedupeActivityTracks(tracks) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const priority = {
+    downloaded: 7,
+    downloading: 6,
+    queued: 5,
+    injected: 4,
+    in_library: 3,
+    recommended: 2,
+    failed: 1,
+  };
+  const byKey = new Map();
+  for (const tr of tracks) {
+    const key = `${String(tr.artist || '').trim().toLowerCase()}|${String(tr.title || '').trim().toLowerCase()}`;
+    const prev = byKey.get(key);
+    const curRank = priority[tr.status] || 0;
+    const prevRank = prev ? (priority[prev.status] || 0) : -1;
+    if (!prev || curRank >= prevRank) {
+      byKey.set(key, tr);
+    }
+  }
+  return [...byKey.values()];
+}
+
+function renderLiveActivityDownloads(act) {
+  const host = $('act-live-downloads');
+  const list = $('act-live-downloads-list');
+  const meta = $('act-live-downloads-meta');
+  if (!host || !list) return;
+  const activeItems = (act?.items || []).filter((i) => i.status === 'downloading' || i.status === 'queued');
+  if (!act?.configured || activeItems.length === 0) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  if (meta) {
+    meta.textContent = `${act.downloadingCount || 0} downloading, ${act.queuedCount || 0} queued`;
+  }
+  list.innerHTML = '';
+  for (const item of activeItems.slice(0, 10)) {
+    const row = el('div', 'dl-row');
+    const main = el('div', 'dl-main');
+    main.appendChild(el('strong', '', `${item.artist || 'Unknown'} - ${item.title || 'Untitled'}`));
+    main.appendChild(el('span', '', item.status === 'downloading' ? 'Downloading via MelodyBridge' : 'Waiting in download queue'));
+    row.appendChild(main);
+
+    const pct = Math.max(0, Math.min(100, Math.round(Number(item.progressPercent) || 0)));
+    const barWrap = el('div', 'dl-bar-wrap');
+    const track = el('div', 'dl-bar-track');
+    const step = Math.max(10, Math.min(100, Math.round(pct / 10) * 10 || 10));
+    track.appendChild(el('div', `dl-bar-fill w-${step}`));
+    barWrap.appendChild(track);
+    barWrap.appendChild(el('span', 'subtle', `${pct}%`));
+    row.appendChild(barWrap);
+    list.appendChild(row);
+  }
+}
+
+function getActivityEventKey(ev, idx) {
+  return String(ev.id || `${ev.createdAt || ''}-${ev.summary || ''}-${idx}`);
+}
+
 function renderActivityCards(container, items, { compact = false } = {}) {
   if (!container) return;
   container.innerHTML = '';
@@ -276,69 +438,91 @@ function renderActivityCards(container, items, { compact = false } = {}) {
     container.appendChild(el('p', 'empty-state', compact ? 'No recent activity recorded yet.' : 'No matching activity entries yet.'));
     return;
   }
-  for (const ev of items) {
+
+  const statusLabels = {
+    in_library: 'In library',
+    queued: 'Queued',
+    downloading: 'Downloading',
+    downloaded: 'Downloaded',
+    recommended: 'Discovery',
+    injected: 'Added to queue',
+    failed: 'Failed',
+  };
+
+  items.forEach((ev, idx) => {
+    const srcInfo = classifyActivitySource(ev);
+    const key = getActivityEventKey(ev, idx);
+    const statusPillClass = ev.status === 'error'
+      ? 'pill-err'
+      : ev.status === 'warn' || ev.status === 'skipped'
+        ? 'pill-warn'
+        : 'pill-ok';
+
+    const row = el('div', 'act-row');
+    const trigger = el('button', 'act-trigger');
+    trigger.type = 'button';
+
+    const sourceCell = el('span', 'act-source-cell');
+    sourceCell.appendChild(el('span', `sig ${srcInfo.cls}`, srcInfo.label));
+    trigger.appendChild(sourceCell);
+
+    trigger.appendChild(el('span', 'act-summary', ev.summary || ev.category || 'Activity event'));
+    trigger.appendChild(el('span', 'act-client', ev.clientName || ev.source || ''));
+    trigger.appendChild(el('span', `pill ${statusPillClass} act-status-pill`, ev.status || 'ok'));
+    trigger.appendChild(el('span', 'act-time', formatRelativeTime(ev.createdAt)));
+
     if (compact) {
-      const row = el('div', 'compact-row');
-      const main = el('div', 'compact-main');
-      const titleLine = el('div', 'track-title-line');
-      titleLine.appendChild(el('strong', '', ev.summary || ev.category));
-      if (ev.clientName) titleLine.appendChild(el('span', 'pill pill-muted', ev.clientName));
-      main.appendChild(titleLine);
-      main.appendChild(el('span', 'subtle', `${ev.decision || ev.source} · ${formatRelativeTime(ev.createdAt)}`));
-      row.appendChild(main);
-      const pillClass = ev.status === 'error' ? 'pill-err' : ev.status === 'warn' || ev.status === 'skipped' ? 'pill-warn' : 'pill-ok';
-      row.appendChild(el('span', `pill ${pillClass}`, ev.status || 'ok'));
+      trigger.addEventListener('click', () => {
+        state.expandedActivityIds.add(key);
+        setView('activity');
+      });
+      row.appendChild(trigger);
       container.appendChild(row);
-      continue;
+      return;
     }
 
-    const card = el('article', 'card activity-event-card');
-    const head = el('div', 'activity-event-head');
-    const titleWrap = el('div', 'activity-event-title');
-    titleWrap.appendChild(el('strong', '', ev.summary || ev.category));
-    const badges = el('div', 'activity-event-badges');
-    badges.appendChild(el('span', 'pill pill-muted', ev.category));
-    if (ev.clientName) badges.appendChild(el('span', 'pill pill-info', ev.clientName));
-    else if (ev.source) badges.appendChild(el('span', 'pill pill-muted', ev.source));
-    const pillClass = ev.status === 'error' ? 'pill-err' : ev.status === 'warn' || ev.status === 'skipped' ? 'pill-warn' : 'pill-ok';
-    badges.appendChild(el('span', `pill ${pillClass}`, ev.status || 'ok'));
-    head.appendChild(titleWrap);
-    head.appendChild(badges);
-    card.appendChild(head);
+    const detail = el('div', 'act-detail');
+    const isExpanded = state.expandedActivityIds.has(key);
+    detail.hidden = !isExpanded;
+    trigger.setAttribute('aria-expanded', String(isExpanded));
+    trigger.addEventListener('click', () => {
+      const next = detail.hidden;
+      detail.hidden = !next;
+      trigger.setAttribute('aria-expanded', String(next));
+      if (next) state.expandedActivityIds.add(key);
+      else state.expandedActivityIds.delete(key);
+    });
 
-    if (ev.decision || ev.reason) {
-      const meta = el('div', 'activity-event-meta');
-      if (ev.decision) meta.appendChild(el('span', 'activity-decision', ev.decision));
-      if (ev.reason) meta.appendChild(el('p', 'muted small-text activity-reason', ev.reason));
-      card.appendChild(meta);
+    if (ev.clientName || ev.source) {
+      const metaLine = el('div', 'btn-group');
+      if (ev.clientName) metaLine.appendChild(el('span', 'pill pill-info', ev.clientName));
+      if (ev.source) metaLine.appendChild(el('span', 'pill pill-muted', ev.source));
+      if (ev.category) metaLine.appendChild(el('span', 'pill pill-muted', ev.category));
+      detail.appendChild(metaLine);
     }
 
-    if (Array.isArray(ev.tracks) && ev.tracks.length > 0) {
-      const tracksWrap = el('div', 'activity-tracks');
-      const statusLabels = {
-        in_library: 'In library',
-        queued: 'Queued to download',
-        downloading: 'Downloading',
-        downloaded: 'Downloaded',
-        recommended: 'New discovery',
-        injected: 'Added to queue',
-        failed: 'Failed',
-      };
-      for (const tr of ev.tracks) {
-        const trRow = el('div', 'activity-track-pill-row');
-        trRow.appendChild(el('span', 'activity-track-name', `${tr.artist} - ${tr.title}`));
+    if (ev.decision) {
+      detail.appendChild(el('div', 'act-decision', ev.decision));
+    }
+    if (ev.reason) {
+      detail.appendChild(el('p', 'act-reason', ev.reason));
+    }
+
+    const dedupedTracks = dedupeActivityTracks(ev.tracks);
+    if (dedupedTracks.length > 0) {
+      const tracksWrap = el('div', 'act-tracks-grid');
+      for (const tr of dedupedTracks) {
+        const chip = el('div', 'act-track-chip');
+        chip.appendChild(el('span', 'act-track-name', `${tr.artist} - ${tr.title}`));
         const stClass = tr.status === 'failed' ? 'pill-err'
           : tr.status === 'queued' || tr.status === 'downloading' ? 'pill-warn'
             : tr.status === 'downloaded' || tr.status === 'in_library' || tr.status === 'injected' ? 'pill-ok'
               : 'pill-muted';
-        const stLabel = statusLabels[tr.status] || tr.status;
-        trRow.appendChild(el('span', `pill ${stClass}`, stLabel));
-        tracksWrap.appendChild(trRow);
+        chip.appendChild(el('span', `pill ${stClass}`, statusLabels[tr.status] || tr.status));
+        tracksWrap.appendChild(chip);
       }
-      card.appendChild(tracksWrap);
+      detail.appendChild(tracksWrap);
     }
-
-    card.appendChild(el('div', 'activity-event-foot muted small-text', formatRelativeTime(ev.createdAt)));
 
     if (state.activityDevMode && ev.rawJson) {
       const details = el('details', 'activity-raw-box');
@@ -346,19 +530,23 @@ function renderActivityCards(container, items, { compact = false } = {}) {
       let formatted = ev.rawJson;
       try { formatted = JSON.stringify(JSON.parse(ev.rawJson), null, 2); } catch {}
       details.appendChild(el('pre', 'activity-raw-pre', formatted));
-      card.appendChild(details);
+      detail.appendChild(details);
     }
 
-    container.appendChild(card);
-  }
+    row.appendChild(trigger);
+    row.appendChild(detail);
+    container.appendChild(row);
+  });
 }
 
 async function refreshOverviewActivityPreview() {
   const box = $('ov-recent-activity');
   if (!box) return;
   try {
-    const items = await api.activity({ limit: 5 });
-    renderActivityCards(box, items, { compact: true });
+    const items = await api.activity({ limit: 6 });
+    state.recentActivityItems = Array.isArray(items) ? items : [];
+    renderActivityCards(box, state.recentActivityItems, { compact: true });
+    renderOverviewNowPlaying();
   } catch {
     // Ignore transient errors.
   }
@@ -377,6 +565,16 @@ async function refreshActivityView() {
   } catch (err) {
     list.innerHTML = '';
     list.appendChild(el('p', 'empty-state', err.message || 'Could not load activity.'));
+  }
+  if (isMelodyBridgeConfigured()) {
+    try {
+      state.activity = await api.activityDownloads();
+      renderLiveActivityDownloads(state.activity);
+    } catch {
+      renderLiveActivityDownloads(null);
+    }
+  } else {
+    renderLiveActivityDownloads(null);
   }
 }
 
@@ -458,7 +656,7 @@ function renderOverviewStatusCards() {
   } else {
     if ($('ov-plugins-title')) $('ov-plugins-title').textContent = 'Waiting for first plugin heartbeat...';
     if ($('ov-plugins-meta')) {
-      $('ov-plugins-meta').textContent = 'Auto-checking every 5s. Copy the Hub URL inside Setup or Settings -> Server Plugins.';
+      $('ov-plugins-meta').textContent = 'Auto-checking every 5s. Copy the Hub URL in Setup or Settings > Server Plugins.';
     }
   }
 
@@ -632,26 +830,94 @@ function renderActivityStrip() {
   }
 }
 
+function renderOverviewNowPlaying() {
+  const s = state.settings;
+  const recent = state.taste?.recent?.[0] || null;
+  const ctxNode = $('ov-now-context');
+  const titleNode = $('ov-now-title');
+  const artistNode = $('ov-now-artist');
+  const radioBtn = $('ov-now-radio-btn');
+
+  if (recent && (recent.title || recent.artist)) {
+    const src = recent.source ? `via ${recent.source}` : '';
+    const ago = formatRelativeTime(recent.startedAt);
+    if (ctxNode) ctxNode.textContent = `Last played ${ago}${src ? ` ${src}` : ''}`;
+    if (titleNode) titleNode.textContent = recent.title || 'Untitled track';
+    if (artistNode) artistNode.textContent = recent.artist || 'Unknown artist';
+    if (radioBtn) {
+      radioBtn.hidden = false;
+      radioBtn.dataset.seedArtist = recent.artist || '';
+      radioBtn.dataset.seedTitle = recent.title || '';
+      radioBtn.dataset.seedTrackId = recent.trackId != null ? String(recent.trackId) : '';
+    }
+  } else {
+    const servers = state.status?.servers || [];
+    const live = servers.some((srv) => srv.isConnected);
+    if (ctxNode) ctxNode.textContent = live ? 'Connected and listening' : 'Ready to listen';
+    if (titleNode) titleNode.textContent = live ? 'Waiting for playback' : 'No track played yet';
+    if (artistNode) {
+      artistNode.textContent = live
+        ? 'Play a song in Jellyfin, Finamp, or Navidrome, or launch Song Radio below.'
+        : 'Connect a server plugin or search a song below to start exploring.';
+    }
+    if (radioBtn) radioBtn.hidden = true;
+  }
+
+  const sigQueue = $('ov-sig-queue');
+  if (sigQueue) {
+    const on = Boolean(s?.smartQueueEnabled);
+    sigQueue.textContent = on ? `Smart Queue on (${s.smartQueueTriggerPercent ?? 50}%)` : 'Smart Queue off';
+    sigQueue.className = `sig ${on ? 'sig-queue' : 'sig-neutral'}`;
+  }
+
+  const sigAudio = $('ov-sig-audiomuse');
+  if (sigAudio) {
+    const recentAudioMuse = (state.recentActivityItems || []).some((ev) => classifyActivitySource(ev).label === 'AudioMuse');
+    const servers = state.status?.servers || [];
+    const hasServer = servers.some((srv) => srv.isConnected);
+    sigAudio.textContent = recentAudioMuse
+      ? 'AudioMuse active'
+      : hasServer
+        ? 'AudioMuse ready'
+        : 'AudioMuse waiting for plugin';
+    sigAudio.className = `sig ${(recentAudioMuse || hasServer) ? 'sig-audiomuse' : 'sig-neutral'}`;
+  }
+
+  const sigShuffle = $('ov-sig-shuffle');
+  if (sigShuffle) {
+    const on = Boolean(s?.smartShuffleLiveEnabled);
+    sigShuffle.textContent = on ? `Smart Shuffle every ${s.smartShuffleInsertEvery ?? 3}` : 'Smart Shuffle off';
+    sigShuffle.className = `sig ${on ? 'sig-shuffle' : 'sig-neutral'}`;
+  }
+}
+
 function renderOverviewStats() {
   const t = state.taste;
   if ($('ov-plays-count')) $('ov-plays-count').textContent = formatNumber(t?.totalEvents ?? 0);
   if ($('ov-library-count')) $('ov-library-count').textContent = formatNumber(t?.libraryTracks ?? 0);
   if ($('ov-feedback-count')) $('ov-feedback-count').textContent = formatNumber((t?.lessLike || []).length);
 
+  renderOverviewNowPlaying();
+
   const list = $('ov-recent-list');
   if (!list) return;
   list.innerHTML = '';
-  const recent = (t?.recent || []).slice(0, 5);
+  const recent = (t?.recent || []).slice(0, 6);
   if (recent.length === 0) {
     list.appendChild(el('p', 'empty-state', 'No playback events synced yet.'));
     return;
   }
   for (const ev of recent) {
-    const row = el('div', 'compact-row');
-    const left = el('div', 'compact-main');
-    left.appendChild(el('strong', '', `${ev.artist || 'Unknown'} - ${ev.title || 'Untitled'}`));
-    left.appendChild(el('span', 'subtle', `${ev.eventType} · ${ev.source} · ${formatRelativeTime(ev.startedAt)}`));
-    row.appendChild(left);
+    const row = el('div', 'act-row');
+    const inner = el('div', 'act-trigger');
+    const srcCell = el('span', 'act-source-cell');
+    srcCell.appendChild(el('span', 'sig sig-neutral', ev.eventType || 'play'));
+    inner.appendChild(srcCell);
+    inner.appendChild(el('span', 'act-summary', `${ev.artist || 'Unknown'} - ${ev.title || 'Untitled'}`));
+    inner.appendChild(el('span', 'act-client', ev.source || ''));
+    inner.appendChild(el('span', 'pill pill-muted act-status-pill', 'played'));
+    inner.appendChild(el('span', 'act-time', formatRelativeTime(ev.startedAt)));
+    row.appendChild(inner);
     list.appendChild(row);
   }
 }
@@ -682,6 +948,7 @@ async function saveQuickSettings(patch, toastMsg = 'Settings saved.') {
     state.settings = await api.saveSettings(next);
     syncSettingsForms();
     renderOverviewFeatures();
+    renderOverviewNowPlaying();
     if (toastMsg) showToast(toastMsg, 'ok', 2400);
   } catch (err) {
     showToast(err.message || 'Could not update setting.', 'err');
@@ -2197,6 +2464,7 @@ async function refreshStatus() {
   renderTopStatusPill();
   renderOverviewStatusCards();
   renderOverviewFeatures();
+  renderOverviewNowPlaying();
   renderPluginsSection();
   if (state.onboardingOpen) {
     updateOnboardingUi();
@@ -2223,6 +2491,7 @@ async function refreshAll() {
   renderOverviewStats();
   renderPluginsSection();
   renderPersonalMixCards();
+  refreshOverviewActivityPreview();
 
   if (isMelodyBridgeConfigured()) {
     try {
@@ -2250,12 +2519,15 @@ function startBackgroundPolling() {
       await refreshStatus();
     }
 
-    if (state.view === 'overview' && isMelodyBridgeConfigured()) {
-      try {
-        state.activity = await api.activityDownloads();
-        renderActivityStrip();
-      } catch {
-        // Ignore transient offline error during poll.
+    if (state.view === 'overview') {
+      await refreshOverviewActivityPreview();
+      if (isMelodyBridgeConfigured()) {
+        try {
+          state.activity = await api.activityDownloads();
+          renderActivityStrip();
+        } catch {
+          // Ignore transient offline error during poll.
+        }
       }
     }
 
@@ -2300,14 +2572,59 @@ function wireEvents() {
   }
 
   $('theme-toggle')?.addEventListener('click', () => {
-    const order = ['auto', 'light', 'dark'];
-    const cur = window.melodyTheme ? window.melodyTheme.getThemePreference() : 'auto';
+    const order = ['midnight-navy', 'glacier-light', 'porcelain-rose', 'charcoal-crimson', 'high-contrast-aaa'];
+    const cur = window.melodyTheme?.getUiTheme ? window.melodyTheme.getUiTheme() : 'midnight-navy';
     const next = order[(order.indexOf(cur) + 1) % order.length];
-    setTheme(next);
+    setUiTheme(next);
   });
   $('set-toggle-theme-btn')?.addEventListener('click', () => {
     const cur = window.melodyTheme ? window.melodyTheme.getTheme() : 'dark';
     setTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+  for (const btn of document.querySelectorAll('[data-ui-theme-btn]')) {
+    btn.addEventListener('click', () => setUiTheme(btn.dataset.uiThemeBtn));
+  }
+  for (const btn of document.querySelectorAll('[data-ov-tab]')) {
+    btn.addEventListener('click', () => setOverviewTab(btn.dataset.ovTab));
+  }
+  for (const btn of document.querySelectorAll('[data-open-help]')) {
+    btn.addEventListener('click', () => {
+      closeMobileSidebar();
+      openHelpDrawer(btn.dataset.openHelp || 'overview');
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-help-topic]')) {
+    btn.addEventListener('click', () => openHelpDrawer(btn.dataset.helpTopic));
+  }
+  $('help-drawer-close')?.addEventListener('click', closeHelpDrawer);
+  $('mobile-setup-guide-btn')?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openOnboarding(1);
+  });
+  $('ov-now-radio-btn')?.addEventListener('click', async () => {
+    const btn = $('ov-now-radio-btn');
+    const trackIdRaw = btn?.dataset?.seedTrackId;
+    const artist = btn?.dataset?.seedArtist || '';
+    const title = btn?.dataset?.seedTitle || '';
+    setView('explore');
+    setExploreTab('radio');
+    if (trackIdRaw) {
+      selectRadioSeed({ trackId: Number(trackIdRaw), artistName: artist, title });
+      runRadio();
+    } else if (artist || title) {
+      const q = `${artist} ${title}`.trim();
+      if ($('radio-search')) $('radio-search').value = q;
+      try {
+        const res = await api.search(q, 1);
+        const first = (Array.isArray(res) ? res : (res?.items || res?.tracks || []))[0];
+        if (first) {
+          selectRadioSeed(first);
+          runRadio();
+        }
+      } catch {
+        // Leave search query populated so user can pick manually.
+      }
+    }
   });
   $('mobile-menu-btn')?.addEventListener('click', openMobileSidebar);
   $('sidebar-close-btn')?.addEventListener('click', closeMobileSidebar);
@@ -2362,7 +2679,10 @@ function wireEvents() {
     if (e.target === $('onboarding-modal')) closeOnboarding(true);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.onboardingOpen) closeOnboarding(true);
+    if (e.key === 'Escape') {
+      if (state.onboardingOpen) closeOnboarding(true);
+      else if (state.helpDrawerOpen) closeHelpDrawer();
+    }
   });
   for (const pill of document.querySelectorAll('[data-ob-step]')) {
     pill.addEventListener('click', () => {

@@ -42,6 +42,17 @@ A radio request does the following in one process:
 
 The browser never sees the model files. It receives JSON and static assets only.
 
+### Plain-text Activity Logs and Developer Mode
+
+`ActivityService` records events across recommendations, Smart Queue, Smart Shuffle, downloads, playlists, server syncs, and automation runs in `activity_events` (capped at the latest 2,000 rows in `app_config.sqlite`).
+
+By default, Activity and Logs render in plain text rather than raw payloads:
+
+- **Request source labels**: Each row identifies where the request came from (`AudioMuse`, `Jellyfin InstantMix`, `Jellyfin More Like This`, `Finamp Background`, `Smart Queue`, `Smart Shuffle`, `Navidrome OpenSubsonic`, `MelodyBrain UI`, `Automation`, or `Download Sync`), along with the client name and timestamp.
+- **Decision and reasoning**: Every entry states what arrived, what MelodyBrain decided, and why (for example, why Smart Queue appended 4 library tracks or deferred for 45 minutes while Finamp handled radio).
+- **Track status groups**: Track lists distinguish `Currently Downloading` (with progress percentage), `Queued to Download`, `Already Downloaded` (`Ready in library` or `Waiting for server scan`), and `Recommended` (`In library` vs `New discovery`), plus any `Failed` error message.
+- **Developer Mode toggle**: Off by default. Turning Developer Mode on reveals the raw JSON request and response payload (`rawJson`), HTTP routes (`/AudioMuseAI/similar_tracks`, `/api/v1/recommend/similar`), internal IDs (`trackId`, `recordingMbid`, `isrc`), raw backend status values (`in_library`, `recommended`, `queued`, `downloaded`, `completed`, `failed`), and request timing (`elapsedMs`).
+
 ## Network calls
 
 MelodyBrain only makes outbound calls when an enabled feature needs them:

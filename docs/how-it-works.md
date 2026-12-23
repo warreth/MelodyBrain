@@ -38,7 +38,14 @@ If the strict pass returns too few tracks, a second pass asks for 350 candidates
 - The current time slot, when time awareness is enabled.
 - Long-term aggregates older than 180 days.
 
-The profile produces a weighted taste vector, per-track and per-artist affinity, skip penalties, a familiarity mix and a short reason for each result, such as "Matches your recent plays" or "New discovery". In Explore and playlist builders, Familiarity splits library tracks against new tracks outside your library. In live queues (which can only play files already in your library), Familiarity balances played favorites against unplayed or freshly downloaded library tracks, while MelodyBridge queues new discoveries in the background when enabled.
+The profile produces a weighted taste vector, per-track and per-artist affinity, skip penalties, a familiarity mix, and a short reason for each result, such as "Matches your recent plays" or "New discovery".
+
+### Familiarity slider and what familiar means
+
+The Familiarity slider runs from `0%` to `100%`, and what "familiar" means depends on whether you are browsing recommendations or playing a live queue:
+
+- **Explore, Song Radio, Discover Weekly, Daily Mixes, and Playlist Extend (`FamiliarityMix`, default `60%`; Discover Weekly Hub default `20%`)**: "Familiar" means tracks already matched in your synced music server library. Setting the slider to `0%` returns 100% new discoveries outside your library. Setting it to `100%` returns only tracks already in your library. The default `60%` aims for roughly 60% library tracks and 40% new discoveries outside your library.
+- **Live Queues (`SmartQueueFamiliarityMix`, default `50%`; `SmartShuffleFamiliarityMix`, default `60%`)**: Live queues can only play audio files that already exist on your media server, so "Familiar" means tracks in your library that you have already played or favorited. "Fresh" means unplayed library tracks or newly auto-downloaded tracks (downloads from the last 14 days receive a freshness boost). At `100%`, live queues lean toward comfort favorites you have played or liked. At `0%`, they lean toward unplayed or recently downloaded tracks in your library. When `AutoPrefetchMissing` is enabled and `SmartQueueFamiliarityMix` is below `100%`, MelodyBrain also sends missing discoveries to MelodyBridge in the background so they are ready on future runs.
 
 ## Listening history
 
@@ -54,9 +61,29 @@ Playlists synced from Jellyfin or Navidrome plugins can be extended or Smart Shu
 
 ## Live queues, Finamp, and AudioMuse-AI compatibility
 
-Smart Queue triggers when 0 or 1 song remains in the queue and the current song passes your trigger percentage. Smart Shuffle inserts a recommendation every N tracks during shuffled playback. Both exclude tracks already in the active queue, recently played tracks (last 6 hours), and previously injected tracks. On very small libraries where that leaves zero candidates, the Hub falls back to relaxing only the recent-play filter while still excluding explicit queue items.
+MelodyBrain handles recommendations in three ways depending on your player app and playback mode.
 
-The Jellyfin plugin supports Finamp Desktop and Mobile Radio modes (`Similar`, `Continuous`, and `Album Mix`) plus Jellyfin Web/Desktop (`InstantMix`, `More Like This`, and playlist tools) via `/Items/*/InstantMix`, `/Albums/*/Similar`, `ILocalSimilarItemsProvider`, and `/AudioMuseAI/*`. When a client queries `InstantMix` or `/AudioMuseAI/similar_tracks` directly, the plugin records that client/device as active and defers server-side Smart Queue injection for 45 minutes so the queue is never filled twice. Players without AudioMuse or remote queue support work through Discover Weekly, Daily Mixes, Extended, and Smart Shuffle playlists created directly in the MelodyBrain UI.
+### AudioMuse vs Smart Shuffle vs Smart Queue
+
+- **AudioMuse compatibility (`EnableAudioMuseCompatApi`, on by default in the Jellyfin plugin) and native InstantMix / OpenSubsonic**: Used directly by apps that have built-in radio or mix buttons, such as Finamp, Jellyfin Web/Desktop, Symfonium, Feishin, and Tempus. When a player queries `/Items/*/InstantMix` or `/AudioMuseAI/similar_tracks`, the Jellyfin plugin marks that device as active and pauses server-side Smart Queue for 45 minutes so tracks are never queued twice.
+- **Smart Queue (`SmartQueueEnabled`, server-side autoplay)**: Runs inside the Jellyfin plugin on active sessions that support remote media control (`SupportsMediaControl = true`). When your queue is about to run out, it appends library tracks automatically. Like AudioMuse detection, Smart Queue pauses for 45 minutes if a client uses AudioMuse or InstantMix directly, or if a client ignores remote `PlayLast` commands twice in a row.
+- **Smart Shuffle (`SmartShuffleLiveEnabled` and UI Playlist Smart Shuffle)**: Works in two places. Live Smart Shuffle (`SmartShuffleLiveEnabled`) runs on controllable Jellyfin sessions when shuffle is on and at least 2 tracks are in the queue, inserting 1 similar library track (`PlayNext` or `PlayLast`) every N tracks (`SmartShuffleInsertEvery`, default `3`, range `1` to `20`). UI Playlist Smart Shuffle works for every player, including apps that block AudioMuse or lack remote queue control: pick any synced playlist in the MelodyBrain UI, weave recommendations in, and sync the playlist back to Jellyfin or Navidrome with a reversible Undo snapshot.
+
+### Smart Queue triggers
+
+Smart Queue only adds tracks when both of these conditions are true:
+
+1. Remaining tracks in the queue after the current song is **0 or 1**.
+2. Playback progress of the current song passes your **trigger percentage** slider (`SmartQueueTriggerPercent`, range `10%` to `95%`, default `50%`).
+
+When both conditions hold, the plugin appends `SmartQueueBatchSize` playable library tracks (default `4`, range `1` to `15`) using `PlayLast`. It excludes tracks already in the queue, tracks played in the last 6 hours, and previously injected tracks. On very small libraries where those filters leave zero candidates, the Hub relaxes only the recent-play filter while still keeping explicit queue items out.
+
+### Supported apps: Finamp, Jellyfin Web, and other players
+
+- **Finamp (Desktop and Mobile)**: Natively supported across Radio modes (`Similar`, `Continuous`, and `Album Mix`) using `/Items/*/InstantMix`, `/Albums/*/Similar`, and `/AudioMuseAI/*`.
+- **Jellyfin Web and Desktop**: Natively supported for `InstantMix`, `More Like This` (`ILocalSimilarItemsProvider`), live Smart Queue, and live Smart Shuffle.
+- **Symfonium, Feishin, and Tempus**: Natively supported via Navidrome OpenSubsonic (`sonicSimilarity` and `getSimilarSongs2` in `melodybrain.ndp`), and Symfonium also works through Jellyfin InstantMix/AudioMuse.
+- **Other apps without AudioMuse or remote queue control**: Third-party Subsonic, Jellyfin, DLNA, or MPD players that disallow AudioMuse connections still work by using the MelodyBrain web UI. Search or open Song Radio in MelodyBrain to add songs or queue downloads, or generate Discover Weekly, Daily Mixes, Extended, Running BPM, and Smart Shuffle playlists directly in the UI and sync them to your Jellyfin or Navidrome server.
 
 ## Downloads and automatic cleanup
 

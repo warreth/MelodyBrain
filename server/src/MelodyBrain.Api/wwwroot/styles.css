@@ -1364,6 +1364,20 @@ html[data-theme="light"] .icon-moon {
 }
 
 /* ================================================================ FEATURE CONTROLS */
+.overview-controls-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
 .feature-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1372,16 +1386,17 @@ html[data-theme="light"] .icon-moon {
 }
 
 .feature-card {
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   height: 100%;
+  padding: 16px 18px;
 }
 
 .feature-card-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 14px;
 }
@@ -2621,4 +2636,160 @@ body.modal-open {
     bottom: 14px;
     max-width: none;
   }
+
+  .setting-popover {
+    position: fixed;
+    left: 14px;
+    right: 14px;
+    top: auto;
+    bottom: 18px;
+    width: auto;
+  }
+
+  .server-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ================================================================ SETTING POPOVERS */
+.popover-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.setting-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: min(336px, 86vw);
+  z-index: 90;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--border-width, 1px) solid var(--border-strong, var(--border-hairline));
+  box-shadow: var(--shadow-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.setting-popover strong {
+  color: var(--text-primary);
+}
+
+.popover-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.popover-live {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  border-left: 3px solid var(--accent);
+}
+
+.popover-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+/* ================================================================ TASTE SCROLL WINDOWS */
+.taste-scroll-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* ================================================================ VISUAL PLUGIN INSTALLER */
+.plugin-wizard {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.server-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.server-choice-card {
+  appearance: none;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  border: var(--border-width, 1px) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 13px 15px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.server-choice-card:hover {
+  border-color: var(--accent);
+}
+
+.server-choice-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.visual-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.step-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.step-num {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.step-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.step-body strong {
+  font-size: 14px;
+  color: var(--text-primary);
 }

@@ -17,6 +17,8 @@ const state = {
   expandedActivityIds: new Set(),
   recentActivityItems: [],
   helpDrawerOpen: false,
+  openPopoverTopic: null,
+  pluginGuideExpanded: null,
   settingsPluginGuide: 'jellyfin',
   exploreTab: 'radio',
   settingsCategory: 'model',
@@ -175,7 +177,7 @@ function setUiTheme(themeName) {
 }
 
 function setOverviewTab(tabId) {
-  const allowed = ['activity', 'controls', 'recent'];
+  const allowed = ['activity', 'recent'];
   const valid = allowed.includes(tabId) ? tabId : 'activity';
   state.overviewTab = valid;
   for (const btn of document.querySelectorAll('[data-ov-tab]')) {
@@ -207,6 +209,124 @@ function closeHelpDrawer() {
   const drawer = $('help-drawer');
   if (drawer) drawer.hidden = true;
   state.helpDrawerOpen = false;
+}
+
+function closeAllPopovers() {
+  state.openPopoverTopic = null;
+  for (const panel of document.querySelectorAll('[data-popover-panel]')) {
+    panel.hidden = true;
+  }
+  for (const btn of document.querySelectorAll('[data-popover]')) {
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function buildPopoverContent(topic) {
+  const s = state.settings || {};
+  const sqOn = Boolean(s.smartQueueEnabled);
+  const sqTrig = Number($('set-smart-queue-trigger')?.value || s.smartQueueTriggerPercent || 50);
+  const sqBatch = Number($('set-smart-queue-batch')?.value || s.smartQueueBatchSize || 4);
+  const sqFam = Number($('set-smart-queue-fam')?.value ?? s.smartQueueFamiliarityMix ?? 50);
+
+  const ssOn = Boolean(s.smartShuffleLiveEnabled);
+  const ssEvery = Number($('set-smart-shuffle-every')?.value || s.smartShuffleInsertEvery || 3);
+  const ssFam = Number($('set-smart-shuffle-fam')?.value ?? s.smartShuffleFamiliarityMix ?? 60);
+
+  const plEvery = Number($('pl-insert-every')?.value || 3);
+  const plLimit = Number($('pl-limit')?.value || 12);
+
+  const pOn = Boolean(s.personalizationEnabled);
+  const pPreset = $('set-reranker-preset')?.value || s.rerankerPreset || 'balanced';
+  const pSkip = Number($('set-early-skip')?.value || s.earlySkipSeconds || 3);
+
+  const mbReady = isMelodyBridgeConfigured();
+  const dlOn = mbReady && Boolean(s.autoPrefetchMissing);
+  const dlCap = Number($('ov-auto-prefetch-limit')?.value || s.autoPrefetchDailyLimit || 20);
+  const dlPlaylist = s.downloadTargetPlaylist || 'downloads';
+
+  const radioFam = Number($('radio-familiarity')?.value ?? 50);
+  const newPct = 100 - radioFam;
+
+  const map = {
+    'smart-queue': {
+      title: 'Smart Queue (Autoplay)',
+      live: sqOn
+        ? `Currently ON: adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left and playback passes ${sqTrig}% (${sqFam}% familiar).`
+        : `Currently OFF. When enabled, it adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left past ${sqTrig}%.`,
+      body: 'Pauses automatically for 45 minutes whenever Finamp runs its own AudioMuse Radio queue so songs are never added twice.',
+      helpTopic: 'smart-queue',
+    },
+    'smart-shuffle': {
+      title: 'Live Smart Shuffle',
+      live: ssOn
+        ? `Currently ON: weaves 1 matching library track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} (${ssFam}% familiar).`
+        : `Currently OFF. When enabled, it inserts 1 track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} on remote-controllable Jellyfin players.`,
+      body: 'Runs live during playback. To get Smart Shuffle inside apps without live queue control, use Smart Playlist Shuffle in Playlists.',
+      helpTopic: 'smart-shuffle',
+    },
+    'playlist-shuffle': {
+      title: 'Smart Playlist Shuffle',
+      live: `Current setup: weaves 1 recommendation every ${plEvery} song${plEvery === 1 ? '' : 's'} (up to ${plLimit} additions) into a saved playlist.`,
+      body: 'Unlike Live Smart Shuffle, this saves a real playlist on Jellyfin or Navidrome so it works in every music app.',
+      helpTopic: 'smart-shuffle',
+    },
+    personalization: {
+      title: 'Personal Reranking',
+      live: pOn
+        ? `Currently ON: uses the "${pPreset}" preset and treats skips under ${pSkip}s as dislikes.`
+        : 'Currently OFF: ranks tracks by pure acoustic and tag similarity only.',
+      body: 'Learns from completed plays, early skips, favorites, and Less like this rules to reorder recommendations.',
+      helpTopic: 'overview',
+    },
+    autodownload: {
+      title: 'Auto-download missing tracks',
+      live: !mbReady
+        ? 'MelodyBridge is not connected yet, so new discoveries stay recommendation-only.'
+        : dlOn
+          ? `Currently ON: sends up to ${dlCap} missing track${dlCap === 1 ? '' : 's'}/day to "${dlPlaylist}".`
+          : `Currently OFF: click Download manually on any track to send it to "${dlPlaylist}".`,
+      body: 'After downloads finish, MelodyBrain refreshes the MelodyBridge folder and triggers a library scan so tracks become playable.',
+      helpTopic: 'overview',
+    },
+    familiarity: {
+      title: 'Familiarity Mix',
+      live: `Currently set to ${radioFam}% familiar / ${newPct}% new discoveries.`,
+      body: 'At 100%, results stay inside your existing library. At 0%, results focus on brand new tracks you do not own yet.',
+      helpTopic: 'familiarity',
+    },
+  };
+  return map[topic] || null;
+}
+
+function togglePopover(topic) {
+  if (!topic) return;
+  if (state.openPopoverTopic === topic) {
+    closeAllPopovers();
+    return;
+  }
+  closeAllPopovers();
+  const data = buildPopoverContent(topic);
+  const panel = document.querySelector(`[data-popover-panel="${topic}"]`);
+  const trigger = document.querySelector(`[data-popover="${topic}"]`);
+  if (!data || !panel || !trigger) return;
+
+  panel.innerHTML = '';
+  panel.appendChild(el('div', 'popover-title', data.title));
+  panel.appendChild(el('div', 'popover-live', data.live));
+  panel.appendChild(el('div', '', data.body));
+  const foot = el('div', 'popover-foot');
+  const guideBtn = el('button', 'inline-link-btn', 'Open full guide');
+  guideBtn.type = 'button';
+  guideBtn.addEventListener('click', () => {
+    closeAllPopovers();
+    openHelpDrawer(data.helpTopic);
+  });
+  foot.appendChild(guideBtn);
+  panel.appendChild(foot);
+
+  panel.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  state.openPopoverTopic = topic;
 }
 
 function initTheme() {
@@ -664,8 +784,8 @@ function renderOverviewStatusCards() {
   const mb = status?.melodyBridge;
   if ($('ov-mb-badge')) {
     if (!mbConfigured) {
-      $('ov-mb-badge').textContent = 'Setup optional';
-      $('ov-mb-badge').className = 'pill pill-muted';
+      $('ov-mb-badge').textContent = 'Recommended';
+      $('ov-mb-badge').className = 'pill pill-info';
     } else if (mb?.reachable) {
       $('ov-mb-badge').textContent = 'Connected';
       $('ov-mb-badge').className = 'pill pill-ok';
@@ -676,20 +796,20 @@ function renderOverviewStatusCards() {
   }
   if ($('ov-mb-title')) {
     if (!mbConfigured) {
-      $('ov-mb-title').textContent = 'Recommended companion: MelodyBridge';
+      $('ov-mb-title').textContent = 'MelodyBridge';
     } else if (mb?.reachable) {
-      $('ov-mb-title').textContent = 'MelodyBridge connected';
+      $('ov-mb-title').textContent = 'MelodyBridge';
     } else {
       $('ov-mb-title').textContent = 'MelodyBridge unreachable';
     }
   }
   if ($('ov-mb-meta')) {
     if (!mbConfigured) {
-      $('ov-mb-meta').textContent = 'Connecting MelodyBridge lets MelodyBrain automatically download new discoveries into Jellyfin or Navidrome so you can play them.';
+      $('ov-mb-meta').textContent = 'Download new discoveries straight into your library.';
     } else if (mb?.reachable) {
-      $('ov-mb-meta').textContent = `Downloads save to "${settings?.downloadTargetPlaylist || 'downloads'}" for instant server playback.`;
+      $('ov-mb-meta').textContent = `Saves to "${settings?.downloadTargetPlaylist || 'downloads'}" for instant playback.`;
     } else {
-      $('ov-mb-meta').textContent = mb?.message || 'Check your MelodyBridge URL under Settings -> MelodyBridge.';
+      $('ov-mb-meta').textContent = mb?.message || 'Check your URL in Settings > MelodyBridge.';
     }
   }
 }
@@ -886,7 +1006,7 @@ function renderOverviewNowPlaying() {
   const sigShuffle = $('ov-sig-shuffle');
   if (sigShuffle) {
     const on = Boolean(s?.smartShuffleLiveEnabled);
-    sigShuffle.textContent = on ? `Smart Shuffle every ${s.smartShuffleInsertEvery ?? 3}` : 'Smart Shuffle off';
+    sigShuffle.textContent = on ? `Live Shuffle every ${s.smartShuffleInsertEvery ?? 3}` : 'Live Shuffle off';
     sigShuffle.className = `sig ${on ? 'sig-shuffle' : 'sig-neutral'}`;
   }
 }
@@ -1621,7 +1741,7 @@ function updatePlaylistActionModeUi() {
   const hint = $('pl-mode-hint');
   if (hint) {
     if (isShuffle) {
-      hint.textContent = 'Weaves recommended tracks between your original songs.';
+      hint.textContent = 'Builds a saved playlist with recommended songs woven in. Works in every music app.';
     } else if (isRunning) {
       hint.textContent = 'Extends your running playlist with similar tracks verified within your exact BPM range.';
     } else {
@@ -2034,6 +2154,7 @@ function syncSettingsForms() {
   if ($('lb-clear-token-row')) $('lb-clear-token-row').hidden = !s.hasListenBrainzToken;
   if ($('lb-clear-token')) $('lb-clear-token').checked = false;
   if ($('ob-mb-url')) $('ob-mb-url').value = s.downloaderProvider === 'none' ? '' : (s.downloaderUrl || '');
+  if ($('ob-auto-prefetch')) $('ob-auto-prefetch').checked = Boolean(s.autoPrefetchMissing);
 
   const a = state.automation?.config;
   if (a) {
@@ -2133,6 +2254,7 @@ function renderModelSummary() {
 function renderPluginsSection() {
   const origin = window.location.origin;
   if ($('set-hub-url')) $('set-hub-url').value = origin;
+  if ($('set-hub-url-nd')) $('set-hub-url-nd').value = origin;
   if ($('set-jf-manifest-url')) $('set-jf-manifest-url').value = DEFAULT_JF_MANIFEST_URL;
   if ($('ob-hub-url')) $('ob-hub-url').value = origin;
   if ($('ob-hub-url-nd')) $('ob-hub-url-nd').value = origin;
@@ -2140,11 +2262,22 @@ function renderPluginsSection() {
   setPluginGuideTab(state.settingsPluginGuide);
 
   const list = $('set-plugins-list');
+  const servers = state.status?.servers || [];
+  const installPanel = $('set-plugin-install-panel');
+  const toggleBtn = $('set-toggle-plugin-guide');
+  const shouldShowInstall = state.pluginGuideExpanded === null
+    ? servers.length === 0
+    : Boolean(state.pluginGuideExpanded);
+  if (installPanel) installPanel.hidden = !shouldShowInstall;
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', String(shouldShowInstall));
+    toggleBtn.textContent = shouldShowInstall ? 'Hide guide' : 'Install plugin';
+  }
+
   if (!list) return;
   list.innerHTML = '';
-  const servers = state.status?.servers || [];
   if (servers.length === 0) {
-    list.appendChild(el('p', 'empty-state', 'Waiting for first plugin heartbeat... Auto-refreshing every 5 seconds.'));
+    list.appendChild(el('p', 'empty-state', 'No servers connected yet. Follow the steps below to link Jellyfin or Navidrome.'));
     return;
   }
   for (const srv of servers) {
@@ -2253,19 +2386,19 @@ function closeOnboarding(dismiss = true) {
 }
 
 function updateOnboardingUi() {
-  const step = Math.max(1, Math.min(3, state.onboardingStep));
+  const step = Math.max(1, Math.min(4, state.onboardingStep));
   state.onboardingStep = step;
 
   for (const pill of document.querySelectorAll('[data-ob-step]')) {
     pill.classList.toggle('is-active', Number(pill.dataset.obStep) === step);
   }
-  for (let i = 1; i <= 3; i += 1) {
+  for (let i = 1; i <= 4; i += 1) {
     const panel = $(`ob-panel-${i}`);
     if (panel) panel.hidden = i !== step;
   }
   if ($('ob-prev-btn')) $('ob-prev-btn').hidden = step === 1;
-  if ($('ob-next-btn')) $('ob-next-btn').hidden = step === 3;
-  if ($('ob-finish-btn')) $('ob-finish-btn').hidden = step !== 3;
+  if ($('ob-next-btn')) $('ob-next-btn').hidden = step === 4;
+  if ($('ob-finish-btn')) $('ob-finish-btn').hidden = step !== 4;
 
   for (const btn of document.querySelectorAll('[data-ob-tier]')) {
     btn.classList.toggle('is-active', btn.dataset.obTier === state.onboardingTier);
@@ -2596,6 +2729,25 @@ function wireEvents() {
   for (const btn of document.querySelectorAll('[data-help-topic]')) {
     btn.addEventListener('click', () => openHelpDrawer(btn.dataset.helpTopic));
   }
+  for (const btn of document.querySelectorAll('[data-popover]')) {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      togglePopover(btn.dataset.popover);
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (state.openPopoverTopic && !e.target.closest('.popover-anchor')) {
+      closeAllPopovers();
+    }
+  });
+  $('set-toggle-plugin-guide')?.addEventListener('click', () => {
+    const panel = $('set-plugin-install-panel');
+    state.pluginGuideExpanded = panel ? panel.hidden : true;
+    renderPluginsSection();
+  });
+  $('set-copy-hub-url-nd')?.addEventListener('click', () => {
+    copyText($('set-hub-url-nd')?.value || window.location.origin, 'MelodyBrain server URL copied');
+  });
   $('help-drawer-close')?.addEventListener('click', closeHelpDrawer);
   $('mobile-setup-guide-btn')?.addEventListener('click', () => {
     closeMobileSidebar();
@@ -2680,7 +2832,8 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.onboardingOpen) closeOnboarding(true);
+      if (state.openPopoverTopic) closeAllPopovers();
+      else if (state.onboardingOpen) closeOnboarding(true);
       else if (state.helpDrawerOpen) closeHelpDrawer();
     }
   });
@@ -2743,6 +2896,7 @@ function wireEvents() {
             ...state.settings,
             downloaderProvider: 'melodybridge',
             downloaderUrl: url,
+            autoPrefetchMissing: Boolean($('ob-auto-prefetch')?.checked),
           });
           await refreshStatus();
           syncSettingsForms();

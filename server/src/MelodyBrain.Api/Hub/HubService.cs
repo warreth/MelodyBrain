@@ -165,7 +165,7 @@ public sealed class HubService
             var batchCache = new Dictionary<(string Mbid, string Isrc, string Artist, string Title), TrackRecord?>();
             var recentDownloads = _config.ListRecentDownloadRequests(200)
                 .Where(r => r.TrackId is not null
-                            && string.Equals(r.BridgeStatus, "completed", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(r.BridgeStatus, "failed", StringComparison.OrdinalIgnoreCase)
                             && r.RequestedAt >= DateTimeOffset.UtcNow.AddDays(-14)
                             && (string.IsNullOrWhiteSpace(r.ServerId)
                                 || string.Equals(r.ServerId, serverId, StringComparison.Ordinal)))
@@ -176,6 +176,30 @@ public sealed class HubService
                     ArtistKey: TextNormalizer.PrimaryArtistKey(r.Artist),
                     TitleKey: TextNormalizer.Normalize(r.Title)))
                 .ToList();
+            long? MatchRecentDownloadTrackId(string normMbid, string normIsrc, string normArtist, string normTitle)
+            {
+                if (recentDownloads.Count == 0)
+                {
+                    return null;
+                }
+                var itemArtistKey = TextNormalizer.PrimaryArtistKey(normArtist);
+                var itemTitleKey = TextNormalizer.Normalize(normTitle);
+                foreach (var dl in recentDownloads)
+                {
+                    var matchesDownload =
+                        (normMbid.Length > 0 && dl.Mbid.Length > 0 && string.Equals(normMbid, dl.Mbid, StringComparison.OrdinalIgnoreCase))
+                        || (normIsrc.Length > 0 && dl.Isrc.Length > 0 && string.Equals(normIsrc, dl.Isrc, StringComparison.OrdinalIgnoreCase))
+                        || (itemArtistKey.Length > 0 && itemTitleKey.Length > 0 && dl.ArtistKey == itemArtistKey
+                            && (dl.TitleKey == itemTitleKey
+                                || (dl.TitleKey.Length >= 4 && itemTitleKey.StartsWith(dl.TitleKey + " ", StringComparison.Ordinal))
+                                || (itemTitleKey.Length >= 4 && dl.TitleKey.StartsWith(itemTitleKey + " ", StringComparison.Ordinal))));
+                    if (matchesDownload)
+                    {
+                        return dl.TrackId;
+                    }
+                }
+                return null;
+            }
             foreach (var item in request.Items)
             {
                 if (string.IsNullOrWhiteSpace(item.ServerItemId))
@@ -187,9 +211,11 @@ public sealed class HubService
                 var normIsrc = item.Isrc?.Trim() ?? string.Empty;
                 var normArtist = item.Artist?.Trim() ?? string.Empty;
                 var normTitle = item.Title?.Trim() ?? string.Empty;
+                var matchedDownloadTrackId = MatchRecentDownloadTrackId(normMbid, normIsrc, normArtist, normTitle);
 
                 if (existingCache.TryGetValue(normItemId, out var prev)
                     && prev.TrackId is { } prevTrackId
+                    && (matchedDownloadTrackId is null || matchedDownloadTrackId.Value == prevTrackId)
                     && string.Equals(prev.Artist.Trim(), normArtist, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(prev.Title.Trim(), normTitle, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(prev.Mbid?.Trim() ?? string.Empty, normMbid, StringComparison.OrdinalIgnoreCase)
@@ -214,32 +240,13 @@ public sealed class HubService
                     // When a freshly downloaded file arrives with missing MBID/ISRC or slightly
                     // decorated tags (e.g. "(Official Audio)"), bind it back to the exact TrackId
                     // that MelodyBrain requested so auto-downloaded picks stay matched.
-                    if (recentDownloads.Count > 0)
+                    if (matchedDownloadTrackId is { } dlTrackId
+                        && (resolvedTrack is null || resolvedTrack.TrackId != dlTrackId))
                     {
-                        var itemArtistKey = TextNormalizer.PrimaryArtistKey(normArtist);
-                        var itemTitleKey = TextNormalizer.Normalize(normTitle);
-                        foreach (var dl in recentDownloads)
+                        var requestedTrack = snapshot.GetTrack(dlTrackId);
+                        if (requestedTrack is not null)
                         {
-                            var matchesDownload =
-                                (normMbid.Length > 0 && dl.Mbid.Length > 0 && string.Equals(normMbid, dl.Mbid, StringComparison.OrdinalIgnoreCase))
-                                || (normIsrc.Length > 0 && dl.Isrc.Length > 0 && string.Equals(normIsrc, dl.Isrc, StringComparison.OrdinalIgnoreCase))
-                                || (itemArtistKey.Length > 0 && itemTitleKey.Length > 0 && dl.ArtistKey == itemArtistKey
-                                    && (dl.TitleKey == itemTitleKey
-                                        || (dl.TitleKey.Length >= 4 && itemTitleKey.StartsWith(dl.TitleKey + " ", StringComparison.Ordinal))
-                                        || (itemTitleKey.Length >= 4 && dl.TitleKey.StartsWith(itemTitleKey + " ", StringComparison.Ordinal))));
-                            if (!matchesDownload)
-                            {
-                                continue;
-                            }
-                            if (resolvedTrack is null || resolvedTrack.TrackId != dl.TrackId)
-                            {
-                                var requestedTrack = snapshot.GetTrack(dl.TrackId);
-                                if (requestedTrack is not null)
-                                {
-                                    resolvedTrack = requestedTrack;
-                                }
-                            }
-                            break;
+                            resolvedTrack = requestedTrack;
                         }
                     }
 
@@ -779,15 +786,31 @@ public sealed class HubService
                 {
                     // Gate on genuine seed similarity (BaseScore) rather than post-spread display
                     // Score so unplayed downloads are not drowned out by liked/familiar boosts.
+                    // Also score any recentAutoIds dropped by Radio's artist-diversity or fresh-quota caps.
+                    var boostPool = result.Items
+                        .Where(item => recentAutoIds.Contains(item.TrackId) && !IsExplicitlyExcluded(item))
+                        .ToList();
+                    var seenBoostIds = boostPool.Select(i => i.TrackId).ToHashSet();
+                    var unscoredAutoIds = recentAutoIds.Where(id => !seenBoostIds.Contains(id)).ToList();
+                    if (unscoredAutoIds.Count > 0)
+                    {
+                        var directScored = _recommendations.ScoreLibraryTracksForSeeds(recRequest, unscoredAutoIds);
+                        foreach (var item in directScored)
+                        {
+                            if (!IsExplicitlyExcluded(item) && seenBoostIds.Add(item.TrackId))
+                            {
+                                boostPool.Add(item);
+                            }
+                        }
+                    }
+
                     var topBaseScore = result.Items.Count > 0
                         ? result.Items.Max(i => i.BaseScore)
-                        : 0;
+                        : (boostPool.Count > 0 ? boostPool.Max(i => i.BaseScore) : 0);
                     var minBaseScore = Math.Max(0.15, topBaseScore - 0.35);
                     var maxBoost = Math.Min(limit, Math.Max(1, (limit + 1) / 3));
-                    var boosted = result.Items
-                        .Where(item => recentAutoIds.Contains(item.TrackId)
-                                       && !IsExplicitlyExcluded(item)
-                                       && item.BaseScore >= minBaseScore)
+                    var boosted = boostPool
+                        .Where(item => item.BaseScore >= minBaseScore)
                         .OrderByDescending(item => item.BaseScore)
                         .ThenByDescending(item => item.RawScore)
                         .Take(maxBoost)
@@ -800,10 +823,13 @@ public sealed class HubService
                         }
                         var reordered = new List<RecommendationItem>(limit);
                         // Smart Shuffle live only injects Items[0], and tiny batches need slot 0.
+                        // Also avoid leading with the same artist as boosted[0] so client-side
+                        // artist deduplication (e.g. AudioMuse eliminate_duplicates) does not drop it.
                         var keepLead = sourceLabel != "smart_shuffle_live"
                             && limit >= 3
                             && picked.Count > 0
                             && !freshBoostedIds.Contains(picked[0].TrackId)
+                            && picked[0].ArtistId != boosted[0].ArtistId
                             && picked[0].BaseScore > boosted[0].BaseScore + 0.12;
                         if (keepLead)
                         {
@@ -871,7 +897,7 @@ public sealed class HubService
             {
                 prefetchPool = picked;
             }
-            queuedDownloads = EnqueueMissingPrefetch(prefetchPool, effectivePrefetch, "autoplay");
+            queuedDownloads = EnqueueMissingPrefetch(prefetchPool, effectivePrefetch, "autoplay", request.ServerId);
         }
         var prefetchQueued = queuedDownloads.Count;
 
@@ -1714,7 +1740,7 @@ public sealed class HubService
                     TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
                         ? "downloads"
                         : settings.DownloadTargetPlaylist,
-                }, miss.TrackId, "smart_shuffle");
+                }, miss.TrackId, "smart_shuffle", serverId);
                 jobIds.Add(job.Id);
                 usedToday++;
             }
@@ -1888,7 +1914,8 @@ public sealed class HubService
     private List<ActivityTrackEntry> EnqueueMissingPrefetch(
         IReadOnlyList<RecommendationItem> items,
         int maxCount,
-        string source)
+        string source,
+        string? serverId = null)
     {
         var queued = new List<ActivityTrackEntry>();
         var settings = _config.GetSettings();
@@ -1926,7 +1953,7 @@ public sealed class HubService
                 TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
                     ? "downloads"
                     : settings.DownloadTargetPlaylist,
-            }, item.TrackId, source);
+            }, item.TrackId, source, serverId);
             queued.Add(new ActivityTrackEntry(
                 item.TrackId,
                 item.ArtistName,

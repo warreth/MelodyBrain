@@ -32,7 +32,8 @@ public sealed class DownloadQueue : BackgroundService
     public DownloadJobRecord Enqueue(
         DownloadRequest request,
         long? trackId = null,
-        string source = "user")
+        string source = "user",
+        string? serverId = null)
     {
         var settings = _config.GetSettings();
         var job = new DownloadJobRecord
@@ -51,11 +52,13 @@ public sealed class DownloadQueue : BackgroundService
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
-        var defaultServerId = _config.ListRegisteredServers().FirstOrDefault(s => !s.IsBlocked)?.ServerId;
+        var resolvedServerId = !string.IsNullOrWhiteSpace(serverId)
+            ? serverId.Trim()
+            : _config.ListRegisteredServers().FirstOrDefault(s => !s.IsBlocked)?.ServerId;
         _config.UpsertDownloadRequest(new DownloadRequestRecord
         {
             Id = job.Id,
-            ServerId = defaultServerId,
+            ServerId = resolvedServerId,
             TrackId = job.TrackId,
             TrackMbid = job.RecordingMbid,
             Isrc = job.Isrc,

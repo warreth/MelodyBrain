@@ -840,4 +840,199 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
         Assert.NotNull(afterPlay);
         Assert.DoesNotContain(afterPlay!.Items, i => i.TrackId == downloadedTrack.TrackId && i.Reason == "New auto-downloaded discovery");
     }
+
+    [Fact]
+    public async Task AutoDownloadedTrack_DroppedByFreshQuotaOrArtistCap_StillSurfacesInLiveQueue()
+    {
+        var serverId = "jf-autodl-deep-" + Guid.NewGuid().ToString("N")[..6];
+        var userId = "u-autodl-deep-" + Guid.NewGuid().ToString("N")[..6];
+
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "Deep Pool Jellyfin",
+            PluginVersion = "0.2.0",
+        });
+
+        var store = _factory.Services.GetRequiredService<BrainStore>();
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+        var recService = _factory.Services.GetRequiredService<RecommendationService>();
+
+        // Search raw nearest neighbors of seed 94 (without maxPerArtist=2 or fresh-quota truncation),
+        // sync a large library with favorites, and select the highest-similarity track that raw
+        // Radio(Limit=100, FamiliarityMix=70) drops from result.Items. HubService.RecommendSimilar
+        // must still score and boost that track via ScoreLibraryTracksForSeeds.
+        List<TrackRecord> rawNeighbors;
+        using (var lease = store.Acquire())
+        {
+            var seedVec = lease.Snapshot.GetTrackVector(94);
+            Assert.NotNull(seedVec);
+            rawNeighbors = lease.Snapshot.SearchTracks(seedVec!, 250)
+                .Select(h => (long)h.Key)
+                .Where(id => id != 94)
+                .Select(id => lease.Snapshot.GetTrack(id))
+                .Where(t => t is not null)
+                .Cast<TrackRecord>()
+                .ToList();
+        }
+        Assert.True(rawNeighbors.Count >= 140, $"Expected >=140 neighbors, got {rawNeighbors.Count}.");
+
+        var libraryTracks = rawNeighbors.Take(220).ToList();
+        var syncItems = libraryTracks.Select((t, idx) => new HubLibraryItemInput
+        {
+            ServerItemId = $"deep-lib-{idx}",
+            Mbid = t.RecordingMbid,
+            Isrc = t.Isrc,
+            Artist = t.ArtistName,
+            Title = t.Title,
+        }).ToList();
+
+        var initRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items = syncItems,
+        });
+        initRes.EnsureSuccessStatusCode();
+
+        // Keep the top 40 closest neighbors unplayed and mark the remaining 180 as favorites.
+        // That way Radio(Limit=100, FamiliarityMix=70) easily fills 70 familiar slots from the 180
+        // favorites and fills all 30 fresh slots from indices 0..29, dropping high-similarity
+        // unplayed tracks at indices 30..39 from result.Items.
+        var favTracks = libraryTracks.Skip(40).ToList();
+        var favIds = favTracks.Select(t => t.TrackId).ToHashSet();
+        var favRes = await _client.PostAsJsonAsync("/api/v1/favorites/sync", new HubFavoritesSyncRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            Items = favTracks.Select((t, idx) => new HubPlaylistTrackInput
+            {
+                ServerItemId = $"deep-lib-{40 + idx}",
+                TrackId = t.TrackId,
+                Artist = t.ArtistName,
+                Title = t.Title,
+            }).ToList(),
+        });
+        favRes.EnsureSuccessStatusCode();
+
+        // Find the closest unplayed library track that Radio(Limit=100, FamiliarityMix=70) drops.
+        var allLibIds = libraryTracks.Select(t => t.TrackId).ToList();
+        var radioWithoutBoost = recService.Radio(new RadioRequest
+        {
+            SeedTrackIds = [94],
+            Limit = 100,
+            LibraryOnly = true,
+            LibraryTrackIds = allLibIds,
+            FamiliarityMix = 70,
+            UsePersonalization = true,
+        });
+        var returnedByRadio = radioWithoutBoost.Items.Select(i => i.TrackId).ToHashSet();
+        var deepDownload = libraryTracks.FirstOrDefault(t => !favIds.Contains(t.TrackId) && !returnedByRadio.Contains(t.TrackId));
+        Assert.NotNull(deepDownload);
+        var deepItemId = $"deep-lib-{libraryTracks.FindIndex(t => t.TrackId == deepDownload!.TrackId)}";
+        var inFlightTrack = rawNeighbors.First(t => !allLibIds.Contains(t.TrackId));
+
+        var jobId = "dl-deep-" + Guid.NewGuid().ToString("N")[..8];
+        var dlTime = DateTimeOffset.UtcNow.AddMinutes(-2);
+        config.SaveDownloadJob(new DownloadJobRecord
+        {
+            Id = jobId,
+            TrackId = deepDownload!.TrackId,
+            RecordingMbid = deepDownload.RecordingMbid,
+            Isrc = deepDownload.Isrc,
+            Artist = deepDownload.ArtistName,
+            Title = deepDownload.Title,
+            Source = "autoplay",
+            Status = "completed",
+            CreatedAt = dlTime.AddSeconds(-15),
+            UpdatedAt = dlTime,
+        });
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = jobId,
+            ServerId = serverId,
+            TrackId = deepDownload.TrackId,
+            TrackMbid = deepDownload.RecordingMbid,
+            Isrc = deepDownload.Isrc,
+            Artist = deepDownload.ArtistName,
+            Title = deepDownload.Title,
+            TargetPlaylist = "downloads",
+            RequestedAt = dlTime.AddSeconds(-15),
+            BridgeStatus = "completed",
+            ProgressPercent = 100,
+            CompletedAt = dlTime,
+        });
+
+        // Also register a second server to test multi-server + in-flight "downloading" binding.
+        var otherServerId = "jf-other-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = otherServerId,
+            ServerType = "jellyfin",
+            ServerName = "Other Server",
+            PluginVersion = "0.2.0",
+        });
+
+        var inFlightId = "dl-inflight-" + Guid.NewGuid().ToString("N")[..8];
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = inFlightId,
+            ServerId = serverId,
+            TrackId = inFlightTrack.TrackId,
+            TrackMbid = inFlightTrack.RecordingMbid,
+            Isrc = inFlightTrack.Isrc,
+            Artist = inFlightTrack.ArtistName,
+            Title = inFlightTrack.Title,
+            TargetPlaylist = "downloads",
+            RequestedAt = DateTimeOffset.UtcNow.AddSeconds(-20),
+            BridgeStatus = "downloading",
+            ProgressPercent = 65,
+        });
+
+        var inFlightItemId = Guid.NewGuid().ToString("N");
+        var incRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Items =
+            [
+                new HubLibraryItemInput
+                {
+                    ServerItemId = inFlightItemId,
+                    Mbid = null,
+                    Isrc = null,
+                    Artist = inFlightTrack.ArtistName,
+                    Title = $"{inFlightTrack.Title} (Official Video)",
+                },
+            ],
+        });
+        incRes.EnsureSuccessStatusCode();
+
+        // Confirm the in-flight download bound to the exact requested TrackId despite BridgeStatus="downloading".
+        var mappedInFlight = config.FindTrackIdByServerItemId(serverId, inFlightItemId);
+        Assert.Equal(inFlightTrack.TrackId, mappedInFlight);
+
+        // Confirm deepDownload was omitted by Radio() alone, yet RecommendSimilar still boosts it.
+        Assert.DoesNotContain(radioWithoutBoost.Items, i => i.TrackId == deepDownload.TrackId);
+
+        var res = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new HubSimilarRequest
+        {
+            ServerId = serverId,
+            UserId = userId,
+            SeedTrackId = 94,
+            Limit = 5,
+            FamiliarityMix = 70,
+            LibraryOnly = true,
+            IncludeMissing = false,
+            RequestSource = "smart_queue_live",
+        });
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<HubSimilarResponse>();
+        Assert.NotNull(body);
+        var hit = body!.Items.FirstOrDefault(i => i.TrackId == deepDownload.TrackId);
+        Assert.NotNull(hit);
+        Assert.Equal(deepItemId, hit!.ServerItemId);
+        Assert.Equal("New auto-downloaded discovery", hit.Reason);
+    }
 }

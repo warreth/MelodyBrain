@@ -75,6 +75,74 @@ public sealed class RecommendationService
         return BuildResponse("radio", snapshot, seeds, items, options, stopwatch, warnings, null);
     }
 
+    public List<RecommendationItem> ScoreLibraryTracksForSeeds(
+        RadioRequest request,
+        IReadOnlyCollection<long> candidateTrackIds)
+    {
+        if (candidateTrackIds.Count == 0 || !_store.HasModel)
+        {
+            return new List<RecommendationItem>();
+        }
+        using var lease = _store.Acquire();
+        var snapshot = lease.Snapshot;
+        var warnings = new List<string>();
+        var seeds = ResolveSeeds(snapshot, request.Seeds, request.SeedTrackIds, warnings);
+        if (seeds.Count == 0)
+        {
+            return new List<RecommendationItem>();
+        }
+        var history = ResolveHistory(snapshot, request.RecentHistory, warnings);
+        var options = BuildOptions(request, history, request.LibraryTrackIds, request.RecentTrackIds, seeds);
+        var vectors = seeds.Select(seed => seed.Vector).ToArray();
+        var queryNorms = new double[vectors.Length];
+        for (var qi = 0; qi < vectors.Length; qi++)
+        {
+            queryNorms[qi] = KMeans.Norm(vectors[qi]);
+        }
+
+        var eligibleIds = candidateTrackIds
+            .Where(id => id >= 0
+                         && !options.SeedTracks.Contains(id)
+                         && !options.Recent.Contains(id)
+                         && (!options.LibraryOnly || options.Library.Contains(id)))
+            .Distinct()
+            .ToList();
+        if (eligibleIds.Count == 0)
+        {
+            return new List<RecommendationItem>();
+        }
+
+        var metadata = LoadTracks(snapshot, eligibleIds);
+        var items = new List<RecommendationItem>(metadata.Count);
+        foreach (var (trackId, track) in metadata)
+        {
+            if (!TextNormalizer.MatchesGenre(track.Tags, options.GenreFilter))
+            {
+                continue;
+            }
+            var vec = snapshot.GetTrackVector(trackId);
+            if (vec is null || vec.Length == 0)
+            {
+                continue;
+            }
+            double sum = 0;
+            for (var qi = 0; qi < vectors.Length; qi++)
+            {
+                sum += KMeans.CosineWithPrecomputedLeftNorm(vectors[qi], queryNorms[qi], vec);
+            }
+            var sim = Math.Clamp(sum / Math.Max(1, vectors.Length), -1.0, 1.0);
+            var candidate = MakeCandidate(
+                track,
+                sim,
+                "radio",
+                options.Library.Contains(trackId),
+                options.Adventure,
+                options.GenreFilter);
+            items.Add(ToItem(candidate));
+        }
+        return items;
+    }
+
     public RecommendationResponse PlaylistExtend(PlaylistExtendRequest request)
     {
         var stopwatch = Stopwatch.StartNew();

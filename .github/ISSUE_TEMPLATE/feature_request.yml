@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement or new feature for MelodyBrain
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What problem would this solve?
+      description: Describe what is missing or confusing today.
+      placeholder: When I use MelodyBrain with ..., I would like to ...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      placeholder: How should this work from a user's point of view?
+  - type: input
+    id: setup
+    attributes:
+      label: Music server and client apps
+      placeholder: Jellyfin + Finamp, Navidrome + Symfonium, etc.

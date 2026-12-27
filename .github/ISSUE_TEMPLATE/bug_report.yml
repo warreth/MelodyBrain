@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a bug in MelodyBrain, its web UI, or a server plugin
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. If you opened this from MelodyBrain's Feedback button, drag and drop the downloaded `melodybrain-diagnostics-*.json` file into the description box below. API keys and tokens are redacted automatically before export.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: Describe the issue clearly, and drop your redacted diagnostics JSON file here if you have one.
+      placeholder: What you expected to happen vs what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Play or click ...
+        3. See error ...
+  - type: dropdown
+    id: component
+    attributes:
+      label: Area
+      options:
+        - MelodyBrain server / Web UI
+        - Jellyfin plugin (InstantMix / AudioMuse / Smart Queue)
+        - Navidrome plugin (melodybrain.ndp)
+        - MelodyBridge integration / auto-downloads
+        - ListenBrainz or Spotify import
+        - Docker / Compose setup
+        - Other
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and setup
+      description: MelodyBrain tag (latest/beta), Jellyfin or Navidrome version, MelodyBridge version, and client app (for example Finamp).
+      placeholder: MelodyBrain v1.2.0, Jellyfin 12.4.x, Finamp Desktop, MelodyBridge v2.4.1
+  - type: textarea
+    id: logs
+    attributes:
+      label: Extra logs or diagnostics notes
+      description: Paste any relevant container log lines if not already included in the attached diagnostics JSON.
+      render: text

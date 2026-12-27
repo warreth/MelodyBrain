@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: MelodyBrain documentation
+    url: https://brain.melodybridge.app/guide.html
+    about: Setup guide, server plugin steps, and troubleshooting
+  - name: MelodyBridge repository
+    url: https://github.com/warreth/melodybridge/issues
+    about: Report downloader, playlist sync, or media library issues in MelodyBridge

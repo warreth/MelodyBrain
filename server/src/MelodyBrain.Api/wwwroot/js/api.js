@@ -130,6 +130,8 @@ export const api = {
     body: '{}',
   }),
 
+  nowPlaying: () => request('/api/v1/now-playing'),
+  diagnosticsExportUrl: () => '/api/v1/diagnostics/export',
   taste: () => request('/api/v1/taste'),
   feedback: (body) => request('/api/v1/feedback', {
     method: 'POST',

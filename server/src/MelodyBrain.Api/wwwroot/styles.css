@@ -1570,6 +1570,81 @@ html[data-theme="light"] .icon-moon {
   color: var(--text-primary);
 }
 
+.act-tracks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.bg-task-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  margin-bottom: 16px;
+  border-left: 3px solid var(--accent-primary);
+}
+
+.bg-task-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bg-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.bg-task-progress {
+  width: 140px;
+}
+
+.now-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 18px;
+  display: block;
+}
+
+.pause-note {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--status-warn-text);
+  background: color-mix(in srgb, var(--status-warn-bg) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warn-text) 25%, transparent);
+}
+
+.feedback-modal-card {
+  max-width: 580px;
+  width: 100%;
+}
+
+.feedback-tabs {
+  margin-top: 8px;
+}
+
+.feedback-textarea {
+  resize: vertical;
+  min-height: 100px;
+  font-family: inherit;
+}
+
+.feedback-privacy-box {
+  padding: 10px 14px;
+}
+
 .activity-toolbar-card {
   padding: 16px 20px;
   display: flex;

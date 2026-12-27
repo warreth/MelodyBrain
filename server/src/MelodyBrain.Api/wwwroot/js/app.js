@@ -15,11 +15,15 @@ const state = {
   activitySearch: '',
   activityDevMode: false,
   expandedActivityIds: new Set(),
+  expandedTrackLists: new Set(),
   recentActivityItems: [],
   helpDrawerOpen: false,
   openPopoverTopic: null,
   pluginGuideExpanded: null,
   settingsPluginGuide: 'jellyfin',
+  feedbackTab: 'bug',
+  mbDownloads: null,
+  pollTick: 0,
   exploreTab: 'radio',
   settingsCategory: 'model',
   status: null,
@@ -265,7 +269,7 @@ function buildPopoverContent(topic) {
       live: sqOn
         ? `Currently ON: adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left and playback passes ${sqTrig}% (${sqFam}% familiar).`
         : `Currently OFF. When enabled, it adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left past ${sqTrig}%.`,
-      body: 'Pauses automatically for 45 minutes whenever Finamp runs its own AudioMuse Radio queue so songs are never added twice.',
+      body: 'Pauses automatically for 45 minutes whenever Finamp runs its own Radio mode (Similar or Continuous) or AudioMuse is active so songs are never added twice.',
       helpTopic: 'smart-queue',
     },
     'smart-shuffle': {
@@ -273,7 +277,7 @@ function buildPopoverContent(topic) {
       live: ssOn
         ? `Currently ON: weaves 1 matching library track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} (${ssFam}% familiar).`
         : `Currently OFF. When enabled, it inserts 1 track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} on remote-controllable Jellyfin players.`,
-      body: 'Runs live during playback. To get Smart Shuffle inside apps without live queue control, use Smart Playlist Shuffle in Playlists.',
+      body: 'Temporarily pauses automatically while a client uses its own Radio mode (Finamp Similar/Continuous or AudioMuse). To get Smart Shuffle in apps without live queue control, use Smart Playlist Shuffle in Playlists.',
       helpTopic: 'smart-shuffle',
     },
     'playlist-shuffle': {
@@ -465,14 +469,20 @@ function classifyActivitySource(ev) {
   const src = String(ev?.source || '').toLowerCase();
   const cat = String(ev?.category || '').toLowerCase();
   const sum = String(ev?.summary || '').toLowerCase();
+  if (src === 'finamp_radio_continuous' || sum.includes('radio (continuous)')) {
+    return { label: 'Finamp Continuous', cls: 'sig-audiomuse' };
+  }
+  if (src === 'finamp_radio_similar' || sum.includes('radio (similar)')) {
+    return { label: 'Finamp Similar', cls: 'sig-audiomuse' };
+  }
+  if (src.includes('finamp_mix_refresh') || src.includes('background') || sum.includes('background home mixes') || sum.includes('background mix')) {
+    return { label: 'Finamp Background', cls: 'sig-warn' };
+  }
   if (src.includes('audiomuse') || sum.includes('audiomuse')) {
     return { label: 'AudioMuse', cls: 'sig-audiomuse' };
   }
   if (src.includes('instantmix') || src.includes('instant_mix') || src.includes('instant mix') || sum.includes('instantmix') || sum.includes('instant mix')) {
     return { label: 'Jellyfin InstantMix', cls: 'sig-audiomuse' };
-  }
-  if (src.includes('background') || sum.includes('background mix')) {
-    return { label: 'Finamp Background', cls: 'sig-warn' };
   }
   if (src.includes('smart_queue') || src.includes('smart queue') || sum.includes('smart queue')) {
     return { label: 'Smart Queue', cls: 'sig-queue' };
@@ -598,7 +608,9 @@ function renderActivityCards(container, items, { compact = false } = {}) {
     sourceCell.appendChild(el('span', `sig ${srcInfo.cls}`, srcInfo.label));
     trigger.appendChild(sourceCell);
 
-    trigger.appendChild(el('span', 'act-summary', ev.summary || ev.category || 'Activity event'));
+    const summaryEl = el('span', 'act-summary', ev.summary || ev.category || 'Activity event');
+    summaryEl.title = ev.summary || ev.category || '';
+    trigger.appendChild(summaryEl);
     trigger.appendChild(el('span', 'act-client', ev.clientName || ev.source || ''));
     trigger.appendChild(el('span', `pill ${statusPillClass} act-status-pill`, ev.status || 'ok'));
     trigger.appendChild(el('span', 'act-time', formatRelativeTime(ev.createdAt)));
@@ -642,10 +654,30 @@ function renderActivityCards(container, items, { compact = false } = {}) {
 
     const dedupedTracks = dedupeActivityTracks(ev.tracks);
     if (dedupedTracks.length > 0) {
+      const showAll = state.expandedTrackLists.has(key);
+      const visibleTracks = showAll ? dedupedTracks : dedupedTracks.slice(0, 12);
+      if (dedupedTracks.length > 12) {
+        const head = el('div', 'act-tracks-head');
+        head.appendChild(el('span', '', showAll
+          ? `Showing all ${dedupedTracks.length} tracks`
+          : `Showing ${visibleTracks.length} of ${dedupedTracks.length} tracks`));
+        const moreBtn = el('button', 'btn btn-ghost btn-sm', showAll ? 'Show fewer' : `Show all ${dedupedTracks.length} tracks`);
+        moreBtn.type = 'button';
+        moreBtn.addEventListener('click', () => {
+          if (state.expandedTrackLists.has(key)) state.expandedTrackLists.delete(key);
+          else state.expandedTrackLists.add(key);
+          refreshActivityView();
+        });
+        head.appendChild(moreBtn);
+        detail.appendChild(head);
+      }
       const tracksWrap = el('div', 'act-tracks-grid');
-      for (const tr of dedupedTracks) {
+      for (const tr of visibleTracks) {
+        const fullLabel = `${tr.artist} - ${tr.title}`;
         const chip = el('div', 'act-track-chip');
-        chip.appendChild(el('span', 'act-track-name', `${tr.artist} - ${tr.title}`));
+        const nameEl = el('span', 'act-track-name', fullLabel);
+        nameEl.title = fullLabel;
+        chip.appendChild(nameEl);
         const stClass = tr.status === 'failed' ? 'pill-err'
           : tr.status === 'queued' || tr.status === 'downloading' ? 'pill-warn'
             : tr.status === 'downloaded' || tr.status === 'in_library' || tr.status === 'injected' ? 'pill-ok'
@@ -851,6 +883,21 @@ function renderOverviewFeatures() {
       : 'Paused · Using acoustic and tag similarity only';
   }
 
+  const radioPause = state.status?.clientRadioPause;
+  const pauseText = radioPause?.active
+    ? `Temporarily paused while ${radioPause.label || 'client radio mode'} is active.`
+    : '';
+  const sqPauseEl = $('ov-smart-queue-pause-note');
+  if (sqPauseEl) {
+    sqPauseEl.hidden = !pauseText || !s.smartQueueEnabled;
+    sqPauseEl.textContent = pauseText;
+  }
+  const ssPauseEl = $('ov-smart-shuffle-pause-note');
+  if (ssPauseEl) {
+    ssPauseEl.hidden = !pauseText || !s.smartShuffleLiveEnabled;
+    ssPauseEl.textContent = pauseText;
+  }
+
   const mbConfigured = isMelodyBridgeConfigured();
   const autoDlToggle = $('ov-toggle-auto-prefetch');
   const autoDlSummary = $('ov-autodownload-summary');
@@ -859,12 +906,13 @@ function renderOverviewFeatures() {
     autoDlToggle.disabled = !mbConfigured;
   }
   if (autoDlSummary) {
+    const budgetPart = state.mbDownloads?.maxGb != null ? ` · ${state.mbDownloads.maxGb} GB budget` : '';
     if (!mbConfigured) {
-      autoDlSummary.textContent = 'Connect MelodyBridge to download missing recommendations automatically.';
+      autoDlSummary.textContent = 'Connect MelodyBridge to enable auto-downloads.';
     } else if (s.autoPrefetchMissing) {
-      autoDlSummary.textContent = `Active · Up to ${s.autoPrefetchDailyLimit ?? 20} tracks/day -> "${s.downloadTargetPlaylist || 'downloads'}"`;
+      autoDlSummary.textContent = `Active · Up to ${s.autoPrefetchDailyLimit ?? 20} tracks/day${budgetPart} -> "${s.downloadTargetPlaylist || 'downloads'}"`;
     } else {
-      autoDlSummary.textContent = 'Manual only · Click Download on missing tracks whenever you want them.';
+      autoDlSummary.textContent = `Manual only${budgetPart} · Click Download on missing tracks whenever you want them.`;
     }
   }
 
@@ -964,18 +1012,51 @@ function renderActivityStrip() {
 
 function renderOverviewNowPlaying() {
   const s = state.settings;
+  const live = state.status?.nowPlaying || null;
   const recent = state.taste?.recent?.[0] || null;
   const ctxNode = $('ov-now-context');
   const titleNode = $('ov-now-title');
   const artistNode = $('ov-now-artist');
   const radioBtn = $('ov-now-radio-btn');
+  const artImg = $('ov-now-artwork');
+  const artFallback = $('ov-now-artwork-fallback');
 
-  if (recent && (recent.title || recent.artist)) {
+  const setArtwork = (url) => {
+    if (!artImg || !artFallback) return;
+    if (url) {
+      if (artImg.getAttribute('src') !== url) {
+        artImg.setAttribute('src', url);
+      }
+      artImg.hidden = false;
+      artFallback.hidden = true;
+    } else {
+      artImg.hidden = true;
+      artFallback.hidden = false;
+    }
+  };
+
+  if (live && (live.title || live.artist)) {
+    const client = live.clientName ? ` on ${live.clientName}` : '';
+    const stateLabel = live.isPaused ? 'Paused' : 'Now playing';
+    if (ctxNode) ctxNode.textContent = `${stateLabel}${client}`;
+    if (titleNode) titleNode.textContent = live.title || 'Untitled track';
+    const subParts = [live.artist || 'Unknown artist'];
+    if (live.album) subParts.push(live.album);
+    if (artistNode) artistNode.textContent = subParts.join(' · ');
+    setArtwork(live.artworkUrl || null);
+    if (radioBtn) {
+      radioBtn.hidden = false;
+      radioBtn.dataset.seedArtist = live.artist || '';
+      radioBtn.dataset.seedTitle = live.title || '';
+      radioBtn.dataset.seedTrackId = live.trackId != null ? String(live.trackId) : '';
+    }
+  } else if (recent && (recent.title || recent.artist)) {
     const src = recent.source ? `via ${recent.source}` : '';
     const ago = formatRelativeTime(recent.startedAt);
     if (ctxNode) ctxNode.textContent = `Last played ${ago}${src ? ` ${src}` : ''}`;
     if (titleNode) titleNode.textContent = recent.title || 'Untitled track';
     if (artistNode) artistNode.textContent = recent.artist || 'Unknown artist';
+    setArtwork(null);
     if (radioBtn) {
       radioBtn.hidden = false;
       radioBtn.dataset.seedArtist = recent.artist || '';
@@ -984,42 +1065,60 @@ function renderOverviewNowPlaying() {
     }
   } else {
     const servers = state.status?.servers || [];
-    const live = servers.some((srv) => srv.isConnected);
-    if (ctxNode) ctxNode.textContent = live ? 'Connected and listening' : 'Ready to listen';
-    if (titleNode) titleNode.textContent = live ? 'Waiting for playback' : 'No track played yet';
+    const connected = servers.some((srv) => srv.isConnected);
+    if (ctxNode) ctxNode.textContent = connected ? 'Connected and listening' : 'Ready to listen';
+    if (titleNode) titleNode.textContent = connected ? 'Waiting for playback' : 'No track played yet';
     if (artistNode) {
-      artistNode.textContent = live
+      artistNode.textContent = connected
         ? 'Play a song in Jellyfin, Finamp, or Navidrome, or launch Song Radio below.'
         : 'Connect a server plugin or search a song below to start exploring.';
     }
+    setArtwork(null);
     if (radioBtn) radioBtn.hidden = true;
   }
 
   const sigQueue = $('ov-sig-queue');
+  const radioPause = state.status?.clientRadioPause;
   if (sigQueue) {
     const on = Boolean(s?.smartQueueEnabled);
-    sigQueue.textContent = on ? `Smart Queue on (${s.smartQueueTriggerPercent ?? 50}%)` : 'Smart Queue off';
-    sigQueue.className = `sig ${on ? 'sig-queue' : 'sig-neutral'}`;
+    if (on && radioPause?.active) {
+      sigQueue.textContent = 'Smart Queue paused (client radio)';
+      sigQueue.className = 'sig sig-warn';
+    } else {
+      sigQueue.textContent = on ? `Smart Queue on (${s.smartQueueTriggerPercent ?? 50}%)` : 'Smart Queue off';
+      sigQueue.className = `sig ${on ? 'sig-queue' : 'sig-neutral'}`;
+    }
   }
 
   const sigAudio = $('ov-sig-audiomuse');
   if (sigAudio) {
-    const recentAudioMuse = (state.recentActivityItems || []).some((ev) => classifyActivitySource(ev).label === 'AudioMuse');
+    const recentAudioMuse = Boolean(radioPause?.active)
+      || (state.recentActivityItems || []).some((ev) => {
+        const lbl = classifyActivitySource(ev).label;
+        return lbl === 'AudioMuse' || lbl === 'Finamp Similar' || lbl === 'Finamp Continuous';
+      });
     const servers = state.status?.servers || [];
     const hasServer = servers.some((srv) => srv.isConnected);
-    sigAudio.textContent = recentAudioMuse
-      ? 'AudioMuse active'
-      : hasServer
-        ? 'AudioMuse ready'
-        : 'AudioMuse waiting for plugin';
+    sigAudio.textContent = radioPause?.active
+      ? (radioPause.label || 'Client radio active')
+      : recentAudioMuse
+        ? 'AudioMuse / Finamp active'
+        : hasServer
+          ? 'AudioMuse ready'
+          : 'AudioMuse waiting for plugin';
     sigAudio.className = `sig ${(recentAudioMuse || hasServer) ? 'sig-audiomuse' : 'sig-neutral'}`;
   }
 
   const sigShuffle = $('ov-sig-shuffle');
   if (sigShuffle) {
     const on = Boolean(s?.smartShuffleLiveEnabled);
-    sigShuffle.textContent = on ? `Live Shuffle every ${s.smartShuffleInsertEvery ?? 3}` : 'Live Shuffle off';
-    sigShuffle.className = `sig ${on ? 'sig-shuffle' : 'sig-neutral'}`;
+    if (on && radioPause?.active) {
+      sigShuffle.textContent = 'Live Shuffle paused (client radio)';
+      sigShuffle.className = 'sig sig-warn';
+    } else {
+      sigShuffle.textContent = on ? `Live Shuffle every ${s.smartShuffleInsertEvery ?? 3}` : 'Live Shuffle off';
+      sigShuffle.className = `sig ${on ? 'sig-shuffle' : 'sig-neutral'}`;
+    }
   }
 }
 
@@ -2161,7 +2260,7 @@ function syncSettingsForms() {
   if ($('lb-token-status')) {
     $('lb-token-status').textContent = s.hasListenBrainzToken
       ? `Saved token (${s.listenBrainzTokenHint || 'saved'}). Leave blank to keep it.`
-      : 'Optional user token from listenbrainz.org/settings for higher rate limits.';
+      : 'Recommended user token from listenbrainz.org/settings (enables Export API + faster daily sync).';
   }
   if ($('lb-clear-token-row')) $('lb-clear-token-row').hidden = !s.hasListenBrainzToken;
   if ($('lb-clear-token')) $('lb-clear-token').checked = false;
@@ -2250,9 +2349,13 @@ async function refreshMelodyBridgeSettingsUi() {
 
   try {
     const dlSettings = await api.melodyBridgeDownloads();
+    state.mbDownloads = dlSettings || null;
     if (cleanupCard) cleanupCard.hidden = false;
     if ($('set-mb-retention')) $('set-mb-retention').value = dlSettings.retentionDays ?? 14;
     if ($('set-mb-max-gb')) $('set-mb-max-gb').value = dlSettings.maxGb ?? 10;
+    if ($('ov-mb-retention')) $('ov-mb-retention').value = dlSettings.retentionDays ?? 14;
+    if ($('ov-mb-max-gb')) $('ov-mb-max-gb').value = dlSettings.maxGb ?? 10;
+    renderOverviewFeatures();
   } catch {
     if (cleanupCard) cleanupCard.hidden = true;
   }
@@ -2521,7 +2624,33 @@ function updateListenBrainzProgressBar(st) {
   fill.style.width = pct === null ? '15%' : `${pct}%`;
 }
 
-async function startListenBrainzImport({ username, token, incremental = true, statusNode = null }) {
+function updateBackgroundTaskBanner(st) {
+  const banner = $('bg-task-banner');
+  const title = $('bg-task-title');
+  const meta = $('bg-task-meta');
+  const wrap = $('bg-task-progress-wrap');
+  const fill = $('bg-task-progress-fill');
+  if (!banner) return;
+  const isRunning = (st?.state || '').toLowerCase() === 'running';
+  banner.hidden = !isRunning;
+  if (!isRunning) return;
+  const pct = typeof st?.progressPercent === 'number' ? Math.max(0, Math.min(100, st.progressPercent)) : null;
+  if (title) {
+    title.textContent = st.source === 'upload'
+      ? `Importing ${st.username || 'history file'}`
+      : `Syncing ListenBrainz${st.username ? ` (${st.username})` : ''}`;
+  }
+  if (meta) {
+    const pctText = pct === null ? '' : `${pct}% · `;
+    meta.textContent = `${pctText}${st.message || `${formatNumber(st.imported || 0)} imported`}`;
+  }
+  if (wrap && fill) {
+    wrap.hidden = false;
+    fill.style.width = pct === null ? '15%' : `${pct}%`;
+  }
+}
+
+async function startListenBrainzImport({ username, token, incremental = true, saveCredentials = false, statusNode = null }) {
   const cleanUser = (username || '').trim();
   if (!cleanUser) {
     setBanner(statusNode, 'Enter a ListenBrainz username first.', 'warn');
@@ -2533,7 +2662,13 @@ async function startListenBrainzImport({ username, token, incremental = true, st
       username: cleanUser,
       token: (token || '').trim() || null,
       incremental,
+      saveCredentials,
     });
+    if (saveCredentials && state.settings) {
+      state.settings = await api.settings();
+      syncSettingsForms();
+    }
+    updateBackgroundTaskBanner(res);
     setBanner(statusNode, `Import started (${res.state || 'running'})...`, 'info');
     pollListenBrainzStatus(statusNode);
   } catch (err) {
@@ -2548,24 +2683,26 @@ function pollListenBrainzStatus(statusNode) {
   state.lbTimer = window.setInterval(async () => {
     try {
       const st = await api.importStatus();
-      const box = statusNode || $('lb-progress-box');
+      const box = statusNode || (st.source === 'upload' ? $('history-upload-status') : $('lb-progress-box'));
       const importState = (st.state || '').toLowerCase();
       updateListenBrainzProgressBar(st);
+      updateBackgroundTaskBanner(st);
       if (importState === 'running') {
         const pctLabel = typeof st.progressPercent === 'number' ? ` (${st.progressPercent}%)` : '';
-        const detail = st.message || `Page ${st.pagesFetched || 0}: ${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`;
-        setBanner(box, `Syncing ListenBrainz${pctLabel}... ${detail}`, 'info');
+        const detail = st.message || `${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`;
+        const label = st.source === 'upload' ? 'Importing archive' : 'Syncing ListenBrainz';
+        setBanner(box, `${label}${pctLabel}... ${detail}`, 'info');
       } else {
         window.clearInterval(state.lbTimer);
         setListenBrainzBusy(false);
         if (importState === 'failed') {
-          setBanner(box, st.message || 'ListenBrainz sync failed.', 'err');
+          setBanner(box, st.message || 'Import failed.', 'err');
         } else if (importState === 'cancelled') {
-          setBanner(box, st.message || 'ListenBrainz import cancelled.', 'warn');
+          setBanner(box, st.message || 'Import cancelled.', 'warn');
         } else {
           setBanner(
             box,
-            st.message || `ListenBrainz sync complete: ${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`,
+            st.message || `Import complete: ${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`,
             'ok',
           );
         }
@@ -2574,6 +2711,7 @@ function pollListenBrainzStatus(statusNode) {
     } catch {
       window.clearInterval(state.lbTimer);
       setListenBrainzBusy(false);
+      updateBackgroundTaskBanner(null);
     }
   }, 1500);
 }
@@ -2583,6 +2721,12 @@ async function uploadHistoryArchive(file, statusNode) {
   setBanner(statusNode, `Uploading ${file.name}...`, 'info');
   try {
     const res = await api.importHistoryFile(file);
+    if ((res?.state || '').toLowerCase() === 'running') {
+      updateBackgroundTaskBanner(res);
+      setBanner(statusNode, `Uploaded ${file.name}. Importing in the background (safe to close this tab).`, 'info');
+      pollListenBrainzStatus(statusNode);
+      return;
+    }
     setBanner(
       statusNode,
       `Imported ${formatNumber(res.imported)} plays (${formatNumber(res.matched)} matched).`,
@@ -2669,6 +2813,14 @@ async function refreshAll() {
     } catch {
       state.activity = null;
     }
+    try {
+      state.mbDownloads = await api.melodyBridgeDownloads();
+      if ($('ov-mb-retention')) $('ov-mb-retention').value = state.mbDownloads.retentionDays ?? 14;
+      if ($('ov-mb-max-gb')) $('ov-mb-max-gb').value = state.mbDownloads.maxGb ?? 10;
+      renderOverviewFeatures();
+    } catch {
+      // Optional MelodyBridge storage budget read.
+    }
   } else {
     state.activity = { configured: false, warnings: [] };
   }
@@ -2679,6 +2831,7 @@ function startBackgroundPolling() {
   window.clearInterval(state.pollTimer);
   state.pollTimer = window.setInterval(async () => {
     if (document.hidden) return;
+    state.pollTick += 1;
     const noServers = !(state.status?.servers?.length);
     const shouldPollStatus = state.onboardingOpen
       || noServers
@@ -2691,6 +2844,17 @@ function startBackgroundPolling() {
 
     if (state.view === 'overview') {
       await refreshOverviewActivityPreview();
+      if (state.pollTick % 2 === 0) {
+        try {
+          const [tasteRes, autoRes] = await Promise.allSettled([api.taste(), api.automation()]);
+          if (tasteRes.status === 'fulfilled') state.taste = tasteRes.value;
+          if (autoRes.status === 'fulfilled') state.automation = autoRes.value;
+          renderOverviewStats();
+          renderOverviewFeatures();
+        } catch {
+          // Ignore transient poll errors.
+        }
+      }
       if (isMelodyBridgeConfigured()) {
         try {
           state.activity = await api.activityDownloads();
@@ -2704,7 +2868,47 @@ function startBackgroundPolling() {
     if (state.view === 'activity' && !document.querySelector('#act-events-list details.activity-raw-box[open]')) {
       await refreshActivityView();
     }
-  }, 5000);
+
+    if (state.view === 'taste' && state.pollTick % 3 === 0) {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag !== 'INPUT' && activeTag !== 'SELECT' && activeTag !== 'TEXTAREA') {
+        await refreshTaste();
+      }
+    }
+  }, 4000);
+}
+
+function setFeedbackTab(tab) {
+  state.feedbackTab = tab === 'feature' ? 'feature' : 'bug';
+  for (const btn of document.querySelectorAll('[data-feedback-tab]')) {
+    const active = btn.dataset.feedbackTab === state.feedbackTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  if ($('feedback-bug-form')) $('feedback-bug-form').hidden = state.feedbackTab !== 'bug';
+  if ($('feedback-feature-form')) $('feedback-feature-form').hidden = state.feedbackTab !== 'feature';
+}
+
+function openFeedbackModal(tab = 'bug') {
+  const modal = $('feedback-modal');
+  if (!modal) return;
+  setFeedbackTab(tab);
+  setBanner($('fb-bug-status'), '', '');
+  modal.hidden = false;
+}
+
+function closeFeedbackModal() {
+  const modal = $('feedback-modal');
+  if (modal) modal.hidden = true;
+}
+
+function triggerDiagnosticsDownload() {
+  const a = document.createElement('a');
+  a.href = api.diagnosticsExportUrl();
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function wireEvents() {
@@ -2863,7 +3067,26 @@ function wireEvents() {
     state.onboardingStep += 1;
     updateOnboardingUi();
   });
-  $('ob-finish-btn')?.addEventListener('click', () => closeOnboarding(true));
+  $('ob-finish-btn')?.addEventListener('click', async () => {
+    const obUser = ($('ob-lb-username')?.value || '').trim();
+    const obToken = ($('ob-lb-token')?.value || '').trim();
+    if (obUser && state.settings) {
+      try {
+        state.settings = await api.saveSettings({
+          ...state.settings,
+          listenBrainzUsername: obUser,
+          listenBrainzToken: obToken || null,
+          listenBrainzIncremental: true,
+          listenBrainzAutoSyncEnabled: true,
+          listenBrainzSyncIntervalHours: state.settings.listenBrainzSyncIntervalHours || 24,
+        });
+        syncSettingsForms();
+      } catch {
+        // Closing onboarding should still succeed if settings save fails.
+      }
+    }
+    closeOnboarding(true);
+  });
   $('onboarding-modal')?.addEventListener('click', (e) => {
     if (e.target === $('onboarding-modal')) closeOnboarding(true);
   });
@@ -2910,6 +3133,7 @@ function wireEvents() {
       username: $('ob-lb-username')?.value,
       token: $('ob-lb-token')?.value,
       incremental: true,
+      saveCredentials: true,
       statusNode: $('ob-history-msg'),
     });
   });
@@ -3036,11 +3260,25 @@ function wireEvents() {
     }, 'Personalization rules saved.');
   });
 
-  $('drawer-auto-download')?.addEventListener('submit', (e) => {
+  $('drawer-auto-download')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    saveQuickSettings({
+    await saveQuickSettings({
       autoPrefetchDailyLimit: Number($('ov-auto-prefetch-limit')?.value || 20),
-    }, 'Daily download cap saved.');
+    }, 'Auto-download cap saved.');
+    if (isMelodyBridgeConfigured()) {
+      const maxGb = Number($('ov-mb-max-gb')?.value || 10);
+      const retentionDays = Number($('ov-mb-retention')?.value || 14);
+      try {
+        const updated = await api.saveMelodyBridgeDownloads({ retentionDays, maxGb });
+        state.mbDownloads = updated || { retentionDays, maxGb };
+        if ($('set-mb-max-gb')) $('set-mb-max-gb').value = state.mbDownloads.maxGb ?? maxGb;
+        if ($('set-mb-retention')) $('set-mb-retention').value = state.mbDownloads.retentionDays ?? retentionDays;
+        renderOverviewFeatures();
+        showToast('Storage budget saved.', 'ok', 2200);
+      } catch (err) {
+        showToast(err.message || 'Could not update MelodyBridge storage budget.', 'err');
+      }
+    }
   });
 
   $('drawer-scheduled-mixes')?.addEventListener('submit', async (e) => {
@@ -3400,15 +3638,71 @@ function wireEvents() {
 
   $('settings-cleanup-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const retentionDays = Number($('set-mb-retention')?.value || 14);
+    const maxGb = Number($('set-mb-max-gb')?.value || 10);
     try {
-      await api.saveMelodyBridgeDownloads({
-        retentionDays: Number($('set-mb-retention')?.value || 14),
-        maxGb: Number($('set-mb-max-gb')?.value || 10),
-      });
+      const updated = await api.saveMelodyBridgeDownloads({ retentionDays, maxGb });
+      state.mbDownloads = updated || { retentionDays, maxGb };
+      if ($('ov-mb-retention')) $('ov-mb-retention').value = state.mbDownloads.retentionDays ?? retentionDays;
+      if ($('ov-mb-max-gb')) $('ov-mb-max-gb').value = state.mbDownloads.maxGb ?? maxGb;
+      renderOverviewFeatures();
       showToast('MelodyBridge retention settings updated.', 'ok');
     } catch (err) {
       showToast(err.message || 'Could not update retention settings.', 'err');
     }
+  });
+
+  // Global background task banner
+  $('bg-task-open-btn')?.addEventListener('click', () => setView('taste'));
+  $('bg-task-cancel-btn')?.addEventListener('click', async () => {
+    try {
+      await api.importCancel();
+      window.clearInterval(state.lbTimer);
+      setListenBrainzBusy(false);
+      updateBackgroundTaskBanner(null);
+      showToast('Import cancelled.', 'warn');
+    } catch {
+      updateBackgroundTaskBanner(null);
+    }
+  });
+
+  // Feedback / Bug Report modal
+  for (const btn of document.querySelectorAll('[data-open-feedback]')) {
+    btn.addEventListener('click', () => {
+      closeMobileSidebar();
+      openFeedbackModal('bug');
+    });
+  }
+  $('feedback-close-btn')?.addEventListener('click', closeFeedbackModal);
+  $('feedback-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('feedback-modal')) closeFeedbackModal();
+  });
+  for (const tab of document.querySelectorAll('[data-feedback-tab]')) {
+    tab.addEventListener('click', () => setFeedbackTab(tab.dataset.feedbackTab));
+  }
+  $('fb-download-only-btn')?.addEventListener('click', () => {
+    triggerDiagnosticsDownload();
+    setBanner($('fb-bug-status'), 'Diagnostics JSON downloaded (tokens and API keys redacted).', 'ok');
+  });
+  $('feedback-bug-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = ($('fb-bug-title')?.value || '').trim();
+    const desc = ($('fb-bug-desc')?.value || '').trim();
+    if (!title || !desc) return;
+    triggerDiagnosticsDownload();
+    const body = `${desc}\n\n---\nPlease attach the downloaded \`melodybrain-diagnostics-*.json\` file to this issue (tokens and API keys are redacted automatically).`;
+    const url = `https://github.com/warreth/MelodyBrain/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setBanner($('fb-bug-status'), 'Diagnostics JSON downloaded and GitHub issue tab opened. Attach the downloaded file before submitting.', 'ok');
+  });
+  $('feedback-feature-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = ($('fb-feat-title')?.value || '').trim();
+    const desc = ($('fb-feat-desc')?.value || '').trim();
+    if (!title || !desc) return;
+    const url = `https://github.com/warreth/MelodyBrain/issues/new?labels=enhancement&title=${encodeURIComponent(title)}&body=${encodeURIComponent(desc)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    closeFeedbackModal();
   });
 
   $('set-copy-hub-url')?.addEventListener('click', () => {
@@ -3429,6 +3723,17 @@ async function init() {
   wireEvents();
   await refreshAll();
   startBackgroundPolling();
+
+  // Re-attach to any running background import even after closing/reopening the tab.
+  try {
+    const importSt = await api.importStatus();
+    if ((importSt?.state || '').toLowerCase() === 'running') {
+      updateBackgroundTaskBanner(importSt);
+      pollListenBrainzStatus(importSt.source === 'upload' ? $('history-upload-status') : $('lb-progress-box'));
+    }
+  } catch {
+    // Non-fatal startup check.
+  }
 
   const shouldOpenOnboarding = !state.status?.modelReady
     && localStorage.getItem(STORAGE_ONBOARDING_DONE) !== '1';

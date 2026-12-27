@@ -38,6 +38,7 @@
 
       <div class="sidebar-foot">
         <button type="button" class="btn btn-secondary btn-sm" data-open-help="overview">How it works</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-open-feedback>Report bug</button>
         <button type="button" class="btn btn-primary btn-sm" id="mobile-setup-guide-btn">Setup guide</button>
       </div>
     </aside>
@@ -67,6 +68,7 @@
         <div class="topbar-actions">
           <span id="nav-status-pill" class="status-pill is-neutral" title="Hub status">Loading...</span>
           <button type="button" id="open-help-drawer" class="help-icon-btn" data-open-help="overview" aria-label="Open guide" title="How MelodyBrain works">i</button>
+          <button type="button" id="open-feedback-btn" class="pill-action-btn" data-open-feedback title="Report a bug or request a feature">Feedback</button>
           <button type="button" id="open-setup-guide" class="pill-action-btn">Setup</button>
           <button type="button" id="theme-toggle" class="pill-action-btn theme-pill-btn" aria-label="Cycle color theme" title="Cycle UI theme">
             <svg class="icon-sun" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -83,6 +85,20 @@
     </header>
 
     <main class="main-content">
+      <div id="bg-task-banner" class="surface bg-task-banner" hidden role="status" aria-live="polite">
+        <div class="bg-task-copy">
+          <strong id="bg-task-title">Background import running</strong>
+          <span id="bg-task-meta" class="muted small-text"></span>
+        </div>
+        <div class="bg-task-actions">
+          <div id="bg-task-progress-wrap" class="progress-track bg-task-progress">
+            <div id="bg-task-progress-fill" class="progress-fill"></div>
+          </div>
+          <button type="button" id="bg-task-open-btn" class="btn btn-ghost btn-sm">View</button>
+          <button type="button" id="bg-task-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+        </div>
+      </div>
+
       <!-- ================================================================ OVERVIEW -->
       <section id="view-overview" class="view-panel is-active" aria-labelledby="overview-heading">
         <div class="page-head">
@@ -100,8 +116,9 @@
           <!-- LEFT: Ambient Now Playing Deck (h5) -->
           <article class="surface now-card" aria-labelledby="ov-now-title">
             <div class="now-top">
-              <div class="art" aria-hidden="true">
-                <svg viewBox="0 0 120 120" fill="none">
+              <div class="art">
+                <img id="ov-now-artwork" class="now-art-img" alt="" hidden>
+                <svg id="ov-now-artwork-fallback" viewBox="0 0 120 120" fill="none" aria-hidden="true">
                   <rect width="120" height="120" rx="18" class="art-bg"></rect>
                   <circle cx="60" cy="60" r="40" stroke="currentColor" stroke-width="2" opacity="0.28"></circle>
                   <circle cx="60" cy="60" r="28" stroke="currentColor" stroke-width="2.5" opacity="0.52"></circle>
@@ -219,6 +236,7 @@
                 </div>
                 <input type="checkbox" role="switch" id="ov-toggle-smart-queue" class="switch-input" aria-label="Toggle Smart Queue">
               </div>
+              <p id="ov-smart-queue-pause-note" class="pause-note" hidden></p>
               <div class="feature-card-foot">
                 <span id="ov-smart-queue-summary" class="muted small-text">Triggers when 0 or 1 track left (at 50%)</span>
                 <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-smart-queue" aria-expanded="false">Configure</button>
@@ -266,6 +284,7 @@
                 </div>
                 <input type="checkbox" role="switch" id="ov-toggle-smart-shuffle" class="switch-input" aria-label="Toggle live Smart Shuffle">
               </div>
+              <p id="ov-smart-shuffle-pause-note" class="pause-note" hidden></p>
               <div class="feature-card-foot">
                 <span id="ov-smart-shuffle-summary" class="muted small-text">Every 3 tracks · 60% familiar</span>
                 <div class="btn-group">
@@ -368,7 +387,7 @@
                 <button type="button" class="btn btn-secondary btn-sm" data-drawer-toggle="drawer-auto-download" aria-expanded="false">Configure</button>
               </div>
               <form id="drawer-auto-download" class="inline-drawer" hidden>
-                <div class="drawer-fields-2">
+                <div class="drawer-fields-3">
                   <div class="field-row">
                     <label class="field-label" for="ov-auto-prefetch-limit">Daily download cap</label>
                     <div class="input-unit">
@@ -377,12 +396,23 @@
                     </div>
                   </div>
                   <div class="field-row">
-                    <label class="field-label">Connection</label>
-                    <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Open MelodyBridge settings</button>
+                    <label class="field-label" for="ov-mb-max-gb">Storage budget</label>
+                    <div class="input-unit">
+                      <input type="number" id="ov-mb-max-gb" class="input" min="1" max="500" value="10">
+                      <span class="unit-label">GB</span>
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <label class="field-label" for="ov-mb-retention">Preview retention</label>
+                    <div class="input-unit">
+                      <input type="number" id="ov-mb-retention" class="input" min="1" max="365" value="14">
+                      <span class="unit-label">days</span>
+                    </div>
                   </div>
                 </div>
                 <div class="drawer-actions">
-                  <button type="submit" class="btn btn-primary btn-sm">Save auto-download cap</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Open MelodyBridge settings</button>
+                  <button type="submit" class="btn btn-primary btn-sm">Save auto-download limits</button>
                 </div>
               </form>
             </article>
@@ -821,9 +851,9 @@
                 <input type="text" id="lb-username" class="input" placeholder="Used to periodically sync new plays">
               </div>
               <div class="field-row">
-                <label class="field-label" for="lb-token">Auth token (optional)</label>
+                <label class="field-label" for="lb-token">User token (recommended for Export API &amp; daily sync)</label>
                 <input type="password" id="lb-token" class="input" placeholder="Paste user token (leave blank to keep saved token)" autocomplete="off">
-                <small id="lb-token-status" class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
+                <small id="lb-token-status" class="muted">Used for one-archive initial export and faster daily updates. Find it at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
                 <label id="lb-clear-token-row" class="toggle-line compact-toggle mt-6" hidden>
                   <input type="checkbox" id="lb-clear-token">
                   <span>Clear saved token on save</span>
@@ -837,11 +867,11 @@
                 <div class="field-row">
                   <label class="field-label" for="lb-sync-freq">Auto-sync frequency</label>
                   <select id="lb-sync-freq" class="select">
-                    <option value="0">Off (manual only)</option>
-                    <option value="6">Every 6 hours</option>
+                    <option value="24" selected>Daily (recommended)</option>
                     <option value="12">Every 12 hours</option>
-                    <option value="24">Daily (every 24 hours)</option>
+                    <option value="6">Every 6 hours</option>
                     <option value="168">Weekly</option>
+                    <option value="0">Off (manual only)</option>
                   </select>
                 </div>
               </div>
@@ -1466,20 +1496,20 @@
       <div id="ob-panel-4" class="ob-panel" hidden>
         <div class="guide-box">
           <strong>ListenBrainz Taste Import (Optional)</strong>
-          <p class="muted small-text mt-6 mb-10">Seed your taste profile right away. Safe alongside Jellyfin or Navidrome plugins; plays are deduplicated automatically.</p>
+          <p class="muted small-text mt-6 mb-10">Credentials are saved automatically and ongoing sync defaults to daily. Safe alongside Jellyfin or Navidrome plugins; plays are deduplicated automatically.</p>
           <div class="form-grid-2">
             <div class="field-row">
               <label class="field-label" for="ob-lb-username">Username</label>
               <input type="text" id="ob-lb-username" class="input" placeholder="Your ListenBrainz username">
             </div>
             <div class="field-row">
-              <label class="field-label" for="ob-lb-token">Auth token (optional)</label>
-              <input type="password" id="ob-lb-token" class="input" placeholder="For faster full imports" autocomplete="off">
+              <label class="field-label" for="ob-lb-token">User token (recommended)</label>
+              <input type="password" id="ob-lb-token" class="input" placeholder="Enables Export API + daily sync" autocomplete="off">
             </div>
           </div>
           <div class="card-header mt-10 mb-0">
             <small class="muted">Find your token at <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer" class="text-link">listenbrainz.org/settings</a>.</small>
-            <button type="button" id="ob-lb-sync-btn" class="btn btn-secondary btn-sm">Sync ListenBrainz</button>
+            <button type="button" id="ob-lb-sync-btn" class="btn btn-secondary btn-sm">Save &amp; sync</button>
           </div>
           <div id="ob-history-msg" class="small-text muted mt-6"></div>
           <div class="mt-10">
@@ -1494,6 +1524,64 @@
         <button type="button" id="ob-next-btn" class="btn btn-primary">Next step</button>
         <button type="button" id="ob-finish-btn" class="btn btn-primary" hidden>Finish setup</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ BUG REPORT / FEATURE REQUEST MODAL -->
+  <div id="feedback-modal" class="modal-backdrop" hidden>
+    <div class="modal-card feedback-modal-card" role="dialog" aria-modal="true" aria-labelledby="feedback-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="feedback-modal-title">Report a bug or request a feature</h2>
+          <p class="muted small-text">Export sanitized diagnostics and open a prefilled GitHub issue.</p>
+        </div>
+        <button type="button" id="feedback-close-btn" class="icon-btn" aria-label="Close feedback modal">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
+
+      <div class="segmented-tabs feedback-tabs" role="tablist" aria-label="Feedback type">
+        <button type="button" class="seg-tab is-active" data-feedback-tab="bug" role="tab" aria-selected="true">Report a bug</button>
+        <button type="button" class="seg-tab" data-feedback-tab="feature" role="tab" aria-selected="false">Request a feature</button>
+      </div>
+
+      <form id="feedback-bug-form" class="form-stack mt-12">
+        <div class="field-row">
+          <label class="field-label" for="fb-bug-title">Issue title</label>
+          <input type="text" id="fb-bug-title" class="input" placeholder="e.g. Finamp Continuous radio skipped new tracks" required>
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="fb-bug-desc">What happened?</label>
+          <textarea id="fb-bug-desc" class="input feedback-textarea" rows="4" placeholder="Describe what you expected and what happened instead." required></textarea>
+        </div>
+        <div class="guide-box feedback-privacy-box">
+          <strong>Privacy note</strong>
+          <p class="muted small-text mt-4">The diagnostics JSON includes model/plugin versions, settings, recent activity summaries, and import/download status. Tokens, API keys, and URL credentials are automatically redacted.</p>
+        </div>
+        <div id="fb-bug-status" class="status-banner" hidden></div>
+        <div class="modal-foot">
+          <a href="https://github.com/warreth/MelodyBrain/issues" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Browse issues</a>
+          <div class="spacer"></div>
+          <button type="button" id="fb-download-only-btn" class="btn btn-secondary">Download JSON only</button>
+          <button type="submit" class="btn btn-primary">Download JSON &amp; open GitHub</button>
+        </div>
+      </form>
+
+      <form id="feedback-feature-form" class="form-stack mt-12" hidden>
+        <div class="field-row">
+          <label class="field-label" for="fb-feat-title">Feature title</label>
+          <input type="text" id="fb-feat-title" class="input" placeholder="e.g. Support custom mix length for Daily Mixes" required>
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="fb-feat-desc">How would this help?</label>
+          <textarea id="fb-feat-desc" class="input feedback-textarea" rows="4" placeholder="Share the problem you want to solve and any ideas you have." required></textarea>
+        </div>
+        <div class="modal-foot">
+          <a href="https://github.com/warreth/MelodyBrain/issues" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Browse issues</a>
+          <div class="spacer"></div>
+          <button type="submit" class="btn btn-primary">Open GitHub feature request</button>
+        </div>
+      </form>
     </div>
   </div>
 

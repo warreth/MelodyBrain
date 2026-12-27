@@ -4,6 +4,8 @@ Discover music outside your Jellyfin or Navidrome library, download the picks au
 
 MelodyBrain runs a local 1M or 5M track model ranked by your own plays, skips, and favorites. When paired with MelodyBridge, missing recommendations download quietly in the background. Heart or add a track to keep it; everything else expires automatically.
 
+![MelodyBrain core workflow: Jellyfin playback, local 1M discovery, auto-download queue, and MelodyBridge Downloads](site/assets/demo/melodybrain-loop.gif)
+
 ![Song Radio with real Lite model results](site/assets/screenshots/song-radio.png)
 
 ## What it does

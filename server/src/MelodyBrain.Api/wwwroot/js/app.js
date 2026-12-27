@@ -906,13 +906,37 @@ function renderOverviewFeatures() {
     autoDlToggle.disabled = !mbConfigured;
   }
   if (autoDlSummary) {
-    const budgetPart = state.mbDownloads?.maxGb != null ? ` · ${state.mbDownloads.maxGb} GB budget` : '';
+    const usedBytes = Number(state.mbDownloads?.usedBytes);
+    const hasUsage = Number.isFinite(usedBytes) && usedBytes >= 0 && state.mbDownloads?.usedBytes != null;
+    const usedGb = hasUsage ? (usedBytes / (1024 * 1024 * 1024)).toFixed(1) : null;
+    const maxGb = state.mbDownloads?.maxGb;
+    const budgetPart = maxGb != null
+      ? (Number(maxGb) === 0
+        ? (usedGb !== null ? ` · ${usedGb} GB used (no cap)` : ' · no size cap')
+        : (usedGb !== null ? ` · ${usedGb} / ${maxGb} GB (FIFO)` : ` · ${maxGb} GB cap (FIFO)`))
+      : '';
     if (!mbConfigured) {
       autoDlSummary.textContent = 'Connect MelodyBridge to enable auto-downloads.';
     } else if (s.autoPrefetchMissing) {
       autoDlSummary.textContent = `Active · Up to ${s.autoPrefetchDailyLimit ?? 20} tracks/day${budgetPart} -> "${s.downloadTargetPlaylist || 'downloads'}"`;
     } else {
       autoDlSummary.textContent = `Manual only${budgetPart} · Click Download on missing tracks whenever you want them.`;
+    }
+    const usageNote = $('ov-mb-budget-note');
+    if (usageNote) {
+      const prefix = usedGb !== null
+        ? `Currently using ${usedGb} GB${Number(maxGb) > 0 ? ` of ${maxGb} GB` : ''}${state.mbDownloads?.trackCount != null ? ` (${state.mbDownloads.trackCount} track(s))` : ''}. `
+        : '';
+      usageNote.textContent = `${prefix}When full, MelodyBridge removes the oldest unliked previews first (FIFO) instead of pausing new prefetches. Hearting a track in Jellyfin or Finamp saves it to Liked Songs and protects it from cleanup.`;
+    }
+    const setUsage = $('set-mb-budget-usage');
+    if (setUsage) {
+      if (usedGb !== null) {
+        setUsage.hidden = false;
+        setUsage.textContent = `Current Downloads usage: ${usedGb} GB${Number(maxGb) > 0 ? ` / ${maxGb} GB budget` : ' (no size cap)'}${state.mbDownloads?.trackCount != null ? ` across ${state.mbDownloads.trackCount} track(s)` : ''}.`;
+      } else {
+        setUsage.hidden = true;
+      }
     }
   }
 
@@ -928,6 +952,22 @@ function renderOverviewFeatures() {
         ? `On · Daily at ${a.dailyMixesTime}`
         : `Off · Daily at ${a.dailyMixesTime || '05:00'}`;
     }
+  }
+}
+
+function renderPreflightWarnings() {
+  const host = $('ov-preflight-warnings');
+  if (!host) return;
+  const warnings = state.status?.warnings || [];
+  host.innerHTML = '';
+  if (warnings.length === 0) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  for (const w of warnings) {
+    const cls = w.severity === 'error' ? 'diag-banner is-err' : 'diag-banner';
+    host.appendChild(el('div', cls, w.message));
   }
 }
 
@@ -2824,6 +2864,7 @@ async function refreshAll() {
   } else {
     state.activity = { configured: false, warnings: [] };
   }
+  renderPreflightWarnings();
   renderActivityStrip();
 }
 
@@ -3690,8 +3731,8 @@ function wireEvents() {
     const desc = ($('fb-bug-desc')?.value || '').trim();
     if (!title || !desc) return;
     triggerDiagnosticsDownload();
-    const body = `${desc}\n\n---\nPlease attach the downloaded \`melodybrain-diagnostics-*.json\` file to this issue (tokens and API keys are redacted automatically).`;
-    const url = `https://github.com/warreth/MelodyBrain/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+    const body = `${desc}\n\n---\nPlease drag and drop the downloaded \`melodybrain-diagnostics-*.json\` file into this box before submitting (tokens and API keys are redacted automatically).`;
+    const url = `https://github.com/warreth/MelodyBrain/issues/new?template=bug_report.yml&labels=bug&title=${encodeURIComponent(title)}&description=${encodeURIComponent(body)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
     setBanner($('fb-bug-status'), 'Diagnostics JSON downloaded and GitHub issue tab opened. Attach the downloaded file before submitting.', 'ok');
   });
@@ -3700,7 +3741,7 @@ function wireEvents() {
     const title = ($('fb-feat-title')?.value || '').trim();
     const desc = ($('fb-feat-desc')?.value || '').trim();
     if (!title || !desc) return;
-    const url = `https://github.com/warreth/MelodyBrain/issues/new?labels=enhancement&title=${encodeURIComponent(title)}&body=${encodeURIComponent(desc)}`;
+    const url = `https://github.com/warreth/MelodyBrain/issues/new?template=feature_request.yml&labels=enhancement&title=${encodeURIComponent(title)}&description=${encodeURIComponent(desc)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
     closeFeedbackModal();
   });

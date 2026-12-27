@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using MelodyBrain.Api.Configuration;
 using MelodyBrain.Api.Connectors;
 using MelodyBrain.Api.Connectors.Downloaders;
@@ -14,8 +13,14 @@ public sealed class DownloadQueue : BackgroundService
     private readonly ILogger<DownloadQueue> _logger;
     private readonly object _refreshGate = new();
     private CancellationTokenSource? _refreshDebounceCts;
-    private readonly Channel<DownloadJobRecord> _jobs = Channel.CreateUnbounded<DownloadJobRecord>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly object _queueLock = new();
+    private readonly Queue<DownloadJobRecord>[] _priorityQueues =
+    {
+        new(), // high
+        new(), // normal
+        new(), // low
+    };
+    private readonly SemaphoreSlim _queueSignal = new(0);
 
     public DownloadQueue(
         AppConfigStore config,
@@ -36,6 +41,8 @@ public sealed class DownloadQueue : BackgroundService
         string? serverId = null)
     {
         var settings = _config.GetSettings();
+        var normalizedSource = NormalizeSource(source);
+        var priority = NormalizePriority(request.Priority, normalizedSource);
         var job = new DownloadJobRecord
         {
             TrackId = trackId,
@@ -48,7 +55,8 @@ public sealed class DownloadQueue : BackgroundService
             Target = NormalizeTarget(request.Target ?? settings.DownloadTarget),
             TargetPlaylist = NormalizeTargetPlaylist(
                 request.TargetPlaylist ?? settings.DownloadTargetPlaylist),
-            Source = NormalizeSource(source),
+            Source = normalizedSource,
+            Priority = priority,
             Status = "queued",
         };
         _config.SaveDownloadJob(job);
@@ -69,8 +77,36 @@ public sealed class DownloadQueue : BackgroundService
             BridgeStatus = "queued",
             ProgressPercent = 10,
         });
-        _jobs.Writer.TryWrite(job);
+        EnqueuePriority(job);
         return job;
+    }
+
+    internal void EnqueuePriority(DownloadJobRecord job)
+    {
+        var bucket = PriorityBucket(job.Priority);
+        lock (_queueLock)
+        {
+            _priorityQueues[bucket].Enqueue(job);
+        }
+        _queueSignal.Release();
+    }
+
+    internal async Task<DownloadJobRecord> DequeuePriorityAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            await _queueSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lock (_queueLock)
+            {
+                for (var i = 0; i < _priorityQueues.Length; i++)
+                {
+                    if (_priorityQueues[i].Count > 0)
+                    {
+                        return _priorityQueues[i].Dequeue();
+                    }
+                }
+            }
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -94,11 +130,12 @@ public sealed class DownloadQueue : BackgroundService
                         completedAt: null);
                     continue;
                 }
-                _jobs.Writer.TryWrite(pending);
+                EnqueuePriority(pending);
             }
 
-            await foreach (var job in _jobs.Reader.ReadAllAsync(stoppingToken))
+            while (!stoppingToken.IsCancellationRequested)
             {
+                var job = await DequeuePriorityAsync(stoppingToken);
                 try
                 {
                     await ProcessAsync(job, stoppingToken);
@@ -162,6 +199,7 @@ public sealed class DownloadQueue : BackgroundService
             Format = job.Format,
             Target = job.Target,
             TargetPlaylist = job.TargetPlaylist,
+            Priority = job.Priority,
         }, cancellationToken);
 
         if (requested.AlreadyExists
@@ -334,9 +372,33 @@ public sealed class DownloadQueue : BackgroundService
     private static string NormalizeTargetPlaylist(string? value) =>
         string.IsNullOrWhiteSpace(value) ? "downloads" : value.Trim();
 
-    private static string NormalizeSource(string? value)
+    public static string NormalizeSource(string? value)
     {
         var source = (value ?? "user").Trim().ToLowerInvariant();
-        return source is "autoplay" or "smart_shuffle" or "user" ? source : "user";
+        return source is "autoplay" or "smart_shuffle" or "automation" or "user" ? source : "user";
     }
+
+    public static string NormalizePriority(string? explicitPriority, string source)
+    {
+        var p = (explicitPriority ?? string.Empty).Trim().ToLowerInvariant();
+        if (p is "high" or "normal" or "low")
+        {
+            return p;
+        }
+        if (p is "background" or "prefetch")
+        {
+            return "low";
+        }
+        return source is "autoplay" or "smart_shuffle" or "automation"
+            ? "low"
+            : "high";
+    }
+
+    private static int PriorityBucket(string? priority) =>
+        (priority ?? "normal").Trim().ToLowerInvariant() switch
+        {
+            "high" => 0,
+            "low" or "background" or "prefetch" => 2,
+            _ => 1,
+        };
 }

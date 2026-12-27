@@ -199,6 +199,9 @@
           </aside>
         </div>
 
+        <!-- PRE-FLIGHT & SETUP WARNINGS (shown independently of downloader config) -->
+        <div id="ov-preflight-warnings" class="activity-warnings" hidden role="alert" aria-live="polite"></div>
+
         <!-- LIVE DOWNLOADS & DIAGNOSTICS BANNER (shown only when active/warning) -->
         <section id="ov-activity-bar" class="surface activity-bar" hidden aria-live="polite">
           <div class="activity-head">
@@ -398,18 +401,19 @@
                   <div class="field-row">
                     <label class="field-label" for="ov-mb-max-gb">Storage budget</label>
                     <div class="input-unit">
-                      <input type="number" id="ov-mb-max-gb" class="input" min="1" max="500" value="10">
+                      <input type="number" id="ov-mb-max-gb" class="input" min="0" max="100000" step="0.5" value="10">
                       <span class="unit-label">GB</span>
                     </div>
                   </div>
                   <div class="field-row">
                     <label class="field-label" for="ov-mb-retention">Preview retention</label>
                     <div class="input-unit">
-                      <input type="number" id="ov-mb-retention" class="input" min="1" max="365" value="14">
+                      <input type="number" id="ov-mb-retention" class="input" min="0" max="3650" value="14">
                       <span class="unit-label">days</span>
                     </div>
                   </div>
                 </div>
+                <p id="ov-mb-budget-note" class="muted small-text mt-8">When full, MelodyBridge removes the oldest unliked previews first (FIFO) instead of pausing new prefetches. Hearting a track in Jellyfin or Finamp saves it to Liked Songs and protects it from cleanup.</p>
                 <div class="drawer-actions">
                   <button type="button" class="btn btn-ghost btn-sm" data-goto-settings="downloader">Open MelodyBridge settings</button>
                   <button type="submit" class="btn btn-primary btn-sm">Save auto-download limits</button>
@@ -1237,7 +1241,8 @@
 
             <details id="downloads-cleanup-card" class="surface card advanced-box" hidden>
               <summary>Downloads cleanup limits</summary>
-              <p class="muted mt-8">Configure retention limits on your connected MelodyBridge Downloads playlist.</p>
+              <p class="muted mt-8">Configure retention limits on your connected MelodyBridge Downloads playlist. When full, hourly cleanup removes the oldest unliked previews first (FIFO) instead of pausing new prefetches. Hearting a track protects it in Liked Songs.</p>
+              <p id="set-mb-budget-usage" class="muted small-text mt-8" hidden></p>
               <form id="settings-cleanup-form" class="form-stack mt-12">
                 <div class="form-grid-2">
                   <div class="field-row">

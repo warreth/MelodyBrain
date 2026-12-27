@@ -32,6 +32,9 @@ public sealed class DownloadRequest
 
     [JsonPropertyName("target_playlist")]
     public string? TargetPlaylist { get; set; }
+
+    [JsonPropertyName("priority")]
+    public string? Priority { get; set; }
 }
 
 public sealed class DownloadJobResponse
@@ -265,6 +268,9 @@ public sealed class MelodyBridgeDownloader : HttpDownloaderBase
             TargetPlaylist = string.IsNullOrWhiteSpace(request.TargetPlaylist)
                 ? "downloads"
                 : request.TargetPlaylist.Trim(),
+            Priority = string.IsNullOrWhiteSpace(request.Priority)
+                ? "normal"
+                : request.Priority.Trim().ToLowerInvariant(),
         };
         return await SendJsonAsync<MelodyBridgeTrackRequest, DownloadJobResponse>(
                    HttpMethod.Post,

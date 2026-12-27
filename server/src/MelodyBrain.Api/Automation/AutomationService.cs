@@ -319,7 +319,7 @@ public sealed class AutomationService
                 TargetPlaylist = string.IsNullOrWhiteSpace(settings.DownloadTargetPlaylist)
                     ? "downloads"
                     : settings.DownloadTargetPlaylist,
-            }, item.TrackId);
+            }, item.TrackId, "automation");
         }
     }
 

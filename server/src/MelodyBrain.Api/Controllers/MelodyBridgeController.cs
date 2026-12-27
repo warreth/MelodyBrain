@@ -134,7 +134,10 @@ public sealed class MelodyBridgeController : ControllerBase
             settings.Quality,
             settings.QualityName,
             settings.ManagedConnectionId,
-            settings.Name);
+            settings.Name,
+            settings.UsedBytes,
+            settings.TrackCount,
+            settings.EvictionPolicy);
 }
 
 public sealed class MelodyBridgeDownloadsUpdateRequest
@@ -157,4 +160,7 @@ public sealed record MelodyBridgeDownloadsSettingsDto(
     string? Quality,
     string? QualityName,
     string? ManagedConnectionId,
-    string? Name);
+    string? Name,
+    long? UsedBytes = null,
+    int? TrackCount = null,
+    string? EvictionPolicy = null);

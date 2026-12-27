@@ -159,6 +159,7 @@ public sealed class DownloadJobRecord
     public string Target { get; set; } = "discovery";
     public string TargetPlaylist { get; set; } = "downloads";
     public string Source { get; set; } = "user";
+    public string Priority { get; set; } = "normal";
     public string Status { get; set; } = "queued";
     public string? Path { get; set; }
     public string? Error { get; set; }
@@ -379,6 +380,7 @@ public sealed partial class AppConfigStore
                 target TEXT NOT NULL,
                 target_playlist TEXT,
                 source TEXT NOT NULL DEFAULT 'user',
+                priority TEXT NOT NULL DEFAULT 'normal',
                 status TEXT NOT NULL,
                 path TEXT,
                 error TEXT,
@@ -470,6 +472,7 @@ public sealed partial class AppConfigStore
                      "duration_seconds INTEGER",
                      "target_playlist TEXT",
                      "source TEXT NOT NULL DEFAULT 'user'",
+                     "priority TEXT NOT NULL DEFAULT 'normal'",
                  })
         {
             using var alter = connection.CreateCommand();
@@ -940,10 +943,10 @@ public sealed partial class AppConfigStore
         command.CommandText = """
             INSERT INTO download_jobs(
                 id, track_id, recording_mbid, isrc, artist, title, duration_seconds,
-                format, target, target_playlist, source, status, path, error, attempts,
+                format, target, target_playlist, source, priority, status, path, error, attempts,
                 created_at, updated_at)
             VALUES ($id, $trackId, $recordingMbid, $isrc, $artist, $title, $durationSeconds,
-                $format, $target, $targetPlaylist, $source, $status, $path, $error, $attempts,
+                $format, $target, $targetPlaylist, $source, $priority, $status, $path, $error, $attempts,
                 $createdAt, $updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
@@ -963,6 +966,7 @@ public sealed partial class AppConfigStore
         command.Parameters.AddWithValue("$target", job.Target);
         command.Parameters.AddWithValue("$targetPlaylist", job.TargetPlaylist);
         command.Parameters.AddWithValue("$source", job.Source);
+        command.Parameters.AddWithValue("$priority", job.Priority);
         command.Parameters.AddWithValue("$status", job.Status);
         command.Parameters.AddWithValue("$path", (object?)job.Path ?? DBNull.Value);
         command.Parameters.AddWithValue("$error", (object?)job.Error ?? DBNull.Value);
@@ -2049,6 +2053,9 @@ public sealed partial class AppConfigStore
             Source = reader.IsDBNull(reader.GetOrdinal("source"))
                 ? "user"
                 : reader.GetString(reader.GetOrdinal("source")),
+            Priority = reader.IsDBNull(reader.GetOrdinal("priority"))
+                ? "normal"
+                : reader.GetString(reader.GetOrdinal("priority")),
             Status = reader.GetString(reader.GetOrdinal("status")),
             Path = reader.IsDBNull(reader.GetOrdinal("path"))
                 ? null

@@ -17,6 +17,7 @@ public sealed class HistoryImportJobService : IDisposable
     private CancellationTokenSource? _activeCts;
     private Task? _activeTask;
     private HistoryImportStatus _status;
+    private DateTimeOffset _lastRunningPersistUtc = DateTimeOffset.MinValue;
 
     public HistoryImportJobService(
         ListenBrainzHistoryImporter importer,
@@ -69,7 +70,8 @@ public sealed class HistoryImportJobService : IDisposable
         int maxListens,
         out HistoryImportStatus status,
         out int statusCode,
-        out string? error)
+        out string? error,
+        bool saveCredentials = false)
     {
         var user = (username ?? string.Empty).Trim();
         if (!UsernamePattern.IsMatch(user))
@@ -92,6 +94,23 @@ public sealed class HistoryImportJobService : IDisposable
                 return false;
             }
 
+            if (saveCredentials && _config is not null)
+            {
+                var settings = _config.GetSettings();
+                settings.ListenBrainzUsername = user;
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    settings.ListenBrainzToken = ListenBrainzHistoryImporter.NormalizeToken(token);
+                }
+                settings.ListenBrainzIncremental = true;
+                if (settings.ListenBrainzSyncIntervalHours <= 0)
+                {
+                    settings.ListenBrainzSyncIntervalHours = 24;
+                }
+                settings.ListenBrainzAutoSyncEnabled = true;
+                _config.SaveSettings(settings);
+            }
+
             _activeCts?.Dispose();
             var cts = new CancellationTokenSource();
             _activeCts = cts;
@@ -107,11 +126,58 @@ public sealed class HistoryImportJobService : IDisposable
                 Message = $"Connecting to ListenBrainz for {user}...",
                 StartedAt = startedAt,
             };
+            _lastRunningPersistUtc = DateTimeOffset.UtcNow;
+            PersistStatusSafe(_status, markSynced: false);
             status = _status;
             statusCode = StatusCodes.Status202Accepted;
             error = null;
 
             _activeTask = Task.Run(() => RunListenBrainzAsync(user, resolvedToken, incremental, maxListens, startedAt, cts));
+            return true;
+        }
+    }
+
+    public bool TryStartFileImport(
+        string tempFilePath,
+        string originalFileName,
+        out HistoryImportStatus status,
+        out int statusCode,
+        out string? error)
+    {
+        var safeName = string.IsNullOrWhiteSpace(originalFileName)
+            ? "history-archive"
+            : Path.GetFileName(originalFileName);
+        lock (_gate)
+        {
+            if (_status.State == "running" || _activeTask is { IsCompleted: false })
+            {
+                status = _status;
+                statusCode = StatusCodes.Status409Conflict;
+                error = _status.State == "running"
+                    ? "A history import is already running."
+                    : "The previous import is still stopping. Try again in a moment.";
+                return false;
+            }
+
+            _activeCts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _activeCts = cts;
+            var startedAt = DateTimeOffset.UtcNow;
+            _status = new HistoryImportStatus
+            {
+                State = "running",
+                Source = "upload",
+                Username = safeName,
+                Message = $"Importing {safeName} in the background...",
+                StartedAt = startedAt,
+            };
+            _lastRunningPersistUtc = DateTimeOffset.UtcNow;
+            PersistStatusSafe(_status, markSynced: false);
+            status = _status;
+            statusCode = StatusCodes.Status202Accepted;
+            error = null;
+
+            _activeTask = Task.Run(() => RunFileImportAsync(tempFilePath, safeName, startedAt, cts));
             return true;
         }
     }
@@ -187,6 +253,12 @@ public sealed class HistoryImportJobService : IDisposable
                             Message = progress.Message,
                             StartedAt = startedAt,
                         };
+                        var nowUtc = DateTimeOffset.UtcNow;
+                        if (nowUtc - _lastRunningPersistUtc >= TimeSpan.FromSeconds(3))
+                        {
+                            _lastRunningPersistUtc = nowUtc;
+                            PersistStatusSafe(_status, markSynced: false);
+                        }
                     }
                 },
                 cts.Token);
@@ -273,6 +345,154 @@ public sealed class HistoryImportJobService : IDisposable
                     };
                     PersistStatusSafe(_status, markSynced: false);
                 }
+            }
+        }
+    }
+
+    private async Task RunFileImportAsync(
+        string tempFilePath,
+        string safeName,
+        DateTimeOffset startedAt,
+        CancellationTokenSource cts)
+    {
+        try
+        {
+            await using var stream = new FileStream(
+                tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            var result = await _importer.ImportFileAsync(
+                stream,
+                safeName,
+                cts.Token,
+                onProgress: progress =>
+                {
+                    lock (_gate)
+                    {
+                        if (!ReferenceEquals(_activeCts, cts) || _status.State != "running")
+                        {
+                            return;
+                        }
+                        _status = new HistoryImportStatus
+                        {
+                            State = "running",
+                            Source = "upload",
+                            Username = safeName,
+                            Imported = progress.Imported,
+                            AlreadyImported = progress.AlreadyImported,
+                            Matched = progress.Matched,
+                            Skipped = progress.Skipped,
+                            PagesFetched = progress.PagesFetched,
+                            TotalListens = progress.TotalListens,
+                            ProgressPercent = progress.ProgressPercent,
+                            OldestDate = progress.OldestDate,
+                            NewestDate = progress.NewestDate,
+                            Message = progress.Message,
+                            StartedAt = startedAt,
+                        };
+                        var nowUtc = DateTimeOffset.UtcNow;
+                        if (nowUtc - _lastRunningPersistUtc >= TimeSpan.FromSeconds(3))
+                        {
+                            _lastRunningPersistUtc = nowUtc;
+                            PersistStatusSafe(_status, markSynced: false);
+                        }
+                    }
+                });
+
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_activeCts, cts))
+                {
+                    return;
+                }
+                _status = new HistoryImportStatus
+                {
+                    State = result.Cancelled ? "cancelled" : (result.Ok ? "completed" : "failed"),
+                    Source = "upload",
+                    Username = safeName,
+                    Imported = result.Imported,
+                    AlreadyImported = result.AlreadyImported,
+                    Matched = result.Matched,
+                    Skipped = result.Skipped,
+                    PagesFetched = result.PagesFetched,
+                    TotalListens = result.TotalListens,
+                    ProgressPercent = result.Ok ? 100 : result.ProgressPercent,
+                    OldestDate = result.OldestDate,
+                    NewestDate = result.NewestDate,
+                    Message = result.Message,
+                    StartedAt = startedAt,
+                    FinishedAt = DateTimeOffset.UtcNow,
+                };
+                PersistStatusSafe(_status, markSynced: false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_activeCts, cts))
+                {
+                    _status = new HistoryImportStatus
+                    {
+                        State = "cancelled",
+                        Source = "upload",
+                        Username = safeName,
+                        Imported = _status.Imported,
+                        AlreadyImported = _status.AlreadyImported,
+                        Matched = _status.Matched,
+                        Skipped = _status.Skipped,
+                        PagesFetched = _status.PagesFetched,
+                        TotalListens = _status.TotalListens,
+                        ProgressPercent = _status.ProgressPercent,
+                        OldestDate = _status.OldestDate,
+                        NewestDate = _status.NewestDate,
+                        Message = $"Import cancelled after {_status.Imported} imported plays.",
+                        StartedAt = startedAt,
+                        FinishedAt = DateTimeOffset.UtcNow,
+                    };
+                    PersistStatusSafe(_status, markSynced: false);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Background history upload import failed for {File}", safeName);
+            lock (_gate)
+            {
+                if (ReferenceEquals(_activeCts, cts))
+                {
+                    _status = new HistoryImportStatus
+                    {
+                        State = "failed",
+                        Source = "upload",
+                        Username = safeName,
+                        Imported = _status.Imported,
+                        AlreadyImported = _status.AlreadyImported,
+                        Matched = _status.Matched,
+                        Skipped = _status.Skipped,
+                        PagesFetched = _status.PagesFetched,
+                        TotalListens = _status.TotalListens,
+                        ProgressPercent = _status.ProgressPercent,
+                        OldestDate = _status.OldestDate,
+                        NewestDate = _status.NewestDate,
+                        Message = exception.Message,
+                        StartedAt = startedAt,
+                        FinishedAt = DateTimeOffset.UtcNow,
+                    };
+                    PersistStatusSafe(_status, markSynced: false);
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempFilePath))
+                {
+                    File.Delete(tempFilePath);
+                }
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup of spooled upload file.
             }
         }
     }

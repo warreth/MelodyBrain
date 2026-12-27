@@ -64,19 +64,39 @@ public sealed class ListeningApiTests : IClassFixture<ApiFactory>
         using var form = new MultipartFormDataContent();
         form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(csv)), "file", "plays.csv");
         var response = await _client.PostAsync("/api/history/import/upload", form);
-        response.EnsureSuccessStatusCode();
-        var result = await response.Content.ReadFromJsonAsync<HistoryImportResult>();
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var started = await response.Content.ReadFromJsonAsync<HistoryImportStatus>();
+        Assert.NotNull(started);
+        Assert.Equal("upload", started!.Source);
+
+        HistoryImportStatus? result = null;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            result = await _client.GetFromJsonAsync<HistoryImportStatus>("/api/history/import/status");
+            if (result is not null && result.State != "running") break;
+            await Task.Delay(25);
+        }
         Assert.NotNull(result);
-        Assert.True(result!.Ok);
+        Assert.Equal("completed", result!.State);
         Assert.Equal(1, result.Imported);
 
         using var secondForm = new MultipartFormDataContent();
         secondForm.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(csv)), "file", "plays.csv");
         var second = await _client.PostAsync("/api/history/import/upload", secondForm);
-        second.EnsureSuccessStatusCode();
-        var secondResult = await second.Content.ReadFromJsonAsync<HistoryImportResult>();
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+
+        HistoryImportStatus? secondResult = null;
+        deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            secondResult = await _client.GetFromJsonAsync<HistoryImportStatus>("/api/history/import/status");
+            if (secondResult is not null && secondResult.State != "running") break;
+            await Task.Delay(25);
+        }
         Assert.NotNull(secondResult);
-        Assert.Equal(0, secondResult!.Imported);
+        Assert.Equal("completed", secondResult!.State);
+        Assert.Equal(0, secondResult.Imported);
     }
 
     [Fact]

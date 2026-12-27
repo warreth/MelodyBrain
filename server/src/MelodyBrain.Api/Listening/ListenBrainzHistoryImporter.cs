@@ -156,6 +156,243 @@ public sealed class ListenBrainzHistoryImporter
         };
     }
 
+    private async Task<HistoryImportResult?> TryImportViaExportApiAsync(
+        string user,
+        string normalizedToken,
+        long? totalListens,
+        Action<HistoryImportProgress>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        long? exportId = null;
+        var createdByUs = false;
+        var tempZip = Path.Combine(Path.GetTempPath(), $"mb-lb-export-{Guid.NewGuid():N}.zip");
+        try
+        {
+            var reuseCutoff = DateTimeOffset.UtcNow.AddHours(-6);
+            using (var listReq = new HttpRequestMessage(HttpMethod.Get, "https://api.listenbrainz.org/1/export/list"))
+            {
+                listReq.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                listReq.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+                using var listRes = await _http.SendAsync(listReq, cancellationToken);
+                if (listRes.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = "ListenBrainz rejected the user token.",
+                    };
+                }
+                if (!listRes.IsSuccessStatusCode)
+                {
+                    _logger.LogDebug("ListenBrainz export list returned {Status}; falling back to listens API.", (int)listRes.StatusCode);
+                    return null;
+                }
+                using var listStream = await listRes.Content.ReadAsStreamAsync(cancellationToken);
+                using var listDoc = await JsonDocument.ParseAsync(listStream, cancellationToken: cancellationToken);
+                if (listDoc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in listDoc.RootElement.EnumerateArray())
+                    {
+                        var status = ReadString(item, "status")?.ToLowerInvariant();
+                        var created = ReadDate(item, "created");
+                        if (status == "completed"
+                            && created is { } createdAt && createdAt >= reuseCutoff
+                            && item.TryGetProperty("export_id", out var idProp)
+                            && idProp.TryGetInt64(out var parsedId))
+                        {
+                            exportId = parsedId;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (exportId is null)
+            {
+                onProgress?.Invoke(new HistoryImportProgress(
+                    0, 0, 0, 0, null, null,
+                    "Requesting full history export archive from ListenBrainz...",
+                    0, totalListens, 5));
+                using var createReq = new HttpRequestMessage(HttpMethod.Post, "https://api.listenbrainz.org/1/export/")
+                {
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+                };
+                createReq.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                createReq.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+                using var createRes = await _http.SendAsync(createReq, cancellationToken);
+                if (createRes.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    return new HistoryImportResult
+                    {
+                        Ok = false,
+                        Message = "ListenBrainz rejected the user token.",
+                    };
+                }
+                if (!createRes.IsSuccessStatusCode)
+                {
+                    _logger.LogDebug("ListenBrainz export create returned {Status}; falling back to listens API.", (int)createRes.StatusCode);
+                    return null;
+                }
+                using var createStream = await createRes.Content.ReadAsStreamAsync(cancellationToken);
+                using var createDoc = await JsonDocument.ParseAsync(createStream, cancellationToken: cancellationToken);
+                if (!createDoc.RootElement.TryGetProperty("export_id", out var idProp) || !idProp.TryGetInt64(out var createdId))
+                {
+                    return null;
+                }
+                exportId = createdId;
+                createdByUs = true;
+            }
+
+            var pollDeadline = DateTimeOffset.UtcNow.AddMinutes(5);
+            var pollDelay = _requestDelay == TimeSpan.Zero ? TimeSpan.FromMilliseconds(10) : TimeSpan.FromSeconds(2);
+            var maxPollDelay = _requestDelay == TimeSpan.Zero ? TimeSpan.FromMilliseconds(25) : TimeSpan.FromSeconds(10);
+            var completed = false;
+            while (DateTimeOffset.UtcNow < pollDeadline)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var statusReq = new HttpRequestMessage(HttpMethod.Get, $"https://api.listenbrainz.org/1/export/{exportId.Value}");
+                statusReq.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                statusReq.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+                using var statusRes = await _http.SendAsync(statusReq, cancellationToken);
+                if (!statusRes.IsSuccessStatusCode)
+                {
+                    _logger.LogDebug("ListenBrainz export status returned {Status}; falling back to listens API.", (int)statusRes.StatusCode);
+                    return null;
+                }
+                using var statusStream = await statusRes.Content.ReadAsStreamAsync(cancellationToken);
+                using var statusDoc = await JsonDocument.ParseAsync(statusStream, cancellationToken: cancellationToken);
+                var status = ReadString(statusDoc.RootElement, "status")?.ToLowerInvariant() ?? string.Empty;
+                var detail = ReadString(statusDoc.RootElement, "progress") ?? $"Export status: {status}";
+                if (status == "completed")
+                {
+                    completed = true;
+                    break;
+                }
+                if (status is "failed" or "error" or "expired" or "deleted")
+                {
+                    _logger.LogDebug("ListenBrainz export {ExportId} ended with status {Status}; falling back to listens API.", exportId.Value, status);
+                    return null;
+                }
+                onProgress?.Invoke(new HistoryImportProgress(
+                    0, 0, 0, 0, null, null,
+                    $"Waiting for ListenBrainz export archive... {detail}",
+                    0, totalListens, 10));
+                await Task.Delay(pollDelay, cancellationToken);
+                pollDelay = TimeSpan.FromMilliseconds(Math.Min(maxPollDelay.TotalMilliseconds, pollDelay.TotalMilliseconds * 1.5));
+            }
+
+            if (!completed)
+            {
+                _logger.LogDebug("ListenBrainz export {ExportId} timed out waiting; falling back to listens API.", exportId.Value);
+                return null;
+            }
+
+            onProgress?.Invoke(new HistoryImportProgress(
+                0, 0, 0, 0, null, null,
+                "Downloading ListenBrainz export archive...",
+                0, totalListens, 20));
+            using (var dlReq = new HttpRequestMessage(HttpMethod.Get, $"https://api.listenbrainz.org/1/export/{exportId.Value}/download"))
+            {
+                dlReq.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                dlReq.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+                using var dlRes = await _http.SendAsync(dlReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (!dlRes.IsSuccessStatusCode)
+                {
+                    _logger.LogDebug("ListenBrainz export download returned {Status}; falling back to listens API.", (int)dlRes.StatusCode);
+                    return null;
+                }
+                await using var netStream = await dlRes.Content.ReadAsStreamAsync(cancellationToken);
+                await using var fileOut = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                var copied = await CopyWithLimitAsync(netStream, fileOut, new HistoryImportLimits().MaxInputBytes, cancellationToken);
+                if (copied is null or 0)
+                {
+                    return null;
+                }
+            }
+
+            await using var zipIn = new FileStream(tempZip, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            var importResult = await ImportFileAsync(
+                zipIn,
+                $"listenbrainz-{user}.zip",
+                cancellationToken,
+                onProgress: p =>
+                {
+                    int? pct = p.ProgressPercent;
+                    if (pct is null && totalListens is > 0)
+                    {
+                        var seen = (long)p.Matched + p.Skipped;
+                        pct = (int)Math.Clamp(25 + Math.Round(seen * 74.0 / totalListens.Value), 25, 99);
+                    }
+                    onProgress?.Invoke(p with
+                    {
+                        TotalListens = totalListens,
+                        ProgressPercent = pct,
+                        Message = $"Importing export archive: {p.Imported} new, {p.Skipped} unmatched.",
+                    });
+                });
+
+            if (!importResult.Ok)
+            {
+                _logger.LogDebug("ListenBrainz export archive import failed ({Msg}); falling back to listens API.", importResult.Message);
+                return null;
+            }
+
+            return new HistoryImportResult
+            {
+                Ok = true,
+                Imported = importResult.Imported,
+                AlreadyImported = Math.Max(0, importResult.Matched - importResult.Imported),
+                Matched = importResult.Matched,
+                Skipped = importResult.Skipped,
+                PagesFetched = 1,
+                TotalListens = totalListens,
+                ProgressPercent = 100,
+                OldestDate = importResult.OldestDate,
+                NewestDate = importResult.NewestDate,
+                Message = importResult.Imported > 0
+                    ? $"Imported {importResult.Imported} listens from ListenBrainz export archive ({importResult.Skipped} unmatched)."
+                    : "ListenBrainz export archive synced: no new listens found.",
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return CancelledResult(0, 0, 0, 0, null, null, 0, totalListens, null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "ListenBrainz Export API failed; falling back to listens API.");
+            return null;
+        }
+        finally
+        {
+            if (createdByUs && exportId is { } idToDelete)
+            {
+                try
+                {
+                    using var delReq = new HttpRequestMessage(HttpMethod.Post, $"https://api.listenbrainz.org/1/export/{idToDelete}/delete");
+                    delReq.Headers.TryAddWithoutValidation("User-Agent", "MelodyBrain/1.0 (local discovery)");
+                    delReq.Headers.TryAddWithoutValidation("Authorization", $"Token {normalizedToken}");
+                    using var _ = await _http.SendAsync(delReq, CancellationToken.None);
+                }
+                catch
+                {
+                    // Best-effort cleanup on ListenBrainz servers.
+                }
+            }
+            try
+            {
+                if (File.Exists(tempZip))
+                {
+                    File.Delete(tempZip);
+                }
+            }
+            catch (IOException)
+            {
+                // Best-effort local temp zip cleanup.
+            }
+        }
+    }
+
     private async Task<long?> TryFetchListenCountAsync(
         string user,
         string? normalizedToken,
@@ -213,6 +450,27 @@ public sealed class ListenBrainzHistoryImporter
         var unbounded = maxListens <= 0;
         var limit = unbounded ? int.MaxValue : maxListens;
         long? watermark = incremental ? _history.GetListenBrainzWatermark(user) : null;
+
+        // Per ListenBrainz API docs, use the Export API for full/initial history imports
+        // when a user token is available instead of paginating through /listens.
+        if (unbounded && !string.IsNullOrWhiteSpace(normalizedToken) && (!incremental || watermark is null))
+        {
+            var exportAttempt = await TryImportViaExportApiAsync(
+                user, normalizedToken, totalListens, onProgress, cancellationToken);
+            if (exportAttempt is not null)
+            {
+                if (exportAttempt.Ok && exportAttempt.NewestDate is { } exportNewest)
+                {
+                    var ts = exportNewest.ToUnixTimeSeconds();
+                    if (watermark is null || ts > watermark.Value)
+                    {
+                        _history.SaveListenBrainzWatermark(user, ts);
+                    }
+                }
+                return exportAttempt;
+            }
+        }
+
         long? maxTimestamp = null;
         long? newestSeen = watermark;
         DateTimeOffset? oldestDate = null;
@@ -367,6 +625,12 @@ public sealed class ListenBrainzHistoryImporter
                         matched += batchMatched;
                         alreadyImported += batchDuplicates;
                         skipped += batchUnmatched;
+                        if (newestSeen is > 0 && (watermark is null || newestSeen.Value > watermark.Value))
+                        {
+                            // Persist progress for crash/cancel recovery without mutating the
+                            // local backward-walk watermark bound for subsequent older pages.
+                            _history.SaveListenBrainzWatermark(user, newestSeen.Value);
+                        }
                     }
 
                     onProgress?.Invoke(new HistoryImportProgress(
@@ -555,6 +819,11 @@ public sealed class ListenBrainzHistoryImporter
         long declaredBytes = 0;
         long expandedBytesTotal = 0;
         var state = new StreamingImportState(limits.MaxPlays);
+        var hasListensFolder = archive.Entries.Any(e =>
+            !string.IsNullOrEmpty(e.Name)
+            && IsSafeEntryName(e.FullName)
+            && IsHistoryFile(e.Name)
+            && e.FullName.Replace('\\', '/').Contains("/listens/", StringComparison.OrdinalIgnoreCase));
 
         foreach (var entry in archive.Entries)
         {
@@ -564,6 +833,10 @@ public sealed class ListenBrainzHistoryImporter
                 continue;
             }
             if (!IsHistoryFile(entry.Name))
+            {
+                continue;
+            }
+            if (hasListensFolder && !entry.FullName.Replace('\\', '/').Contains("/listens/", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -1059,18 +1332,31 @@ public sealed class ListenBrainzHistoryImporter
     {
         var resolvedBatch = new List<(TrackRecord Track, string Artist, string Title, DateTimeOffset PlayedAt, int? DurationSeconds, int ListenedSeconds, string? UserId, string? ItemId, string Source)>(plays.Count);
         var unmatched = 0;
+        var cache = new Dictionary<string, TrackRecord?>(StringComparer.Ordinal);
         using (var lease = _store.Acquire())
         {
             var snapshot = lease.Snapshot;
+            using var readScope = snapshot.BeginReadScope();
             foreach (var play in plays)
             {
-                var resolved = _resolver.Resolve(snapshot, new SeedInput
+                var cacheKey = string.Concat(
+                    play.RecordingMbid?.Trim().ToLowerInvariant() ?? string.Empty,
+                    "|",
+                    TextNormalizer.Normalize(play.Artist),
+                    "|",
+                    TextNormalizer.Normalize(play.Title));
+                if (!cache.TryGetValue(cacheKey, out var track))
                 {
-                    Mbid = play.RecordingMbid,
-                    Artist = play.Artist,
-                    Title = play.Title,
-                });
-                if (resolved?.Track is null)
+                    var resolved = _resolver.Resolve(snapshot, new SeedInput
+                    {
+                        Mbid = play.RecordingMbid,
+                        Artist = play.Artist,
+                        Title = play.Title,
+                    }, allowArtistFallback: false);
+                    track = resolved?.Track;
+                    cache[cacheKey] = track;
+                }
+                if (track is null)
                 {
                     unmatched++;
                     continue;
@@ -1079,7 +1365,7 @@ public sealed class ListenBrainzHistoryImporter
                 var listened = play.ListenedSeconds
                                ?? (duration is { } value ? (int)Math.Round(value * 0.9) : 0);
                 resolvedBatch.Add((
-                    resolved.Track,
+                    track,
                     play.Artist,
                     play.Title,
                     play.PlayedAt,

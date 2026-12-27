@@ -320,6 +320,10 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
             {
                 return MockHandler.Json(JsonSerializer.Serialize(new { payload = new { count = totalListens } }));
             }
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/listens", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            }
             listenRequests++;
 
             var query = request.RequestUri!.Query;
@@ -555,6 +559,139 @@ public sealed class ListenBrainzHistoryImporterTests : IDisposable
 
         Assert.True(result.Ok, result.Message);
         Assert.Equal(2, result.Imported);
+    }
+
+    [Fact]
+    public async Task ListenBrainzExportApi_UsesExportArchiveAndDeletesTemporaryExport()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        var deletedExport = false;
+        var statusPolls = 0;
+
+        var jsonl = JsonSerializer.Serialize(new
+        {
+            listened_at = 1765001000,
+            track_metadata = new
+            {
+                artist_name = track.ArtistName,
+                track_name = track.Title,
+                additional_info = new { recording_mbid = track.RecordingMbid },
+            },
+        });
+        using var zipStream = CreateZip(
+            ("listens/2026/01.jsonl", jsonl),
+            ("feedback.json", "[]"));
+        var zipBytes = zipStream.ToArray();
+
+        var handler = new MockHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+                return MockHandler.Json("""{"payload":{"count":1}}""");
+            if (path.EndsWith("/1/export/list", StringComparison.OrdinalIgnoreCase))
+                return MockHandler.Json("[]");
+            if (path.EndsWith("/1/export/", StringComparison.OrdinalIgnoreCase) && req.Method == HttpMethod.Post)
+                return MockHandler.Json("""{"export_id":42,"status":"waiting"}""");
+            if (path.EndsWith("/1/export/42", StringComparison.OrdinalIgnoreCase))
+            {
+                statusPolls++;
+                return statusPolls == 1
+                    ? MockHandler.Json("""{"export_id":42,"status":"in_progress","progress":"Exporting listens"}""")
+                    : MockHandler.Json("""{"export_id":42,"status":"completed","filename":"export.zip"}""");
+            }
+            if (path.EndsWith("/1/export/42/download", StringComparison.OrdinalIgnoreCase))
+            {
+                var resp = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(zipBytes),
+                };
+                resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/zip");
+                return resp;
+            }
+            if (path.EndsWith("/1/export/42/delete", StringComparison.OrdinalIgnoreCase) && req.Method == HttpMethod.Post)
+            {
+                deletedExport = true;
+                return MockHandler.Json("""{"ok":true}""");
+            }
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        });
+
+        var importer = NewImporter(handler);
+        var result = await importer.ImportListenBrainzAsync(
+            "exportuser",
+            maxListens: 0,
+            userToken: "lb-export-token",
+            incremental: true);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(1, result.Imported);
+        Assert.Equal(1, result.Matched);
+        Assert.True(deletedExport);
+        Assert.Equal(1765001000, _history.GetListenBrainzWatermark("exportuser"));
+    }
+
+    [Fact]
+    public async Task BackgroundImportJobService_PersistsCredentialsAndImportsUploadedFile()
+    {
+        using var lease = _store.Acquire();
+        var track = lease.Snapshot.GetTrack(94)!;
+        var handler = new MockHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/listen-count", StringComparison.OrdinalIgnoreCase))
+                return MockHandler.Json("""{"payload":{"count":0}}""");
+            if (req.RequestUri!.AbsolutePath.EndsWith("/1/export/list", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            return MockHandler.Json("""{"payload":{"listens":[]}}""");
+        });
+
+        var importer = NewImporter(handler);
+        using var jobService = new HistoryImportJobService(importer, NullLogger<HistoryImportJobService>.Instance, _config);
+
+        var started = jobService.TryStartListenBrainzImport(
+            "onboardinguser", "lb-onboard-token", true, 0, out _, out var code, out var err, saveCredentials: true);
+        Assert.True(started, err);
+        Assert.Equal(202, code);
+
+        var saved = _config.GetSettings();
+        Assert.Equal("onboardinguser", saved.ListenBrainzUsername);
+        Assert.Equal("lb-onboard-token", saved.ListenBrainzToken);
+        Assert.True(saved.ListenBrainzAutoSyncEnabled);
+        Assert.Equal(24, saved.ListenBrainzSyncIntervalHours);
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline && jobService.GetStatus().State == "running")
+        {
+            await Task.Delay(20);
+        }
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"mb-test-upload-{Guid.NewGuid():N}.json");
+        var payload = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                ts = "2026-01-10T12:00:00Z",
+                master_metadata_track_name = track.Title,
+                master_metadata_album_artist_name = track.ArtistName,
+                ms_played = 180000,
+            },
+        });
+        await File.WriteAllTextAsync(tempFile, payload);
+
+        var uploadStarted = jobService.TryStartFileImport(tempFile, "history.json", out var uploadSt, out var uploadCode, out var uploadErr);
+        Assert.True(uploadStarted, uploadErr);
+        Assert.Equal(202, uploadCode);
+        Assert.Equal("upload", uploadSt.Source);
+
+        deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline && jobService.GetStatus().State == "running")
+        {
+            await Task.Delay(20);
+        }
+        var done = jobService.GetStatus();
+        Assert.Equal("completed", done.State);
+        Assert.Equal(1, done.Imported);
+        Assert.False(File.Exists(tempFile));
     }
 
     private static MemoryStream CreateZip(params (string Name, string Text)[] entries)

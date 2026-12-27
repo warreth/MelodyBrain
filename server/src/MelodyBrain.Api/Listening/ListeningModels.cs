@@ -172,6 +172,7 @@ public sealed class ListenBrainzImportRequest
     public string? Token { get; set; }
     public bool Incremental { get; set; }
     public int MaxListens { get; set; }
+    public bool SaveCredentials { get; set; }
 }
 
 public sealed class ListenBrainzTestRequest

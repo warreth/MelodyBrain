@@ -115,7 +115,8 @@ public sealed class ListeningController : ControllerBase
                 request.MaxListens,
                 out var status,
                 out var statusCode,
-                out var error))
+                out var error,
+                request.SaveCredentials))
         {
             return statusCode == StatusCodes.Status409Conflict
                 ? Conflict(new { message = error, status })
@@ -135,22 +136,39 @@ public sealed class ListeningController : ControllerBase
     [HttpPost("history/import/upload")]
     [RequestSizeLimit(277_872_640)]
     [RequestFormLimits(MultipartBodyLengthLimit = 277_872_640)]
-    [ProducesResponseType(typeof(HistoryImportResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<HistoryImportResult>> ImportUpload(
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<HistoryImportStatus>> ImportUpload(
         IFormFile file,
         CancellationToken cancellationToken)
     {
         if (file.Length == 0)
         {
-            return BadRequest(new HistoryImportResult
-            {
-                Ok = false,
-                Message = "Choose a .zip, .json, .jsonl or .csv file to import.",
-            });
+            return BadRequest(new { message = "Choose a .zip, .json, .jsonl or .csv file to import." });
         }
-        await using var stream = file.OpenReadStream();
-        var result = await _importer.ImportFileAsync(stream, file.FileName, cancellationToken);
-        return result.Ok ? Ok(result) : BadRequest(result);
+        var tempFile = Path.Combine(Path.GetTempPath(), $"mb-upload-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var target = new FileStream(
+                tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                await file.CopyToAsync(target, cancellationToken);
+            }
+        }
+        catch
+        {
+            try { if (System.IO.File.Exists(tempFile)) System.IO.File.Delete(tempFile); } catch (IOException) { }
+            throw;
+        }
+
+        if (!_jobs.TryStartFileImport(tempFile, file.FileName, out var status, out var statusCode, out var error))
+        {
+            try { if (System.IO.File.Exists(tempFile)) System.IO.File.Delete(tempFile); } catch (IOException) { }
+            return statusCode == StatusCodes.Status409Conflict
+                ? Conflict(new { message = error, status })
+                : BadRequest(new { message = error, status });
+        }
+        return Accepted(status);
     }
 }

@@ -1476,6 +1476,72 @@ public sealed partial class AppConfigStore
             using var connection = Open();
             using var tx = connection.BeginTransaction();
 
+            // Pre-load existing events spanning the batch's timestamp window once
+            // instead of running an unindexed SELECT per incoming listen.
+            var minTime = items.Min(i => i.StartedAt).Subtract(TimeSpan.FromMinutes(10));
+            var maxTime = items.Max(i => i.StartedAt).Add(TimeSpan.FromMinutes(10));
+            var existingByTrack = new Dictionary<long, List<ExistingListeningStub>>();
+            var existingByArtist = new Dictionary<string, List<ExistingListeningStub>>(StringComparer.OrdinalIgnoreCase);
+            var existingByMbid = new Dictionary<string, List<ExistingListeningStub>>(StringComparer.OrdinalIgnoreCase);
+            var existingCount = 0;
+
+            using (var preload = connection.CreateCommand())
+            {
+                preload.Transaction = tx;
+                preload.CommandText = """
+                    SELECT track_id, track_mbid, server_item_id, artist_key, title,
+                           started_at, duration_seconds, source
+                    FROM listening_events
+                    WHERE started_at BETWEEN $from AND $to
+                    """;
+                preload.Parameters.AddWithValue("$from", FormatUtc(minTime));
+                preload.Parameters.AddWithValue("$to", FormatUtc(maxTime));
+                using var reader = preload.ExecuteReader();
+                while (reader.Read())
+                {
+                    var stub = new ExistingListeningStub(
+                        reader.IsDBNull(0) ? (long?)null : reader.GetInt64(0),
+                        reader.IsDBNull(1) ? null : reader.GetString(1),
+                        reader.IsDBNull(2) ? null : reader.GetString(2),
+                        reader.IsDBNull(3) ? null : reader.GetString(3),
+                        reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                        ParseTime(reader.GetString(5)),
+                        reader.IsDBNull(6) ? (int?)null : reader.GetInt32(6),
+                        reader.IsDBNull(7) ? string.Empty : reader.GetString(7));
+                    existingCount++;
+                    if (stub.TrackId is { } tid)
+                    {
+                        if (!existingByTrack.TryGetValue(tid, out var list))
+                        {
+                            list = new List<ExistingListeningStub>();
+                            existingByTrack[tid] = list;
+                        }
+                        list.Add(stub);
+                    }
+                    if (!string.IsNullOrWhiteSpace(stub.ArtistKey))
+                    {
+                        var key = stub.ArtistKey!;
+                        if (!existingByArtist.TryGetValue(key, out var list))
+                        {
+                            list = new List<ExistingListeningStub>();
+                            existingByArtist[key] = list;
+                        }
+                        list.Add(stub);
+                    }
+                    if (!string.IsNullOrWhiteSpace(stub.Mbid))
+                    {
+                        var key = stub.Mbid!;
+                        if (!existingByMbid.TryGetValue(key, out var list))
+                        {
+                            list = new List<ExistingListeningStub>();
+                            existingByMbid[key] = list;
+                        }
+                        list.Add(stub);
+                    }
+                }
+            }
+
+            var usePreloaded = existingCount <= 250_000;
             var inserted = 0;
             var batchSeenTrack = new HashSet<(long TrackId, long WindowBucket)>();
             var batchSeenTitle = new HashSet<(string ArtistKey, string NormTitle, long WindowBucket)>();
@@ -1498,17 +1564,97 @@ public sealed partial class AppConfigStore
                 {
                     continue;
                 }
-                if (TryFindDuplicateListeningEvent(connection, tx, item) is not null)
+                if (usePreloaded)
+                {
+                    if (HasPreloadedDuplicate(existingByTrack, existingByMbid, existingByArtist, item, artistKey))
+                    {
+                        continue;
+                    }
+                }
+                else if (TryFindDuplicateListeningEvent(connection, tx, item) is not null)
                 {
                     continue;
                 }
 
                 InsertListeningEventCore(connection, tx, item);
+                if (usePreloaded)
+                {
+                    var added = new ExistingListeningStub(
+                        trackId,
+                        string.IsNullOrWhiteSpace(item.TrackMbid) ? null : item.TrackMbid.Trim(),
+                        item.ServerItemId,
+                        artistKey,
+                        item.Title,
+                        item.StartedAt,
+                        item.DurationSeconds,
+                        item.Source);
+                    if (!existingByTrack.TryGetValue(trackId, out var tList))
+                    {
+                        tList = new List<ExistingListeningStub>();
+                        existingByTrack[trackId] = tList;
+                    }
+                    tList.Add(added);
+                }
                 inserted++;
             }
             tx.Commit();
             return inserted;
         }
+    }
+
+    private sealed record ExistingListeningStub(
+        long? TrackId,
+        string? Mbid,
+        string? ServerItemId,
+        string? ArtistKey,
+        string Title,
+        DateTimeOffset StartedAt,
+        int? DurationSeconds,
+        string Source);
+
+    private static bool HasPreloadedDuplicate(
+        Dictionary<long, List<ExistingListeningStub>> byTrack,
+        Dictionary<string, List<ExistingListeningStub>> byMbid,
+        Dictionary<string, List<ExistingListeningStub>> byArtist,
+        ListeningEventRecord incoming,
+        string artistKey)
+    {
+        static bool Check(List<ExistingListeningStub> list, ListeningEventRecord inc)
+        {
+            foreach (var cand in list)
+            {
+                var diffSeconds = Math.Abs((cand.StartedAt - inc.StartedAt).TotalSeconds);
+                if (diffSeconds > 600)
+                {
+                    continue;
+                }
+                if (!IsDuplicateListeningIdentity(cand.TrackId, cand.Mbid, cand.ArtistKey, cand.Title, cand.ServerItemId, inc))
+                {
+                    continue;
+                }
+                var sameSource = string.Equals(cand.Source, inc.Source, StringComparison.OrdinalIgnoreCase);
+                var thresholdSeconds = sameSource ? 120 : CrossSourceWindowSeconds(cand.DurationSeconds, inc.DurationSeconds);
+                if (diffSeconds <= thresholdSeconds)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (incoming.TrackId is { } tid && byTrack.TryGetValue(tid, out var tList) && Check(tList, incoming))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(incoming.TrackMbid) && byMbid.TryGetValue(incoming.TrackMbid.Trim(), out var mList) && Check(mList, incoming))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(artistKey) && byArtist.TryGetValue(artistKey, out var aList) && Check(aList, incoming))
+        {
+            return true;
+        }
+        return false;
     }
 
     public long? GetListenBrainzWatermark(string username)

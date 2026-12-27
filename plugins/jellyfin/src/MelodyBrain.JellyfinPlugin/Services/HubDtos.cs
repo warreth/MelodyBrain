@@ -138,6 +138,41 @@ public sealed class HubClientActivityRequest
     public string? Reason { get; set; }
 }
 
+public sealed class HubNowPlayingRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public string SessionId { get; set; } = string.Empty;
+    public string? UserId { get; set; }
+    public string? ClientName { get; set; }
+    public string? DeviceId { get; set; }
+    public string? ItemId { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Album { get; set; }
+    public bool IsPlaying { get; set; }
+    public bool IsPaused { get; set; }
+    public long PositionMs { get; set; }
+    public long? DurationMs { get; set; }
+    public bool ClientRadioActive { get; set; }
+    public string? ClientRadioClientName { get; set; }
+    public string? ClientRadioSource { get; set; }
+    public DateTimeOffset? ClientRadioExpiresAt { get; set; }
+}
+
+public sealed class HubNowPlayingResponse
+{
+    public bool Ok { get; set; }
+    public bool WantsArtwork { get; set; }
+}
+
+public sealed class HubNowPlayingArtworkRequest
+{
+    public string ServerId { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string ContentType { get; set; } = "image/jpeg";
+    public string Base64 { get; set; } = string.Empty;
+}
+
 public sealed class HubPluginConfig
 {
     public string ServerId { get; set; } = string.Empty;

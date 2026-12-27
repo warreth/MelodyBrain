@@ -160,11 +160,22 @@ public sealed class InstantMixMiddleware
                 return;
             }
 
-            var isBurst = queueOrchestrator?.RecordInstantMixRequestAndCheckBurst(userId, deviceId, clientName) ?? false;
+            var isFinamp = !string.IsNullOrWhiteSpace(clientName)
+                           && clientName.Contains("finamp", StringComparison.OrdinalIgnoreCase);
+            var isChainedContinuous = queueOrchestrator?.IsChainedInstantMixSeed(userId, deviceId, clientName, itemId) ?? false;
+            var isBurst = !isChainedContinuous
+                          && (queueOrchestrator?.RecordInstantMixRequestAndCheckBurst(userId, deviceId, clientName) ?? false);
+            var requestSource = isBurst
+                ? "finamp_mix_refresh"
+                : isChainedContinuous
+                    ? "finamp_radio_continuous"
+                    : isFinamp
+                        ? "finamp_radio_similar"
+                        : "jellyfin_instant_mix";
             var excludedSet = new HashSet<Guid> { itemId };
             if (!isBurst)
             {
-                queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "jellyfin_instant_mix");
+                queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, requestSource);
                 if (queueOrchestrator is not null)
                 {
                     foreach (var excludedId in queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
@@ -174,6 +185,8 @@ public sealed class InstantMixMiddleware
                 }
             }
 
+            // Avoid redundant +5 padding when a client (like Finamp) already over-requests >= 20 tracks.
+            var hubLimit = Math.Min(100, limit < 20 ? limit + 5 : limit);
             var response = await client.RecommendSimilarAsync(new HubSimilarRequest
             {
                 ServerId = cfg.NormalizedServerId(),
@@ -181,9 +194,9 @@ public sealed class InstantMixMiddleware
                 Seeds = seeds.ToList(),
                 LibraryOnly = true,
                 IncludeMissing = false,
-                Limit = Math.Min(100, limit + 5),
+                Limit = hubLimit,
                 PrefetchMissingCount = isBurst ? 0 : 2,
-                RequestSource = isBurst ? "finamp_mix_refresh" : "jellyfin_instant_mix",
+                RequestSource = requestSource,
                 ClientName = clientName,
                 ExcludeServerItemIds = excludedSet.Take(500).Select(g => g.ToString("N")).ToList(),
                 ExcludeRecentPlayed = !isBurst,

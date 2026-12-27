@@ -30,10 +30,13 @@ public sealed class LiveQueueOrchestrator
 {
     private static readonly TimeSpan ExternalQueueSuppressionWindow = TimeSpan.FromMinutes(45);
     private static readonly TimeSpan ExternalRecTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan ChainedContinuousWindow = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(5);
     private const int BurstThreshold = 3;
     private const int MaxRecentItems = 150;
     private const int MaxExternalRecItems = 40;
+
+    public sealed record ExternalQueueClientRecord(DateTimeOffset SeenAtUtc, string Source, string? ClientName);
 
     private sealed class SessionQueueState
     {
@@ -46,6 +49,8 @@ public sealed class LiveQueueOrchestrator
         public HashSet<Guid> RecentPlayedItemIds { get; } = new();
         public HashSet<Guid> LastKnownQueueItemIds { get; } = new();
         public Guid LastAutoplaySeedId { get; set; }
+        public Guid LastFailedAutoplaySeedId { get; set; }
+        public DateTimeOffset LastFailedAutoplayAtUtc { get; set; } = DateTimeOffset.MinValue;
         public Guid LastShuffleSeedId { get; set; }
         public HashSet<Guid> LastAutoplayInjectedIds { get; } = new();
         public DateTimeOffset LastAutoplayInjectedAtUtc { get; set; } = DateTimeOffset.MinValue;
@@ -77,7 +82,7 @@ public sealed class LiveQueueOrchestrator
     private readonly ILogger<LiveQueueOrchestrator> _logger;
 
     private readonly ConcurrentDictionary<string, SessionQueueState> _sessions = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _externalQueueClients = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ExternalQueueClientRecord> _externalQueueClients = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ExternalRecHistory> _externalRecommendations = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, BurstTracker> _instantMixBursts = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _configGate = new(1, 1);
@@ -119,12 +124,14 @@ public sealed class LiveQueueOrchestrator
         DateTimeOffset? nowUtc = null)
     {
         var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var cleanSource = string.IsNullOrWhiteSpace(source) ? "external_radio" : source.Trim();
+        var rec = new ExternalQueueClientRecord(now, cleanSource, clientName?.Trim());
         foreach (var key in BuildClientKeys(userId, deviceId, clientName))
         {
-            _externalQueueClients[key] = now;
+            _externalQueueClients[key] = rec;
         }
         _logger.LogDebug("Recorded external queue client activity from {Source} for client={Client} device={Device}",
-            source, clientName, deviceId);
+            cleanSource, clientName, deviceId);
     }
 
     public bool IsExternalQueueClientActive(
@@ -132,17 +139,86 @@ public sealed class LiveQueueOrchestrator
         string? deviceId,
         string? clientName,
         DateTimeOffset? nowUtc = null)
+        => TryGetActiveExternalQueueClient(userId, deviceId, clientName, out _, nowUtc);
+
+    public bool TryGetActiveExternalQueueClient(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        out ExternalQueueClientRecord active,
+        DateTimeOffset? nowUtc = null)
     {
         var now = nowUtc ?? DateTimeOffset.UtcNow;
         foreach (var key in BuildClientKeys(userId, deviceId, clientName))
         {
-            if (_externalQueueClients.TryGetValue(key, out var seenAt)
-                && now - seenAt < ExternalQueueSuppressionWindow)
+            if (_externalQueueClients.TryGetValue(key, out var rec)
+                && now - rec.SeenAtUtc < ExternalQueueSuppressionWindow)
             {
+                active = rec;
                 return true;
             }
         }
+        active = default!;
         return false;
+    }
+
+    public ExternalQueueClientRecord? GetActiveExternalQueueSummary(DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        ExternalQueueClientRecord? latest = null;
+        foreach (var rec in _externalQueueClients.Values)
+        {
+            if (now - rec.SeenAtUtc >= ExternalQueueSuppressionWindow)
+            {
+                continue;
+            }
+            if (latest is null || rec.SeenAtUtc > latest.SeenAtUtc)
+            {
+                latest = rec;
+            }
+        }
+        return latest;
+    }
+
+    public bool IsChainedInstantMixSeed(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        Guid itemId,
+        DateTimeOffset? nowUtc = null)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return false;
+        }
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var cutoff = now - ChainedContinuousWindow;
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            if (_externalRecommendations.TryGetValue(key, out var history))
+            {
+                lock (history.Sync)
+                {
+                    if (history.Entries.TryGetValue(itemId, out var recordedAt) && recordedAt >= cutoff)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static string FormatExternalQueueSourceLabel(string? clientName, string? source)
+    {
+        var client = string.IsNullOrWhiteSpace(clientName) ? "client" : clientName.Trim();
+        var src = (source ?? string.Empty).Trim().ToLowerInvariant();
+        if (src.Contains("continuous")) return $"{client} Radio (Continuous)";
+        if (src.Contains("similar") && src.Contains("finamp")) return $"{client} Radio (Similar)";
+        if (src.Contains("audiomuse")) return "AudioMuse-AI";
+        if (src.Contains("ignored_play_last")) return "client-managed playback (PlayLast ignored)";
+        if (src.Contains("instant_mix") || src.Contains("instantmix")) return $"{client} InstantMix";
+        return $"{client} radio mode";
     }
 
     public bool RecordInstantMixRequestAndCheckBurst(
@@ -394,6 +470,16 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
+        if (TryGetActiveExternalQueueClient(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, out var activeRadio, now))
+        {
+            var modeLabel = FormatExternalQueueSourceLabel(activeRadio.ClientName ?? snapshot.ClientName, activeRadio.Source);
+            ReportSkippedThrottled(state, now, snapshot, "smart_shuffle_live",
+                $"Live Smart Shuffle temporarily paused while {modeLabel} is active",
+                $"Paused server-side queue injection for 45 minutes because this client is running {modeLabel} directly.",
+                cancellationToken);
+            return;
+        }
+
         var interval = Math.Clamp(cfg.SmartShuffleInsertInterval, 1, 20);
         var shouldInject = false;
         HashSet<Guid> excludedSnapshot;
@@ -551,12 +637,13 @@ public sealed class LiveQueueOrchestrator
             return;
         }
 
-        if (IsExternalQueueClientActive(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, now))
+        if (TryGetActiveExternalQueueClient(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, out var activeRadio, now))
         {
             var clientLabel = string.IsNullOrWhiteSpace(snapshot.ClientName) ? "client" : snapshot.ClientName;
+            var modeLabel = FormatExternalQueueSourceLabel(activeRadio.ClientName ?? snapshot.ClientName, activeRadio.Source);
             ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
-                $"Smart Queue deferred for {clientLabel}: client is using AudioMuseAI directly",
-                "Skipped server-side queue injection because this client requested AudioMuseAI recommendations within the last 45 minutes.",
+                $"Smart Queue deferred for {clientLabel}: using {modeLabel}",
+                $"Skipped server-side queue injection because this client used {modeLabel} within the last 45 minutes.",
                 cancellationToken);
             return;
         }
@@ -594,6 +681,16 @@ public sealed class LiveQueueOrchestrator
             if (state.LastAutoplaySeedId == snapshot.ItemId)
             {
                 return;
+            }
+            if (state.LastFailedAutoplaySeedId == snapshot.ItemId
+                && now - state.LastFailedAutoplayAtUtc < TimeSpan.FromSeconds(20))
+            {
+                return;
+            }
+            if (state.LastFailedAutoplaySeedId != Guid.Empty && state.LastFailedAutoplaySeedId != snapshot.ItemId)
+            {
+                state.LastFailedAutoplaySeedId = Guid.Empty;
+                state.LastFailedAutoplayAtUtc = DateTimeOffset.MinValue;
             }
             if (now - state.LastInjectedAtUtc < TimeSpan.FromSeconds(20))
             {
@@ -695,6 +792,8 @@ public sealed class LiveQueueOrchestrator
         {
             lock (state.Sync)
             {
+                state.LastFailedAutoplaySeedId = snapshot.ItemId;
+                state.LastFailedAutoplayAtUtc = now;
                 if (state.LastAutoplaySeedId == snapshot.ItemId)
                 {
                     state.LastAutoplaySeedId = Guid.Empty;

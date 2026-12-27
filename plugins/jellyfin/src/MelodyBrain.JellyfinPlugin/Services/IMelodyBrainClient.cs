@@ -20,4 +20,6 @@ public interface IMelodyBrainClient
     Task<IReadOnlyList<HubPendingAction>> GetPendingActionsAsync(string serverId, CancellationToken cancellationToken);
     Task<bool> CompleteActionAsync(string serverId, string actionId, HubActionCompleteRequest request, CancellationToken cancellationToken);
     Task<bool> ReportClientActivityAsync(HubClientActivityRequest request, CancellationToken cancellationToken) => Task.FromResult(false);
+    Task<HubNowPlayingResponse?> SendNowPlayingAsync(HubNowPlayingRequest request, CancellationToken cancellationToken) => Task.FromResult<HubNowPlayingResponse?>(null);
+    Task<bool> SendNowPlayingArtworkAsync(HubNowPlayingArtworkRequest request, CancellationToken cancellationToken) => Task.FromResult(false);
 }

@@ -283,6 +283,32 @@ public sealed class MelodyBrainClient : IMelodyBrainClient
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<HubNowPlayingResponse?> SendNowPlayingAsync(
+        HubNowPlayingRequest request,
+        CancellationToken cancellationToken)
+    {
+        return await SendAsync<HubNowPlayingResponse>(
+            HttpMethod.Post,
+            ResolveBaseUrl(),
+            "/api/v1/events/now-playing",
+            request,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<bool> SendNowPlayingArtworkAsync(
+        HubNowPlayingArtworkRequest request,
+        CancellationToken cancellationToken)
+    {
+        return await SendNoBodyResultAsync(
+            HttpMethod.Post,
+            ResolveBaseUrl(),
+            "/api/v1/events/now-playing/artwork",
+            request,
+            isSync: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<T?> SendAsync<T>(
         HttpMethod method,
         string baseUrl,

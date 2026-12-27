@@ -629,7 +629,7 @@ public sealed class InstantMixAndCompatTests
         await CallMix(s2);
         await CallMix(s3);
 
-        Assert.Equal("jellyfin_instant_mix", client.SimilarCalls[0].RequestSource);
+        Assert.Equal("finamp_radio_similar", client.SimilarCalls[0].RequestSource);
         Assert.Equal(2, client.SimilarCalls[0].PrefetchMissingCount);
         Assert.Equal("finamp_mix_refresh", client.SimilarCalls[2].RequestSource);
         Assert.Equal(0, client.SimilarCalls[2].PrefetchMissingCount);
@@ -665,6 +665,59 @@ public sealed class InstantMixAndCompatTests
         Assert.NotNull(sent.Seed?.Artists);
         Assert.Contains("Dimitri Vegas", sent.Seed!.Artists!);
         Assert.Contains("Junkie Kid", sent.Seed.Artists!);
+    }
+
+    [Fact]
+    public async Task FinampContinuousRadio_ChainedSeedsDoNotTriggerBurstSuppression()
+    {
+        var userId = Guid.NewGuid();
+        var sA = Guid.NewGuid();
+        var sB = Guid.NewGuid();
+        var sC = Guid.NewGuid();
+        var sD = Guid.NewGuid();
+        var resolver = new StubInstantMixResolver();
+        resolver.Tracks[sA] = new JellyfinAudioTrack(sA, "A", "Artist A", "Album", 2024, 180, null);
+        resolver.Tracks[sB] = new JellyfinAudioTrack(sB, "B", "Artist B", "Album", 2024, 180, null);
+        resolver.Tracks[sC] = new JellyfinAudioTrack(sC, "C", "Artist C", "Album", 2024, 180, null);
+        resolver.Tracks[sD] = new JellyfinAudioTrack(sD, "D", "Artist D", "Album", 2024, 180, null);
+
+        var nextMap = new Dictionary<Guid, Guid> { [sA] = sB, [sB] = sC, [sC] = sD };
+        var client = new StubCompatClient();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            new NoopSessionControl(),
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+        var cfg = new PluginConfiguration { EnableInstantMix = true };
+        var middleware = new InstantMixMiddleware(
+            _ => Task.CompletedTask,
+            NullLogger<InstantMixMiddleware>.Instance);
+
+        foreach (var seed in new[] { sA, sB, sC })
+        {
+            client.SimilarToReturn = new HubSimilarResponse
+            {
+                Items = [new HubRecommendItem { ServerItemId = nextMap[seed].ToString("N"), ArtistName = "Next", Title = "Next", Score = 0.9 }],
+            };
+            var ctx = new DefaultHttpContext { User = AuthUser(userId) };
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = $"/Items/{seed:N}/InstantMix";
+            ctx.Request.QueryString = new QueryString("?limit=24");
+            ctx.Request.Headers["X-Emby-Client"] = "Finamp";
+            ctx.Request.Headers["X-Emby-Device-Id"] = "dev-finamp-cont";
+            ctx.Response.Body = new MemoryStream();
+            await middleware.InvokeAsync(ctx, client, resolver, () => cfg, orchestrator);
+            Assert.Equal(200, ctx.Response.StatusCode);
+        }
+
+        Assert.Equal(3, client.SimilarCalls.Count);
+        Assert.Equal("finamp_radio_similar", client.SimilarCalls[0].RequestSource);
+        Assert.Equal("finamp_radio_continuous", client.SimilarCalls[1].RequestSource);
+        Assert.Equal("finamp_radio_continuous", client.SimilarCalls[2].RequestSource);
+        Assert.True(client.SimilarCalls[2].ExcludeRecentPlayed);
+        Assert.Equal(2, client.SimilarCalls[2].PrefetchMissingCount);
+        // No redundant +5 limit padding when client already asks for >= 20 tracks.
+        Assert.Equal(24, client.SimilarCalls[0].Limit);
     }
 
     private sealed class StubCompatBridge(Guid userId, Guid playlistId) : IJellyfinBridge

@@ -31,6 +31,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
     private readonly HashSet<Guid> _pendingDeletes = new();
     private readonly HashSet<Guid> _pendingFavoriteUsers = new();
     private readonly Dictionary<(Guid UserId, Guid ItemId), bool> _knownFavorites = new();
+    private readonly Dictionary<string, (DateTimeOffset LastQueueTickUtc, DateTimeOffset LastNowPlayingPushUtc, bool LastPaused, Guid LastItemId)> _sessionPushState = new(StringComparer.Ordinal);
     private Timer? _debounceTimer;
     private Timer? _favoritesTimer;
     private int _disposed;
@@ -126,10 +127,15 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         if (_liveQueue is not null && e.Session is not null)
         {
             var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
+            lock (_debounceLock)
+            {
+                _sessionPushState[queueSnapshot.SessionId] = (DateTimeOffset.MinValue, DateTimeOffset.UtcNow, queueSnapshot.IsPaused, audio.Id);
+            }
             _ = Task.Run(async () =>
             {
                 try
                 {
+                    await PushNowPlayingAsync(queueSnapshot, audio, isPlaying: true, CancellationToken.None).ConfigureAwait(false);
                     await _liveQueue.OnPlaybackStartAsync(queueSnapshot, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -137,6 +143,11 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
                     _logger.LogDebug(ex, "Live Smart Shuffle start hook failed (non-fatal).");
                 }
             }, CancellationToken.None);
+        }
+        else if (e.Session is not null)
+        {
+            var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
+            _ = Task.Run(() => PushNowPlayingAsync(queueSnapshot, audio, isPlaying: true, CancellationToken.None), CancellationToken.None);
         }
     }
 
@@ -153,28 +164,88 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             _classifier.RecordProgress(sessionKey, e.PlaybackPositionTicks);
         }
 
-        if (_liveQueue is not null && e.Session is not null)
+        if (e.Session is not null)
         {
-            var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
-            _ = Task.Run(async () =>
+            var now = DateTimeOffset.UtcNow;
+            var isPaused = e.IsPaused || (e.Session.PlayState?.IsPaused ?? false);
+            var shouldRunQueue = false;
+            var shouldPushNowPlaying = false;
+            lock (_debounceLock)
             {
-                try
+                _sessionPushState.TryGetValue(e.Session.Id, out var prev);
+                if (now - prev.LastQueueTickUtc >= TimeSpan.FromSeconds(3))
                 {
-                    await _liveQueue.OnPlaybackProgressAsync(queueSnapshot, CancellationToken.None).ConfigureAwait(false);
+                    shouldRunQueue = _liveQueue is not null;
+                    prev.LastQueueTickUtc = now;
                 }
-                catch (Exception ex)
+                if (prev.LastItemId != audio.Id
+                    || prev.LastPaused != isPaused
+                    || now - prev.LastNowPlayingPushUtc >= TimeSpan.FromSeconds(10))
                 {
-                    _logger.LogDebug(ex, "Live Smart Queue progress hook failed (non-fatal).");
+                    shouldPushNowPlaying = true;
+                    prev.LastNowPlayingPushUtc = now;
+                    prev.LastPaused = isPaused;
+                    prev.LastItemId = audio.Id;
                 }
-            }, CancellationToken.None);
+                _sessionPushState[e.Session.Id] = prev;
+            }
+            if (shouldRunQueue || shouldPushNowPlaying)
+            {
+                var queueSnapshot = BuildLiveSnapshot(e.Session, audio, userId, e.PlaybackPositionTicks ?? 0, e.IsPaused);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        if (shouldPushNowPlaying)
+                        {
+                            await PushNowPlayingAsync(queueSnapshot, audio, isPlaying: true, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        if (shouldRunQueue && _liveQueue is not null)
+                        {
+                            await _liveQueue.OnPlaybackProgressAsync(queueSnapshot, CancellationToken.None).ConfigureAwait(false);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "Live Smart Queue progress hook failed (non-fatal).");
+                    }
+                }, CancellationToken.None);
+            }
         }
     }
 
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
-        if (_liveQueue is not null && e.Session is not null)
+        if (e.Session is not null)
         {
-            _liveQueue.OnPlaybackStopped(e.Session.Id, e.PlayedToCompletion);
+            lock (_debounceLock)
+            {
+                _sessionPushState.Remove(e.Session.Id);
+            }
+            _liveQueue?.OnPlaybackStopped(e.Session.Id, e.PlayedToCompletion);
+            var stoppedServerId = _getConfig().NormalizedServerId();
+            var stoppedSessionId = e.Session.Id;
+            var activeRadio = _liveQueue?.GetActiveExternalQueueSummary();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _client.SendNowPlayingAsync(new HubNowPlayingRequest
+                    {
+                        ServerId = stoppedServerId,
+                        SessionId = stoppedSessionId,
+                        IsPlaying = false,
+                        ClientRadioActive = activeRadio is not null,
+                        ClientRadioClientName = activeRadio?.ClientName,
+                        ClientRadioSource = activeRadio?.Source,
+                        ClientRadioExpiresAt = activeRadio?.SeenAtUtc.AddMinutes(45),
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Non-fatal UI status update.
+                }
+            }, CancellationToken.None);
         }
         var cfg = _getConfig();
         if (!cfg.EnableEventTracking || e.Item is not Audio audio)
@@ -225,18 +296,111 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
                 return;
             }
             var key = (e.UserId, audio.Id);
-            if (_knownFavorites.TryGetValue(key, out var priorFav) && priorFav == isFav)
-            {
-                return;
-            }
+            var hasPrior = _knownFavorites.TryGetValue(key, out var priorFav);
             if (_knownFavorites.Count >= 10000)
             {
                 _knownFavorites.Clear();
             }
             _knownFavorites[key] = isFav;
+
+            if (hasPrior && priorFav == isFav)
+            {
+                return;
+            }
+            // UpdateUserData fires on play counts/positions too. Only trigger a full recursive
+            // favorites sync when the user explicitly toggles rating, or when a previously seen
+            // item flips IsFavorite. First-time sighting of a non-favorited track just seeds state.
+            if (e.SaveReason == UserDataSaveReason.UpdateUserData && !hasPrior && !isFav)
+            {
+                return;
+            }
             _pendingFavoriteUsers.Add(e.UserId);
             _favoritesTimer ??= new Timer(_ => _ = FlushFavoritesAsync(), null, Timeout.Infinite, Timeout.Infinite);
             _favoritesTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private async Task PushNowPlayingAsync(SessionPlaybackSnapshot snapshot, Audio audio, bool isPlaying, CancellationToken ct)
+    {
+        try
+        {
+            var serverId = _getConfig().NormalizedServerId();
+            var activeRadio = _liveQueue?.GetActiveExternalQueueSummary();
+            var res = await _client.SendNowPlayingAsync(new HubNowPlayingRequest
+            {
+                ServerId = serverId,
+                SessionId = snapshot.SessionId,
+                UserId = snapshot.UserId == Guid.Empty ? null : snapshot.UserId.ToString("N"),
+                ClientName = snapshot.ClientName,
+                DeviceId = snapshot.DeviceId,
+                ItemId = snapshot.ItemId.ToString("N"),
+                Artist = snapshot.Artist,
+                Title = snapshot.Title,
+                Album = audio.Album,
+                IsPlaying = isPlaying,
+                IsPaused = snapshot.IsPaused,
+                PositionMs = snapshot.PositionTicks / TimeSpan.TicksPerMillisecond,
+                DurationMs = snapshot.RunTimeTicks > 0 ? snapshot.RunTimeTicks / TimeSpan.TicksPerMillisecond : null,
+                ClientRadioActive = activeRadio is not null,
+                ClientRadioClientName = activeRadio?.ClientName,
+                ClientRadioSource = activeRadio?.Source,
+                ClientRadioExpiresAt = activeRadio?.SeenAtUtc.AddMinutes(45),
+            }, ct).ConfigureAwait(false);
+
+            if (res?.WantsArtwork == true && isPlaying)
+            {
+                await TryUploadArtworkAsync(serverId, audio, snapshot.ItemId.ToString("N"), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Now Playing push failed (non-fatal).");
+        }
+    }
+
+    private async Task TryUploadArtworkAsync(string serverId, Audio audio, string itemId, CancellationToken ct)
+    {
+        const int maxBytes = 512 * 1024;
+        try
+        {
+            var path = audio.GetImagePath(ImageType.Primary);
+            if (string.IsNullOrWhiteSpace(path) && audio.ParentId != Guid.Empty)
+            {
+                path = _libraryManager.GetItemById(audio.ParentId)?.GetImagePath(ImageType.Primary);
+            }
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                return;
+            }
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > maxBytes)
+            {
+                return;
+            }
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var mime = ext switch
+            {
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                ".jpg" or ".jpeg" => "image/jpeg",
+                _ => null,
+            };
+            if (mime is null)
+            {
+                return;
+            }
+            var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+            await _client.SendNowPlayingArtworkAsync(new HubNowPlayingArtworkRequest
+            {
+                ServerId = serverId,
+                ItemId = itemId,
+                ContentType = mime,
+                Base64 = Convert.ToBase64String(bytes),
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "On-demand artwork upload skipped (non-fatal).");
         }
     }
 

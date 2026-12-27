@@ -38,6 +38,7 @@ public sealed class LiveQueueOrchestratorTests
             SmartShuffleFamiliarityMix = 50,
         };
         public List<HubSimilarRequest> SimilarRequests { get; } = new();
+        public List<HubClientActivityRequest> ActivityReports { get; } = new();
         public List<HubRecommendItem> ItemsToReturn { get; set; } = new();
 
         public Task<HubHealthResponse?> CheckHealthAsync(string? overrideBaseUrl, CancellationToken cancellationToken)
@@ -62,6 +63,11 @@ public sealed class LiveQueueOrchestratorTests
         public Task<HubUndoResponse?> UndoPlaylistActionAsync(string snapshotId, CancellationToken cancellationToken) => Task.FromResult<HubUndoResponse?>(null);
         public Task<IReadOnlyList<HubPendingAction>> GetPendingActionsAsync(string serverId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<HubPendingAction>>(Array.Empty<HubPendingAction>());
         public Task<bool> CompleteActionAsync(string serverId, string actionId, HubActionCompleteRequest request, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool> ReportClientActivityAsync(HubClientActivityRequest request, CancellationToken cancellationToken)
+        {
+            ActivityReports.Add(request);
+            return Task.FromResult(true);
+        }
     }
 
     [Fact]
@@ -405,5 +411,78 @@ public sealed class LiveQueueOrchestratorTests
             t0.AddSeconds(60));
         Assert.Single(control.Commands);
         Assert.True(orchestrator.IsExternalQueueClientActive(userId, "dev-ign", "Finamp", t0.AddSeconds(65)));
+    }
+
+    [Fact]
+    public async Task ExternalClientRadio_PausesLiveSmartShuffle_AndLabelsRealSource()
+    {
+        var userId = Guid.NewGuid();
+        var t1 = Guid.NewGuid();
+        var t2 = Guid.NewGuid();
+        var t3 = Guid.NewGuid();
+        var rec = Guid.NewGuid();
+
+        var client = new StubHubClient
+        {
+            ConfigToReturn = new HubPluginConfig
+            {
+                ServerId = "jellyfin",
+                SmartQueueEnabled = true,
+                SmartQueueTriggerPercent = 50,
+                SmartQueueBatchSize = 2,
+                SmartShuffleLiveEnabled = true,
+                SmartShuffleInsertInterval = 1,
+            },
+            ItemsToReturn = [new HubRecommendItem { ServerItemId = rec.ToString("N"), ArtistName = "A", Title = "Rec" }],
+        };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        orchestrator.RecordExternalQueueClientActivity(userId, "dev-finamp", "Finamp", "finamp_radio_similar", t0);
+
+        // Live Smart Shuffle must pause when Finamp Radio (Similar) is active.
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("sess-shuf", userId, t1, null, "A", "T1", 0, 100, false, true, true, [t1, t2, t3], 0, "Finamp", "dev-finamp"),
+            CancellationToken.None,
+            t0.AddMinutes(2));
+        Assert.Empty(control.Commands);
+        Assert.Empty(client.SimilarRequests);
+        Assert.Contains(client.ActivityReports, r => r.Summary.Contains("Finamp Radio (Similar)", StringComparison.Ordinal));
+
+        // Smart Queue deferred message must also reflect the real source rather than hardcoded AudioMuseAI.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-shuf", userId, t1, null, "A", "T1", 80, 100, false, true, false, [t1], 0, "Finamp", "dev-finamp"),
+            CancellationToken.None,
+            t0.AddMinutes(5));
+        Assert.Empty(control.Commands);
+        Assert.Contains(client.ActivityReports, r => r.Source == "smart_queue_live" && r.Summary.Contains("Finamp Radio (Similar)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ContinuousInstantMixChain_RecognizesChainedSeedOnlyWithinWindow()
+    {
+        var userId = Guid.NewGuid();
+        var seedA = Guid.NewGuid();
+        var seedB = Guid.NewGuid();
+        var unrelated = Guid.NewGuid();
+        var client = new StubHubClient();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            new FakeSessionControl(),
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        orchestrator.RecordExternalRecommendations(userId, "dev-finamp", "Finamp", [seedB], t0);
+
+        Assert.True(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddSeconds(5)));
+        Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedA, t0.AddSeconds(5)));
+        Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", unrelated, t0.AddSeconds(5)));
+        Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddSeconds(90)));
     }
 }

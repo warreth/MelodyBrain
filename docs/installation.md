@@ -44,7 +44,7 @@ MelodyBrain never stores Jellyfin or Navidrome passwords or API keys.
 
 ### Supported client apps
 
-- **Finamp (Desktop and Mobile)**: Works out of the box with the Jellyfin plugin. Radio modes (`Similar`, `Continuous`, and `Album Mix`) connect through InstantMix, Similar Albums, and AudioMuse compatibility endpoints.
+- **Finamp (Desktop and Mobile)**: Works out of the box with the Jellyfin plugin. Radio modes (`Similar`, `Continuous`, and `Album Mix`) connect through InstantMix, Similar Albums, and AudioMuse compatibility endpoints. Chained `Continuous` calls stay separate from home-screen mix refreshes, and both Smart Queue and Live Smart Shuffle pause automatically while a client runs its own radio mode.
 - **Jellyfin Web and Desktop**: Works out of the box for `InstantMix`, `More Like This`, live Smart Queue, and live Smart Shuffle.
 - **Symfonium, Feishin, and Tempus**: Work out of the box via Navidrome's `melodybrain.ndp` OpenSubsonic plugin (`sonicSimilarity` and `getSimilarSongs2`). Symfonium also works through Jellyfin InstantMix and AudioMuse.
 - **Other apps that disallow AudioMuse connections**: Any third-party Subsonic, Jellyfin, DLNA, or MPD player that blocks AudioMuse or does not support remote queue commands works through the MelodyBrain web UI. Open Explore or Song Radio in MelodyBrain to add songs and queue downloads, or create Discover Weekly, Daily Mixes, Extended, Running BPM, and Smart Shuffle playlists directly in MelodyBrain and sync them to your server.

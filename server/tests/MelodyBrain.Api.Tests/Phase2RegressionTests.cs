@@ -1035,4 +1035,155 @@ public sealed class Phase2RegressionTests : IClassFixture<ApiFactory>
         Assert.Equal(deepItemId, hit!.ServerItemId);
         Assert.Equal("New auto-downloaded discovery", hit.Reason);
     }
+
+    [Fact]
+    public async Task SyncLibrary_RecentDownloadMatching_DoesNotHijackExistingOrConflictingTracks()
+    {
+        var serverId = "jf-nohijack-" + Guid.NewGuid().ToString("N")[..6];
+        await _client.PostAsJsonAsync("/api/v1/servers/register", new ServerRegisterRequest
+        {
+            ServerId = serverId,
+            ServerType = "jellyfin",
+            ServerName = "No Hijack Test",
+            PluginVersion = "0.2.0",
+        });
+
+        var store = _factory.Services.GetRequiredService<BrainStore>();
+        var config = _factory.Services.GetRequiredService<AppConfigStore>();
+
+        TrackRecord existingTrack;
+        TrackRecord otherTrack;
+        TrackRecord cancelledTrack;
+        using (var lease = store.Acquire())
+        {
+            existingTrack = lease.Snapshot.GetTrack(94)!;
+            var neighbors = lease.Snapshot.SearchTracks(lease.Snapshot.GetTrackVector(94)!, 10)
+                .Select(h => lease.Snapshot.GetTrack((long)h.Key))
+                .Where(t => t is not null && t.TrackId != existingTrack.TrackId)
+                .Cast<TrackRecord>()
+                .Take(2)
+                .ToList();
+            otherTrack = neighbors[0];
+            cancelledTrack = neighbors[1];
+        }
+
+        // Seed existingTrack accurately into server_library_map cache.
+        var existingItemId = "existing-" + Guid.NewGuid().ToString("N")[..6];
+        var seedRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = true,
+            Items =
+            [
+                new HubLibraryItemInput
+                {
+                    ServerItemId = existingItemId,
+                    Mbid = existingTrack.RecordingMbid,
+                    Isrc = existingTrack.Isrc,
+                    Artist = existingTrack.ArtistName,
+                    Title = existingTrack.Title,
+                },
+            ],
+        });
+        seedRes.EnsureSuccessStatusCode();
+        Assert.Equal(existingTrack.TrackId, config.FindTrackIdByServerItemId(serverId, existingItemId));
+
+        // Ensure existingTrack title is >= 4 chars or fall back to checking via prefix logic.
+        // Record a recent download with the SAME artist, a prefix-matching title "(Acoustic)", and a DIFFERENT MBID.
+        var dlTime = DateTimeOffset.UtcNow.AddMinutes(-1);
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = "dl-prefix-" + Guid.NewGuid().ToString("N")[..8],
+            ServerId = serverId,
+            TrackId = otherTrack.TrackId,
+            TrackMbid = "00000000-0000-0000-0000-00000000dead",
+            Isrc = null,
+            Artist = existingTrack.ArtistName,
+            Title = $"{existingTrack.Title} (Acoustic)",
+            TargetPlaylist = "downloads",
+            RequestedAt = dlTime,
+            BridgeStatus = "completed",
+            ProgressPercent = 100,
+            CompletedAt = dlTime,
+        });
+
+        // Also record a fuzzy download without MBID/ISRC to verify existing cached row is NOT hijacked.
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = "dl-prefix-nom-" + Guid.NewGuid().ToString("N")[..8],
+            ServerId = serverId,
+            TrackId = otherTrack.TrackId,
+            TrackMbid = null,
+            Isrc = null,
+            Artist = existingTrack.ArtistName,
+            Title = $"{existingTrack.Title} (Remix)",
+            TargetPlaylist = "downloads",
+            RequestedAt = dlTime.AddSeconds(1),
+            BridgeStatus = "completed",
+            ProgressPercent = 100,
+            CompletedAt = dlTime.AddSeconds(1),
+        });
+
+        // Also record a cancelled download request with an unlisted artist/title and confirm
+        // MatchRecentDownload ignores it (does NOT bind the unmatched item to cancelledTrack.TrackId).
+        const string cancelledArtist = "ZZZ Unlisted Cancelled Artist";
+        const string cancelledTitle = "ZZZ Unlisted Cancelled Song";
+        config.UpsertDownloadRequest(new DownloadRequestRecord
+        {
+            Id = "dl-cancel-" + Guid.NewGuid().ToString("N")[..8],
+            ServerId = serverId,
+            TrackId = cancelledTrack.TrackId,
+            TrackMbid = cancelledTrack.RecordingMbid,
+            Isrc = cancelledTrack.Isrc,
+            Artist = cancelledArtist,
+            Title = cancelledTitle,
+            TargetPlaylist = "downloads",
+            RequestedAt = dlTime,
+            BridgeStatus = "cancelled",
+            ProgressPercent = 0,
+        });
+
+        var conflictItemId = "conflict-" + Guid.NewGuid().ToString("N")[..6];
+        var cancelledItemId = "cancelled-" + Guid.NewGuid().ToString("N")[..6];
+        var syncRes = await _client.PostAsJsonAsync("/api/v1/library/sync", new HubLibrarySyncRequest
+        {
+            ServerId = serverId,
+            ReplaceAll = false,
+            Items =
+            [
+                // Existing cached track must remain mapped to existingTrack.TrackId, NOT otherTrack.TrackId.
+                new HubLibraryItemInput
+                {
+                    ServerItemId = existingItemId,
+                    Mbid = existingTrack.RecordingMbid,
+                    Isrc = existingTrack.Isrc,
+                    Artist = existingTrack.ArtistName,
+                    Title = existingTrack.Title,
+                },
+                // Unmatched item with contradicting MBID must NOT fuzzy-bind to otherTrack.TrackId.
+                new HubLibraryItemInput
+                {
+                    ServerItemId = conflictItemId,
+                    Mbid = "11111111-1111-1111-1111-11111111beef",
+                    Isrc = null,
+                    Artist = existingTrack.ArtistName,
+                    Title = $"{existingTrack.Title} (Acoustic Live)",
+                },
+                // Unmatched decorated item whose only download request was cancelled must NOT bind.
+                new HubLibraryItemInput
+                {
+                    ServerItemId = cancelledItemId,
+                    Mbid = null,
+                    Isrc = null,
+                    Artist = cancelledArtist,
+                    Title = $"{cancelledTitle} (Official Video)",
+                },
+            ],
+        });
+        syncRes.EnsureSuccessStatusCode();
+
+        Assert.Equal(existingTrack.TrackId, config.FindTrackIdByServerItemId(serverId, existingItemId));
+        Assert.NotEqual(otherTrack.TrackId, config.FindTrackIdByServerItemId(serverId, conflictItemId));
+        Assert.NotEqual(cancelledTrack.TrackId, config.FindTrackIdByServerItemId(serverId, cancelledItemId));
+    }
 }

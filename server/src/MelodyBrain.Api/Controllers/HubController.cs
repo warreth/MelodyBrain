@@ -16,15 +16,18 @@ public sealed class HubController : ControllerBase
     private readonly BrainStore _store;
     private readonly AppConfigStore _config;
     private readonly HubService _hub;
+    private readonly NowPlayingStore _nowPlaying;
 
     public HubController(
         BrainStore store,
         AppConfigStore config,
-        HubService hub)
+        HubService hub,
+        NowPlayingStore nowPlaying)
     {
         _store = store;
         _config = config;
         _hub = hub;
+        _nowPlaying = nowPlaying;
     }
 
     [HttpGet("health")]
@@ -257,6 +260,63 @@ public sealed class HubController : ControllerBase
         {
             return BadRequest(new { message = exception.Message });
         }
+    }
+
+    [HttpPost("events/now-playing")]
+    [ProducesResponseType(typeof(NowPlayingUpdateResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public ActionResult<NowPlayingUpdateResult> UpdateNowPlaying([FromBody] NowPlayingInput request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ServerId))
+        {
+            return BadRequest(new { message = "serverId is required." });
+        }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
+        long? trackId = null;
+        if (!string.IsNullOrWhiteSpace(request.ItemId))
+        {
+            trackId = _config.FindTrackIdByServerItemId(request.ServerId.Trim(), request.ItemId.Trim());
+        }
+        var result = _nowPlaying.Update(request, trackId);
+        return Ok(result);
+    }
+
+    [HttpPost("events/now-playing/artwork")]
+    [RequestSizeLimit(1_048_576)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public ActionResult<object> UploadNowPlayingArtwork([FromBody] NowPlayingArtworkInput request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ServerId))
+        {
+            return BadRequest(new { message = "serverId is required." });
+        }
+        if (RejectIfBlocked(request.ServerId) is { } blocked) return blocked;
+        if (!_nowPlaying.TryStoreArtwork(request, out var error))
+        {
+            return BadRequest(new { message = error ?? "Invalid artwork payload." });
+        }
+        return Ok(new { ok = true });
+    }
+
+    [HttpGet("now-playing")]
+    [ProducesResponseType(typeof(NowPlayingResponse), StatusCodes.Status200OK)]
+    public ActionResult<NowPlayingResponse> GetNowPlaying() =>
+        Ok(_nowPlaying.GetCurrent(touchUiViewer: true));
+
+    [HttpGet("now-playing/artwork/{serverId}/{itemId}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult GetNowPlayingArtwork(string serverId, string itemId)
+    {
+        var art = _nowPlaying.GetArtwork(serverId, itemId);
+        if (art is null)
+        {
+            return NotFound();
+        }
+        Response.Headers.CacheControl = "private, max-age=300";
+        Response.Headers.ETag = $"\"{art.Etag}\"";
+        return File(art.Bytes, art.ContentType);
     }
 
     [HttpPost("favorites/sync")]

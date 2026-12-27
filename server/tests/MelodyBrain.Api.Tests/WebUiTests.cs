@@ -253,4 +253,139 @@ public sealed class WebUiTests : IClassFixture<ApiFactory>
         Assert.False(json.RootElement.GetProperty("configured").GetBoolean());
         Assert.Equal(0, json.RootElement.GetProperty("warnings").GetArrayLength());
     }
+
+    [Fact]
+    public async Task NowPlayingAndOnDemandArtwork_GatesUploadOnActiveUiViewer()
+    {
+        var serverId = "jf-np-" + Guid.NewGuid().ToString("N")[..6];
+        var itemId = "item-" + Guid.NewGuid().ToString("N")[..8];
+
+        // Fresh store check via dedicated HTTP test: stamp viewer via /api/v1/now-playing first.
+        var viewerRes = await _client.GetAsync("/api/v1/now-playing");
+        viewerRes.EnsureSuccessStatusCode();
+
+        var npRes = await _client.PostAsJsonAsync("/api/v1/events/now-playing", new
+        {
+            serverId,
+            sessionId = "sess-1",
+            clientName = "Finamp",
+            itemId,
+            artist = "Test Artist",
+            title = "Test Track",
+            album = "Test Album",
+            isPlaying = true,
+            isPaused = false,
+            positionMs = 15000,
+            durationMs = 180000,
+            clientRadioActive = true,
+            clientRadioClientName = "Finamp",
+            clientRadioSource = "finamp_radio_continuous",
+        });
+        npRes.EnsureSuccessStatusCode();
+        using var npJson = JsonDocument.Parse(await npRes.Content.ReadAsStringAsync());
+        Assert.True(npJson.RootElement.GetProperty("wantsArtwork").GetBoolean());
+
+        var badMime = await _client.PostAsJsonAsync("/api/v1/events/now-playing/artwork", new
+        {
+            serverId,
+            itemId,
+            contentType = "image/svg+xml",
+            base64 = Convert.ToBase64String("<svg/>"u8.ToArray()),
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, badMime.StatusCode);
+
+        // 1x1 PNG pixel
+        var pngBytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        var artRes = await _client.PostAsJsonAsync("/api/v1/events/now-playing/artwork", new
+        {
+            serverId,
+            itemId,
+            contentType = "image/png",
+            base64 = Convert.ToBase64String(pngBytes),
+        });
+        artRes.EnsureSuccessStatusCode();
+
+        // Once cached, wantsArtwork must drop to false.
+        var npRes2 = await _client.PostAsJsonAsync("/api/v1/events/now-playing", new
+        {
+            serverId,
+            sessionId = "sess-1",
+            clientName = "Finamp",
+            itemId,
+            artist = "Test Artist",
+            title = "Test Track",
+            isPlaying = true,
+            isPaused = false,
+        });
+        npRes2.EnsureSuccessStatusCode();
+        using var npJson2 = JsonDocument.Parse(await npRes2.Content.ReadAsStringAsync());
+        Assert.False(npJson2.RootElement.GetProperty("wantsArtwork").GetBoolean());
+
+        var state = await _client.GetFromJsonAsync<JsonElement>("/api/v1/now-playing");
+        var artUrl = state.GetProperty("nowPlaying").GetProperty("artworkUrl").GetString();
+        Assert.NotNull(artUrl);
+        Assert.True(state.GetProperty("clientRadioPause").GetProperty("active").GetBoolean());
+        Assert.Contains("Continuous", state.GetProperty("clientRadioPause").GetProperty("label").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        var imgRes = await _client.GetAsync(artUrl);
+        Assert.Equal(HttpStatusCode.OK, imgRes.StatusCode);
+        Assert.Equal("image/png", imgRes.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(pngBytes, await imgRes.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task DiagnosticsExport_RedactsTokensAndUrlCredentials()
+    {
+        var redacted = MelodyBrain.Api.Controllers.DiagnosticsController.RedactUrlCredentials(
+            "http://admin:supersecretpw@downloader.local:8080/hook?api_key=leak123&mode=test");
+        Assert.DoesNotContain("supersecretpw", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("leak123", redacted, StringComparison.Ordinal);
+        Assert.Contains("redacted", redacted, StringComparison.Ordinal);
+
+        var saved = await _client.PutAsJsonAsync("/api/settings", new AppSettings
+        {
+            DownloaderProvider = "webhook",
+            DownloaderUrl = "http://downloader.local:8080/hook",
+            ListenBrainzUsername = "diaguser",
+            ListenBrainzToken = "lb-very-secret-token-value",
+            ListenBrainzAutoSyncEnabled = true,
+            ListenBrainzSyncIntervalHours = 24,
+        });
+        saved.EnsureSuccessStatusCode();
+
+        var diagRes = await _client.GetAsync("/api/v1/diagnostics/export");
+        Assert.Equal(HttpStatusCode.OK, diagRes.StatusCode);
+        var raw = await diagRes.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain("lb-very-secret-token-value", raw, StringComparison.Ordinal);
+        Assert.Contains("[redacted]", raw, StringComparison.Ordinal);
+        Assert.Contains("diaguser", raw, StringComparison.Ordinal);
+        Assert.Equal("attachment", diagRes.Content.Headers.ContentDisposition?.DispositionType);
+    }
+
+    [Fact]
+    public async Task ActivityTracks_PersistMoreThanTenRecommendations()
+    {
+        var recRes = await _client.PostAsJsonAsync("/api/v1/recommend/similar", new
+        {
+            seedTrackId = 94,
+            limit = 25,
+            libraryOnly = false,
+            includeMissing = true,
+            familiarityMix = 0,
+            requestSource = "finamp_radio_similar",
+            clientName = "Finamp",
+        });
+        recRes.EnsureSuccessStatusCode();
+        using var recJson = JsonDocument.Parse(await recRes.Content.ReadAsStringAsync());
+        var returnedCount = recJson.RootElement.GetProperty("items").GetArrayLength();
+        Assert.True(returnedCount > 10, $"Expected >10 recommendations, got {returnedCount}");
+
+        var actRes = await _client.GetFromJsonAsync<JsonElement>("/api/v1/activity?limit=20");
+        var entry = actRes.EnumerateArray()
+            .FirstOrDefault(e => e.GetProperty("source").GetString() == "finamp_radio_similar");
+        Assert.Equal(JsonValueKind.Object, entry.ValueKind);
+        var storedTracks = entry.GetProperty("tracks").GetArrayLength();
+        Assert.Equal(Math.Min(50, returnedCount), storedTracks);
+    }
 }

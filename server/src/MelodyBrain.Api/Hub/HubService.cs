@@ -27,6 +27,7 @@ public sealed class HubService
     private readonly BpmLookupService _bpmLookup;
     private readonly ActivityService? _activity;
     private readonly MelodyBridgeAutoDetectService? _autoDetect;
+    private readonly NowPlayingStore? _nowPlaying;
     private readonly ILogger<HubService> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _mixRefreshActivityAt = new(StringComparer.OrdinalIgnoreCase);
 
@@ -41,7 +42,8 @@ public sealed class HubService
         BpmLookupService bpmLookup,
         ILogger<HubService> logger,
         ActivityService? activity = null,
-        MelodyBridgeAutoDetectService? autoDetect = null)
+        MelodyBridgeAutoDetectService? autoDetect = null,
+        NowPlayingStore? nowPlaying = null)
     {
         _config = config;
         _store = store;
@@ -54,6 +56,7 @@ public sealed class HubService
         _logger = logger;
         _activity = activity;
         _autoDetect = autoDetect;
+        _nowPlaying = nowPlaying;
     }
 
     public async Task<HubStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -140,6 +143,7 @@ public sealed class HubService
             }
         }
 
+        var liveState = _nowPlaying?.GetCurrent(touchUiViewer: true);
         return new HubStatusResponse
         {
             ModelReady = modelReady,
@@ -147,6 +151,8 @@ public sealed class HubService
             Model = model,
             Servers = servers,
             MelodyBridge = bridgeStatus,
+            NowPlaying = liveState?.NowPlaying,
+            ClientRadioPause = liveState?.ClientRadioPause ?? new ClientRadioPauseDto(),
         };
     }
 
@@ -166,6 +172,9 @@ public sealed class HubService
             var recentDownloads = _config.ListRecentDownloadRequests(200)
                 .Where(r => r.TrackId is not null
                             && !string.Equals(r.BridgeStatus, "failed", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(r.BridgeStatus, "cancelled", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(r.BridgeStatus, "canceled", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(r.BridgeStatus, "skipped", StringComparison.OrdinalIgnoreCase)
                             && r.RequestedAt >= DateTimeOffset.UtcNow.AddDays(-14)
                             && (string.IsNullOrWhiteSpace(r.ServerId)
                                 || string.Equals(r.ServerId, serverId, StringComparison.Ordinal)))
@@ -173,10 +182,11 @@ public sealed class HubService
                     TrackId: r.TrackId!.Value,
                     Mbid: r.TrackMbid?.Trim() ?? string.Empty,
                     Isrc: r.Isrc?.Trim() ?? string.Empty,
+                    RawTitle: r.Title?.Trim() ?? string.Empty,
                     ArtistKey: TextNormalizer.PrimaryArtistKey(r.Artist),
                     TitleKey: TextNormalizer.Normalize(r.Title)))
                 .ToList();
-            long? MatchRecentDownloadTrackId(string normMbid, string normIsrc, string normArtist, string normTitle)
+            (long TrackId, bool IsExact)? MatchRecentDownload(string normMbid, string normIsrc, string normArtist, string normTitle)
             {
                 if (recentDownloads.Count == 0)
                 {
@@ -184,21 +194,46 @@ public sealed class HubService
                 }
                 var itemArtistKey = TextNormalizer.PrimaryArtistKey(normArtist);
                 var itemTitleKey = TextNormalizer.Normalize(normTitle);
+                (long TrackId, bool IsExact)? fuzzyMatch = null;
                 foreach (var dl in recentDownloads)
                 {
-                    var matchesDownload =
-                        (normMbid.Length > 0 && dl.Mbid.Length > 0 && string.Equals(normMbid, dl.Mbid, StringComparison.OrdinalIgnoreCase))
-                        || (normIsrc.Length > 0 && dl.Isrc.Length > 0 && string.Equals(normIsrc, dl.Isrc, StringComparison.OrdinalIgnoreCase))
-                        || (itemArtistKey.Length > 0 && itemTitleKey.Length > 0 && dl.ArtistKey == itemArtistKey
+                    var mbidExact = normMbid.Length > 0 && dl.Mbid.Length > 0
+                        && string.Equals(normMbid, dl.Mbid, StringComparison.OrdinalIgnoreCase);
+                    var isrcExact = normIsrc.Length > 0 && dl.Isrc.Length > 0
+                        && string.Equals(normIsrc, dl.Isrc, StringComparison.OrdinalIgnoreCase);
+                    if (mbidExact || isrcExact)
+                    {
+                        return (dl.TrackId, true);
+                    }
+
+                    // Never fall through to artist/title matching when both sides carry contradicting IDs.
+                    var mbidConflict = normMbid.Length > 0 && dl.Mbid.Length > 0;
+                    var isrcConflict = normIsrc.Length > 0 && dl.Isrc.Length > 0;
+                    if (mbidConflict || isrcConflict)
+                    {
+                        continue;
+                    }
+
+                    if (itemArtistKey.Length > 0 && itemTitleKey.Length > 0 && dl.ArtistKey == itemArtistKey)
+                    {
+                        // Only treat a title match as exact when the raw trimmed title matches too;
+                        // TextNormalizer strips brackets/suffixes like "(Remix)" or "(Acoustic)", so a
+                        // TitleKey-only match must remain fuzzy and never hijack an existing track.
+                        if (dl.TitleKey == itemTitleKey
+                            && string.Equals(dl.RawTitle, normTitle, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return (dl.TrackId, true);
+                        }
+                        if (fuzzyMatch is null
                             && (dl.TitleKey == itemTitleKey
                                 || (dl.TitleKey.Length >= 4 && itemTitleKey.StartsWith(dl.TitleKey + " ", StringComparison.Ordinal))
-                                || (itemTitleKey.Length >= 4 && dl.TitleKey.StartsWith(itemTitleKey + " ", StringComparison.Ordinal))));
-                    if (matchesDownload)
-                    {
-                        return dl.TrackId;
+                                || (itemTitleKey.Length >= 4 && dl.TitleKey.StartsWith(itemTitleKey + " ", StringComparison.Ordinal))))
+                        {
+                            fuzzyMatch = (dl.TrackId, false);
+                        }
                     }
                 }
-                return null;
+                return fuzzyMatch;
             }
             foreach (var item in request.Items)
             {
@@ -211,11 +246,11 @@ public sealed class HubService
                 var normIsrc = item.Isrc?.Trim() ?? string.Empty;
                 var normArtist = item.Artist?.Trim() ?? string.Empty;
                 var normTitle = item.Title?.Trim() ?? string.Empty;
-                var matchedDownloadTrackId = MatchRecentDownloadTrackId(normMbid, normIsrc, normArtist, normTitle);
+                var matchedDownload = MatchRecentDownload(normMbid, normIsrc, normArtist, normTitle);
 
                 if (existingCache.TryGetValue(normItemId, out var prev)
                     && prev.TrackId is { } prevTrackId
-                    && (matchedDownloadTrackId is null || matchedDownloadTrackId.Value == prevTrackId)
+                    && (matchedDownload is null || !matchedDownload.Value.IsExact || matchedDownload.Value.TrackId == prevTrackId)
                     && string.Equals(prev.Artist.Trim(), normArtist, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(prev.Title.Trim(), normTitle, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(prev.Mbid?.Trim() ?? string.Empty, normMbid, StringComparison.OrdinalIgnoreCase)
@@ -240,10 +275,12 @@ public sealed class HubService
                     // When a freshly downloaded file arrives with missing MBID/ISRC or slightly
                     // decorated tags (e.g. "(Official Audio)"), bind it back to the exact TrackId
                     // that MelodyBrain requested so auto-downloaded picks stay matched.
-                    if (matchedDownloadTrackId is { } dlTrackId
-                        && (resolvedTrack is null || resolvedTrack.TrackId != dlTrackId))
+                    // Only override an already-resolved different track on an exact download match
+                    // so fuzzy prefix matching cannot hijack existing library tracks (e.g. Acoustic/Remix).
+                    if (matchedDownload is { } dlMatch
+                        && (resolvedTrack is null || (dlMatch.IsExact && resolvedTrack.TrackId != dlMatch.TrackId)))
                     {
-                        var requestedTrack = snapshot.GetTrack(dlTrackId);
+                        var requestedTrack = snapshot.GetTrack(dlMatch.TrackId);
                         if (requestedTrack is not null)
                         {
                             resolvedTrack = requestedTrack;
@@ -960,8 +997,9 @@ public sealed class HubService
             ElapsedMs = stopwatch.ElapsedMilliseconds,
         };
 
-        var seedLabel = FormatSeedLabel(seeds.FirstOrDefault(), result.SeedTrackId);
-        var activityTracks = itemsDto.Take(10).Select(t => new ActivityTrackEntry(
+        var baseSeedLabel = FormatSeedLabel(seeds.FirstOrDefault(), result.SeedTrackId);
+        var seedLabel = seeds.Count > 1 ? $"{baseSeedLabel} (+{seeds.Count - 1} more)" : baseSeedLabel;
+        var activityTracks = itemsDto.Take(50).Select(t => new ActivityTrackEntry(
             t.TrackId,
             t.ArtistName,
             t.Title,

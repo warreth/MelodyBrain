@@ -140,6 +140,7 @@ builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddSingleton<ListeningHistoryService>();
 builder.Services.AddSingleton<PersonalReranker>();
 builder.Services.AddSingleton<SmartShuffleService>();
+builder.Services.AddSingleton<NowPlayingStore>();
 builder.Services.AddSingleton<HubService>();
 builder.Services.AddSingleton<ListenBrainzHistoryImporter>(services =>
 {

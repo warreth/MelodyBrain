@@ -98,6 +98,8 @@ public sealed class HubStatusResponse
     public MelodyBrain.Api.Models.ModelInfo Model { get; init; } = default!;
     public IReadOnlyList<RegisteredServerDto> Servers { get; init; } = Array.Empty<RegisteredServerDto>();
     public MelodyBridgeStatusDto MelodyBridge { get; init; } = new();
+    public NowPlayingRecord? NowPlaying { get; init; }
+    public ClientRadioPauseDto ClientRadioPause { get; init; } = new();
 }
 
 public sealed class MelodyBridgeStatusDto

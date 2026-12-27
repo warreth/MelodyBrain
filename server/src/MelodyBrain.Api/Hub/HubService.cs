@@ -28,6 +28,7 @@ public sealed class HubService
     private readonly ActivityService? _activity;
     private readonly MelodyBridgeAutoDetectService? _autoDetect;
     private readonly NowPlayingStore? _nowPlaying;
+    private readonly MelodyBrain.Api.Infrastructure.StartupPreflightPaths? _preflightPaths;
     private readonly ILogger<HubService> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _mixRefreshActivityAt = new(StringComparer.OrdinalIgnoreCase);
 
@@ -43,7 +44,8 @@ public sealed class HubService
         ILogger<HubService> logger,
         ActivityService? activity = null,
         MelodyBridgeAutoDetectService? autoDetect = null,
-        NowPlayingStore? nowPlaying = null)
+        NowPlayingStore? nowPlaying = null,
+        MelodyBrain.Api.Infrastructure.StartupPreflightPaths? preflightPaths = null)
     {
         _config = config;
         _store = store;
@@ -57,6 +59,7 @@ public sealed class HubService
         _activity = activity;
         _autoDetect = autoDetect;
         _nowPlaying = nowPlaying;
+        _preflightPaths = preflightPaths;
     }
 
     public async Task<HubStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -143,6 +146,50 @@ public sealed class HubService
             }
         }
 
+        var warnings = new List<HubDiagnosticWarningDto>();
+        if (_preflightPaths is not null)
+        {
+            try
+            {
+                warnings.AddRange(MelodyBrain.Api.Infrastructure.StartupPaths.RunSoftChecks(
+                    _preflightPaths.DatabasePath, _preflightPaths.ModelsRoot, modelReady));
+            }
+            catch
+            {
+                // Non-fatal soft check.
+            }
+        }
+
+        if (provider == "melodybridge" && bridgeStatus.Reachable)
+        {
+            try
+            {
+                var client = _downloaders.CreateMelodyBridge(settings);
+                if (client is not null)
+                {
+                    var health = await client.GetHealthAsync(cancellationToken);
+                    if (health?.PreflightWarnings is { Count: > 0 })
+                    {
+                        foreach (var w in health.PreflightWarnings)
+                        {
+                            if (string.IsNullOrWhiteSpace(w.Message)) continue;
+                            warnings.Add(new HubDiagnosticWarningDto
+                            {
+                                Code = $"bridge_{w.Code}",
+                                Severity = "warning",
+                                Message = $"MelodyBridge: {w.Message}",
+                                Count = 1,
+                            });
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Health warnings are optional for older MelodyBridge releases.
+            }
+        }
+
         var liveState = _nowPlaying?.GetCurrent(touchUiViewer: true);
         return new HubStatusResponse
         {
@@ -153,6 +200,7 @@ public sealed class HubService
             MelodyBridge = bridgeStatus,
             NowPlaying = liveState?.NowPlaying,
             ClientRadioPause = liveState?.ClientRadioPause ?? new ClientRadioPauseDto(),
+            Warnings = warnings,
         };
     }
 

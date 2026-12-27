@@ -100,6 +100,7 @@ public sealed class HubStatusResponse
     public MelodyBridgeStatusDto MelodyBridge { get; init; } = new();
     public NowPlayingRecord? NowPlaying { get; init; }
     public ClientRadioPauseDto ClientRadioPause { get; init; } = new();
+    public List<HubDiagnosticWarningDto> Warnings { get; init; } = new();
 }
 
 public sealed class MelodyBridgeStatusDto

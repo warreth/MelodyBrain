@@ -36,6 +36,7 @@ if (startupError is not null)
     return 1;
 }
 
+builder.Services.AddSingleton(new StartupPreflightPaths(startupConfigPath, startupModelsRoot));
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>

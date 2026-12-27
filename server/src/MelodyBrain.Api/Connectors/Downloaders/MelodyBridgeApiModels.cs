@@ -24,6 +24,9 @@ public sealed class MelodyBridgeTrackRequest
 
     [JsonPropertyName("target_playlist")]
     public string? TargetPlaylist { get; set; } = "downloads";
+
+    [JsonPropertyName("priority")]
+    public string? Priority { get; set; } = "normal";
 }
 
 public sealed class MelodyBridgeHealth
@@ -45,6 +48,27 @@ public sealed class MelodyBridgeHealth
 
     [JsonPropertyName("features")]
     public List<string> Features { get; set; } = new();
+
+    [JsonPropertyName("preflight_warnings")]
+    public List<MelodyBridgePreflightWarning> PreflightWarnings { get; set; } = new();
+}
+
+public sealed class MelodyBridgePreflightWarning
+{
+    [JsonPropertyName("code")]
+    public string Code { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("secondary_path")]
+    public string? SecondaryPath { get; set; }
 }
 
 public sealed class MelodyBridgePlaylist
@@ -93,6 +117,15 @@ public sealed class MelodyBridgeDownloadsSettings
 
     [JsonPropertyName("managed_connection_id")]
     public string? ManagedConnectionId { get; set; }
+
+    [JsonPropertyName("used_bytes")]
+    public long? UsedBytes { get; set; }
+
+    [JsonPropertyName("track_count")]
+    public int? TrackCount { get; set; }
+
+    [JsonPropertyName("eviction_policy")]
+    public string? EvictionPolicy { get; set; }
 }
 
 public sealed class MelodyBridgeDownloadsUpdate

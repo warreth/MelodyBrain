@@ -329,7 +329,18 @@ public sealed class DownloadEnqueueRequest
 public sealed class UpdateProgressResponse
 {
     public bool Running { get; init; }
+    public string State { get; init; } = "idle";
     public string Stage { get; init; } = "idle";
     public int Percent { get; init; }
+    public long BytesDownloaded { get; init; }
+    public long? TotalBytes { get; init; }
+    public string? Tier { get; init; }
+    public string? Channel { get; init; }
+    public string? Version { get; init; }
+    public string? Message { get; init; }
+    public string? Error { get; init; }
+    public bool CanPause { get; init; }
+    public bool CanResume { get; init; }
+    public bool CanCancel { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
 }

@@ -329,7 +329,9 @@ public sealed class ListenBrainzHistoryImporter
                         ProgressPercent = pct,
                         Message = $"Importing export archive: {p.Imported} new, {p.Skipped} unmatched.",
                     });
-                });
+                },
+                serverUserId: user,
+                source: "listenbrainz_sync");
 
             if (!importResult.Ok)
             {
@@ -433,7 +435,8 @@ public sealed class ListenBrainzHistoryImporter
         string? userToken,
         bool incremental = false,
         Action<HistoryImportProgress>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task>? waitIfPaused = null)
     {
         var user = (username ?? string.Empty).Trim();
         if (!UsernamePattern.IsMatch(user))
@@ -450,10 +453,11 @@ public sealed class ListenBrainzHistoryImporter
         var unbounded = maxListens <= 0;
         var limit = unbounded ? int.MaxValue : maxListens;
         long? watermark = incremental ? _history.GetListenBrainzWatermark(user) : null;
+        long? cursor = incremental ? _history.GetListenBrainzCursor(user) : null;
 
         // Per ListenBrainz API docs, use the Export API for full/initial history imports
         // when a user token is available instead of paginating through /listens.
-        if (unbounded && !string.IsNullOrWhiteSpace(normalizedToken) && (!incremental || watermark is null))
+        if (unbounded && !string.IsNullOrWhiteSpace(normalizedToken) && (!incremental || (watermark is null && cursor is null)))
         {
             var exportAttempt = await TryImportViaExportApiAsync(
                 user, normalizedToken, totalListens, onProgress, cancellationToken);
@@ -466,12 +470,13 @@ public sealed class ListenBrainzHistoryImporter
                     {
                         _history.SaveListenBrainzWatermark(user, ts);
                     }
+                    _history.ClearListenBrainzCursor(user);
                 }
                 return exportAttempt;
             }
         }
 
-        long? maxTimestamp = null;
+        long? maxTimestamp = cursor;
         long? newestSeen = watermark;
         DateTimeOffset? oldestDate = null;
         DateTimeOffset? newestDate = null;
@@ -495,6 +500,10 @@ public sealed class ListenBrainzHistoryImporter
         {
             while (unbounded || imported + alreadyImported + skipped < limit)
             {
+                if (waitIfPaused is not null)
+                {
+                    await waitIfPaused(cancellationToken);
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 var count = unbounded ? 1000 : Math.Min(1000, limit - imported - alreadyImported - skipped);
                 var url = $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user)}/listens?count={count}";
@@ -625,12 +634,12 @@ public sealed class ListenBrainzHistoryImporter
                         matched += batchMatched;
                         alreadyImported += batchDuplicates;
                         skipped += batchUnmatched;
-                        if (newestSeen is > 0 && (watermark is null || newestSeen.Value > watermark.Value))
-                        {
-                            // Persist progress for crash/cancel recovery without mutating the
-                            // local backward-walk watermark bound for subsequent older pages.
-                            _history.SaveListenBrainzWatermark(user, newestSeen.Value);
-                        }
+                    }
+                    if (pageMin is > 0 && incremental)
+                    {
+                        // Save backward-walk cursor so crash/cancel resumes older pages instead of
+                        // skipping them by committing watermark prematurely on page 1.
+                        _history.SaveListenBrainzCursor(user, pageMin.Value);
                     }
 
                     onProgress?.Invoke(new HistoryImportProgress(
@@ -680,6 +689,10 @@ public sealed class ListenBrainzHistoryImporter
         {
             _history.SaveListenBrainzWatermark(user, newestSeen.Value);
         }
+        if (incremental)
+        {
+            _history.ClearListenBrainzCursor(user);
+        }
 
         return new HistoryImportResult
         {
@@ -704,7 +717,10 @@ public sealed class ListenBrainzHistoryImporter
         string fileName,
         CancellationToken cancellationToken = default,
         HistoryImportLimits? limits = null,
-        Action<HistoryImportProgress>? onProgress = null)
+        Action<HistoryImportProgress>? onProgress = null,
+        string? serverUserId = null,
+        string source = "history_upload",
+        Func<CancellationToken, Task>? waitIfPaused = null)
     {
         limits ??= new HistoryImportLimits();
         var safeName = Path.GetFileName(fileName);
@@ -744,7 +760,7 @@ public sealed class ListenBrainzHistoryImporter
                 fileStream.Position = 0;
                 try
                 {
-                    return await ImportZipStreamAsync(fileStream, safeName, limits, onProgress, cancellationToken);
+                    return await ImportZipStreamAsync(fileStream, safeName, limits, onProgress, serverUserId, source, waitIfPaused, cancellationToken);
                 }
                 catch (InvalidDataException)
                 {
@@ -756,9 +772,9 @@ public sealed class ListenBrainzHistoryImporter
                 }
             }
 
-            var accumulator = new StreamingImportState(limits.MaxPlays);
+            var accumulator = new StreamingImportState(limits.MaxPlays, serverUserId, source, inputBytes, () => fileStream.Position);
             var bounded = new BoundedReadStream(fileStream, limits.MaxEntryUncompressedBytes, limits.MaxTotalUncompressedBytes);
-            await ParseSingleStreamAsync(bounded, safeName, accumulator, cancellationToken);
+            await ParseSingleStreamAsync(bounded, safeName, accumulator, onProgress, waitIfPaused, cancellationToken);
             FlushRemaining(accumulator, onProgress);
 
             return new HistoryImportResult
@@ -767,6 +783,7 @@ public sealed class ListenBrainzHistoryImporter
                 Imported = accumulator.Imported,
                 Matched = accumulator.Matched,
                 Skipped = accumulator.Skipped,
+                ProgressPercent = 100,
                 OldestDate = accumulator.OldestDate,
                 NewestDate = accumulator.NewestDate,
                 Message = accumulator.Imported > 0
@@ -803,6 +820,9 @@ public sealed class ListenBrainzHistoryImporter
         string fileName,
         HistoryImportLimits limits,
         Action<HistoryImportProgress>? onProgress,
+        string? serverUserId,
+        string source,
+        Func<CancellationToken, Task>? waitIfPaused,
         CancellationToken cancellationToken)
     {
         using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
@@ -818,28 +838,27 @@ public sealed class ListenBrainzHistoryImporter
         var textFiles = 0;
         long declaredBytes = 0;
         long expandedBytesTotal = 0;
-        var state = new StreamingImportState(limits.MaxPlays);
         var hasListensFolder = archive.Entries.Any(e =>
             !string.IsNullOrEmpty(e.Name)
             && IsSafeEntryName(e.FullName)
             && IsHistoryFile(e.Name)
             && e.FullName.Replace('\\', '/').Contains("/listens/", StringComparison.OrdinalIgnoreCase));
+        var validEntries = archive.Entries.Where(e =>
+            !string.IsNullOrEmpty(e.Name)
+            && IsSafeEntryName(e.FullName)
+            && IsHistoryFile(e.Name)
+            && (!hasListensFolder || e.FullName.Replace('\\', '/').Contains("/listens/", StringComparison.OrdinalIgnoreCase))).ToList();
+        var totalEntryBytes = validEntries.Sum(e => Math.Max(0L, e.Length));
+        var processedEntryBytes = 0L;
+        var state = new StreamingImportState(limits.MaxPlays, serverUserId, source, totalEntryBytes, () => processedEntryBytes);
 
-        foreach (var entry in archive.Entries)
+        foreach (var entry in validEntries)
         {
+            if (waitIfPaused is not null)
+            {
+                await waitIfPaused(cancellationToken);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            if (string.IsNullOrEmpty(entry.Name) || !IsSafeEntryName(entry.FullName))
-            {
-                continue;
-            }
-            if (!IsHistoryFile(entry.Name))
-            {
-                continue;
-            }
-            if (hasListensFolder && !entry.FullName.Replace('\\', '/').Contains("/listens/", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
             if (entry.Length > limits.MaxEntryUncompressedBytes)
             {
                 return new HistoryImportResult
@@ -869,8 +888,11 @@ public sealed class ListenBrainzHistoryImporter
 
             try
             {
-                await ParseSingleStreamAsync(bounded, entry.Name, state, cancellationToken);
+                var baseBytes = expandedBytesTotal;
+                state.ReadPosition = () => baseBytes + bounded.BytesRead;
+                await ParseSingleStreamAsync(bounded, entry.Name, state, onProgress, waitIfPaused, cancellationToken);
                 expandedBytesTotal += bounded.BytesRead;
+                processedEntryBytes = expandedBytesTotal;
             }
             catch (JsonException)
             {
@@ -917,30 +939,38 @@ public sealed class ListenBrainzHistoryImporter
         Stream stream,
         string entryName,
         StreamingImportState state,
+        Action<HistoryImportProgress>? onProgress,
+        Func<CancellationToken, Task>? waitIfPaused,
         CancellationToken cancellationToken)
     {
         if (entryName.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
             || entryName.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase))
         {
-            await ParseJsonLinesAsync(stream, state, cancellationToken);
+            await ParseJsonLinesAsync(stream, state, onProgress, waitIfPaused, cancellationToken);
             return;
         }
         if (entryName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
         {
-            await ParseCsvStreamAsync(stream, state, cancellationToken);
+            await ParseCsvStreamAsync(stream, state, onProgress, waitIfPaused, cancellationToken);
             return;
         }
-        await ParseJsonStreamAsync(stream, state, cancellationToken);
+        await ParseJsonStreamAsync(stream, state, onProgress, waitIfPaused, cancellationToken);
     }
 
     private async Task ParseJsonLinesAsync(
         Stream stream,
         StreamingImportState state,
+        Action<HistoryImportProgress>? onProgress,
+        Func<CancellationToken, Task>? waitIfPaused,
         CancellationToken cancellationToken)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
         while (state.TotalSeen < state.MaxPlays)
         {
+            if (waitIfPaused is not null)
+            {
+                await waitIfPaused(cancellationToken);
+            }
             var line = await reader.ReadLineAsync(cancellationToken);
             if (line is null)
             {
@@ -953,13 +983,15 @@ public sealed class ListenBrainzHistoryImporter
             }
             using var doc = JsonDocument.Parse(trimmed);
             AddPlaysFromElement(doc.RootElement, state);
-            FlushIfNeeded(state, force: false, onProgress: null);
+            FlushIfNeeded(state, force: false, onProgress);
         }
     }
 
     private async Task ParseJsonStreamAsync(
         Stream stream,
         StreamingImportState state,
+        Action<HistoryImportProgress>? onProgress,
+        Func<CancellationToken, Task>? waitIfPaused,
         CancellationToken cancellationToken)
     {
         // Peek the first non-whitespace byte without buffering the entire file in memory.
@@ -975,12 +1007,16 @@ public sealed class ListenBrainzHistoryImporter
             await foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(
                                prepend, cancellationToken: cancellationToken))
             {
+                if (waitIfPaused is not null)
+                {
+                    await waitIfPaused(cancellationToken);
+                }
                 if (state.TotalSeen >= state.MaxPlays)
                 {
                     break;
                 }
                 AddPlaysFromElement(element, state);
-                FlushIfNeeded(state, force: false, onProgress: null);
+                FlushIfNeeded(state, force: false, onProgress);
             }
             return;
         }
@@ -993,9 +1029,13 @@ public sealed class ListenBrainzHistoryImporter
         {
             using var firstDoc = JsonDocument.Parse(firstLine);
             AddPlaysFromElement(firstDoc.RootElement, state);
-            FlushIfNeeded(state, force: false, onProgress: null);
+            FlushIfNeeded(state, force: false, onProgress);
             while (state.TotalSeen < state.MaxPlays)
             {
+                if (waitIfPaused is not null)
+                {
+                    await waitIfPaused(cancellationToken);
+                }
                 var nextLine = await reader.ReadLineAsync(cancellationToken);
                 if (nextLine is null)
                 {
@@ -1008,7 +1048,7 @@ public sealed class ListenBrainzHistoryImporter
                 }
                 using var doc = JsonDocument.Parse(trimmed);
                 AddPlaysFromElement(doc.RootElement, state);
-                FlushIfNeeded(state, force: false, onProgress: null);
+                FlushIfNeeded(state, force: false, onProgress);
             }
         }
         catch (JsonException)
@@ -1139,6 +1179,8 @@ public sealed class ListenBrainzHistoryImporter
     private async Task ParseCsvStreamAsync(
         Stream stream,
         StreamingImportState state,
+        Action<HistoryImportProgress>? onProgress,
+        Func<CancellationToken, Task>? waitIfPaused,
         CancellationToken cancellationToken)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
@@ -1160,6 +1202,10 @@ public sealed class ListenBrainzHistoryImporter
         var line = hasHeader ? await reader.ReadLineAsync(cancellationToken) : header;
         while (line is not null && state.TotalSeen < state.MaxPlays)
         {
+            if (waitIfPaused is not null)
+            {
+                await waitIfPaused(cancellationToken);
+            }
             var values = ParseCsvLine(line);
             if (values.Count > Math.Max(artistIndex, titleIndex) && artistIndex >= 0 && titleIndex >= 0)
             {
@@ -1187,7 +1233,7 @@ public sealed class ListenBrainzHistoryImporter
                         ms is null ? null : (int?)(ms.Value / 1000),
                         ms is null ? null : (int?)(ms.Value / 1000)));
                     state.TotalSeen++;
-                    FlushIfNeeded(state, force: false, onProgress: null);
+                    FlushIfNeeded(state, force: false, onProgress);
                 }
             }
             line = await reader.ReadLineAsync(cancellationToken);
@@ -1296,7 +1342,7 @@ public sealed class ListenBrainzHistoryImporter
         {
             return;
         }
-        var (imported, matched, _duplicates, unmatched) = FlushBatch(state.Buffer, null, "history_upload");
+        var (imported, matched, duplicates, unmatched) = FlushBatch(state.Buffer, state.ServerUserId, state.Source);
         foreach (var play in state.Buffer)
         {
             if (state.OldestDate is null || play.PlayedAt < state.OldestDate.Value)
@@ -1310,8 +1356,14 @@ public sealed class ListenBrainzHistoryImporter
         }
         state.Imported += imported;
         state.Matched += matched;
+        state.AlreadyImported += duplicates;
         state.Skipped += unmatched;
         state.Buffer.Clear();
+        int? pct = null;
+        if (state.TotalBytes > 0 && state.ReadPosition is not null)
+        {
+            pct = (int)Math.Clamp(Math.Round(state.ReadPosition() * 98.0 / state.TotalBytes), 1, 99);
+        }
         onProgress?.Invoke(new HistoryImportProgress(
             state.Imported,
             state.Matched,
@@ -1319,7 +1371,10 @@ public sealed class ListenBrainzHistoryImporter
             0,
             state.OldestDate,
             state.NewestDate,
-            $"Imported {state.Imported} plays..."));
+            $"Imported {state.Imported} plays ({state.AlreadyImported} already synced, {state.Skipped} unmatched).",
+            state.AlreadyImported,
+            null,
+            pct));
     }
 
     private void FlushRemaining(StreamingImportState state, Action<HistoryImportProgress>? onProgress) =>
@@ -1599,11 +1654,23 @@ public sealed class ListenBrainzHistoryImporter
 
     private sealed class StreamingImportState
     {
-        public StreamingImportState(int maxPlays) => MaxPlays = maxPlays;
+        public StreamingImportState(int maxPlays, string? serverUserId = null, string source = "history_upload", long totalBytes = 0, Func<long>? readPosition = null)
+        {
+            MaxPlays = maxPlays;
+            ServerUserId = serverUserId;
+            Source = source;
+            TotalBytes = totalBytes;
+            ReadPosition = readPosition;
+        }
         public int MaxPlays { get; }
+        public string? ServerUserId { get; }
+        public string Source { get; }
+        public long TotalBytes { get; }
+        public Func<long>? ReadPosition { get; set; }
         public List<ImportedPlay> Buffer { get; } = new(BatchSize);
         public int TotalSeen { get; set; }
         public int Imported { get; set; }
+        public int AlreadyImported { get; set; }
         public int Matched { get; set; }
         public int Skipped { get; set; }
         public DateTimeOffset? OldestDate { get; set; }

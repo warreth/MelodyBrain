@@ -133,6 +133,14 @@ public sealed class ListeningController : ControllerBase
     [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status200OK)]
     public ActionResult<HistoryImportStatus> CancelImport() => Ok(_jobs.Cancel());
 
+    [HttpPost("history/import/pause")]
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status200OK)]
+    public ActionResult<HistoryImportStatus> PauseImport() => Ok(_jobs.Pause());
+
+    [HttpPost("history/import/resume")]
+    [ProducesResponseType(typeof(HistoryImportStatus), StatusCodes.Status200OK)]
+    public ActionResult<HistoryImportStatus> ResumeImport() => Ok(_jobs.Resume());
+
     [HttpPost("history/import/upload")]
     [RequestSizeLimit(277_872_640)]
     [RequestFormLimits(MultipartBodyLengthLimit = 277_872_640)]

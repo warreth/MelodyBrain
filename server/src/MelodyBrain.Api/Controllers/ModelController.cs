@@ -80,6 +80,40 @@ public sealed class ModelController : ControllerBase
     [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status200OK)]
     public ActionResult<UpdateProgressResponse> Progress() => Ok(_updater.Progress);
 
+    [HttpPost("updater/start")]
+    [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public ActionResult<UpdateProgressResponse> Start([FromBody] UpdateApplyRequest? request)
+    {
+        var (started, progress, error) = _updater.StartApply(request);
+        if (!started)
+        {
+            return Conflict(new { message = error ?? "A model download is already running.", progress });
+        }
+        return Accepted(progress);
+    }
+
+    [HttpPost("updater/pause")]
+    [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status200OK)]
+    public ActionResult<UpdateProgressResponse> Pause() => Ok(_updater.Pause());
+
+    [HttpPost("updater/resume")]
+    [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public ActionResult<UpdateProgressResponse> Resume()
+    {
+        var (started, progress, error) = _updater.Resume();
+        if (!started)
+        {
+            return Conflict(new { message = error ?? "No paused model download to resume.", progress });
+        }
+        return Accepted(progress);
+    }
+
+    [HttpPost("updater/cancel")]
+    [ProducesResponseType(typeof(UpdateProgressResponse), StatusCodes.Status200OK)]
+    public ActionResult<UpdateProgressResponse> Cancel() => Ok(_updater.Cancel());
+
     [HttpPost("updater/apply")]
     [ProducesResponseType(typeof(UpdateApplyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

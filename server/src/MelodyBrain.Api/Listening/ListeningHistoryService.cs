@@ -160,6 +160,14 @@ public sealed class ListeningHistoryService
     public void SaveListenBrainzWatermark(string username, long latestUnixSeconds) =>
         _config.SaveListenBrainzWatermark(username, latestUnixSeconds);
 
+    public long? GetListenBrainzCursor(string username) => _config.GetListenBrainzCursor(username);
+
+    public void SaveListenBrainzCursor(string username, long maxUnixSeconds) =>
+        _config.SaveListenBrainzCursor(username, maxUnixSeconds);
+
+    public void ClearListenBrainzCursor(string username) =>
+        _config.ClearListenBrainzCursor(username);
+
     public TasteProfile GetTasteProfile(
         BrainSnapshot snapshot,
         DateTimeOffset now,

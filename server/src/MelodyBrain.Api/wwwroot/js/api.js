@@ -76,6 +76,27 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(body),
   }),
+  updaterStart: (body = {}) => request('/api/v1/updater/start', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  updaterPause: () => request('/api/v1/updater/pause', {
+    method: 'POST',
+    body: '{}',
+  }),
+  updaterResume: () => request('/api/v1/updater/resume', {
+    method: 'POST',
+    body: '{}',
+  }),
+  updaterCancel: () => request('/api/v1/updater/cancel', {
+    method: 'POST',
+    body: '{}',
+  }),
+  tasks: () => request('/api/v1/tasks'),
+  controlTask: (kind, action) => request(`/api/v1/tasks/${encodeURIComponent(kind)}/${encodeURIComponent(action)}`, {
+    method: 'POST',
+    body: '{}',
+  }),
 
   settings: () => request('/api/v1/settings'),
   saveSettings: (body) => request('/api/v1/settings', {
@@ -150,6 +171,14 @@ export const api = {
     body: JSON.stringify(body),
   }),
   importStatus: () => request('/api/v1/history/import/status'),
+  importPause: () => request('/api/v1/history/import/pause', {
+    method: 'POST',
+    body: '{}',
+  }),
+  importResume: () => request('/api/v1/history/import/resume', {
+    method: 'POST',
+    body: '{}',
+  }),
   importCancel: () => request('/api/v1/history/import/cancel', {
     method: 'POST',
     body: '{}',

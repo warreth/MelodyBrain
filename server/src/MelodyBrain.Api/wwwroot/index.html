@@ -37,7 +37,6 @@
       </nav>
 
       <div class="sidebar-foot">
-        <button type="button" class="btn btn-secondary btn-sm" data-open-help="overview">How it works</button>
         <button type="button" class="btn btn-ghost btn-sm" data-open-feedback>Report bug</button>
         <button type="button" class="btn btn-primary btn-sm" id="mobile-setup-guide-btn">Setup guide</button>
       </div>
@@ -67,7 +66,6 @@
 
         <div class="topbar-actions">
           <span id="nav-status-pill" class="status-pill is-neutral" title="Hub status">Loading...</span>
-          <button type="button" id="open-help-drawer" class="help-icon-btn" data-open-help="overview" aria-label="Open guide" title="How MelodyBrain works">i</button>
           <button type="button" id="open-feedback-btn" class="pill-action-btn" data-open-feedback title="Report a bug or request a feature">Feedback</button>
           <button type="button" id="open-setup-guide" class="pill-action-btn">Setup</button>
           <button type="button" id="theme-toggle" class="pill-action-btn theme-pill-btn" aria-label="Cycle color theme" title="Cycle UI theme">
@@ -85,19 +83,7 @@
     </header>
 
     <main class="main-content">
-      <div id="bg-task-banner" class="surface bg-task-banner" hidden role="status" aria-live="polite">
-        <div class="bg-task-copy">
-          <strong id="bg-task-title">Background import running</strong>
-          <span id="bg-task-meta" class="muted small-text"></span>
-        </div>
-        <div class="bg-task-actions">
-          <div id="bg-task-progress-wrap" class="progress-track bg-task-progress">
-            <div id="bg-task-progress-fill" class="progress-fill"></div>
-          </div>
-          <button type="button" id="bg-task-open-btn" class="btn btn-ghost btn-sm">View</button>
-          <button type="button" id="bg-task-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
-        </div>
-      </div>
+      <div id="tasks-bar" class="tasks-bar" hidden role="status" aria-live="polite"></div>
 
       <!-- ================================================================ OVERVIEW -->
       <section id="view-overview" class="view-panel is-active" aria-labelledby="overview-heading">
@@ -105,7 +91,10 @@
           <div class="page-head-copy">
             <div class="heading-with-info">
               <h1 id="overview-heading">Overview</h1>
-              <button type="button" class="help-icon-btn help-icon-sm" data-help-topic="overview" aria-label="Explain overview">i</button>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="overview" aria-expanded="false" aria-label="Explain overview">?</button>
+                <div class="setting-popover" data-popover-panel="overview" hidden></div>
+              </span>
             </div>
             <p class="subtitle">Live playback context, connected services, and recent decisions in one calm view.</p>
           </div>
@@ -118,13 +107,15 @@
             <div class="now-top">
               <div class="art">
                 <img id="ov-now-artwork" class="now-art-img" alt="" hidden>
-                <svg id="ov-now-artwork-fallback" viewBox="0 0 120 120" fill="none" aria-hidden="true">
-                  <rect width="120" height="120" rx="18" class="art-bg"></rect>
-                  <circle cx="60" cy="60" r="40" stroke="currentColor" stroke-width="2" opacity="0.28"></circle>
-                  <circle cx="60" cy="60" r="28" stroke="currentColor" stroke-width="2.5" opacity="0.52"></circle>
-                  <circle cx="60" cy="60" r="15" stroke="currentColor" stroke-width="2" opacity="0.80"></circle>
-                  <circle cx="60" cy="60" r="5" fill="currentColor"></circle>
-                </svg>
+                <div id="ov-now-artwork-fallback" class="art-fallback">
+                  <svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                    <rect width="120" height="120" rx="18" class="art-bg"></rect>
+                    <circle cx="60" cy="60" r="40" stroke="currentColor" stroke-width="2" opacity="0.28"></circle>
+                    <circle cx="60" cy="60" r="28" stroke="currentColor" stroke-width="2.5" opacity="0.52"></circle>
+                    <circle cx="60" cy="60" r="15" stroke="currentColor" stroke-width="2" opacity="0.80"></circle>
+                    <circle cx="60" cy="60" r="5" fill="currentColor"></circle>
+                  </svg>
+                </div>
               </div>
               <div class="now-copy">
                 <p id="ov-now-context" class="now-context">Ready to listen</p>
@@ -222,7 +213,10 @@
           <div class="section-head-row">
             <div class="heading-with-info">
               <h2 id="ov-controls-heading" class="section-title">Playback &amp; automation</h2>
-              <button type="button" class="help-icon-btn help-icon-sm" data-help-topic="modes" aria-label="Explain playback modes">i</button>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="modes" aria-expanded="false" aria-label="Explain playback modes">?</button>
+                <div class="setting-popover" data-popover-panel="modes" hidden></div>
+              </span>
             </div>
             <span class="muted small-text">Toggle live modes or tune thresholds inline</span>
           </div>
@@ -530,7 +524,10 @@
           <div class="page-head-copy">
             <div class="heading-with-info">
               <h1 id="activity-heading">Activity</h1>
-              <button type="button" class="help-icon-btn help-icon-sm" data-help-topic="activity" aria-label="Explain activity feed">i</button>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="activity" aria-expanded="false" aria-label="Explain activity feed">?</button>
+                <div class="setting-popover" data-popover-panel="activity" hidden></div>
+              </span>
             </div>
             <p class="subtitle">Scannable history of every request, why MelodyBrain picked each track, and live download status.</p>
           </div>
@@ -577,7 +574,10 @@
           <div class="page-head-copy">
             <div class="heading-with-info">
               <h1 id="explore-heading">Explore</h1>
-              <button type="button" class="help-icon-btn help-icon-sm" data-help-topic="familiarity" aria-label="Explain familiarity mix">i</button>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="familiarity" aria-expanded="false" aria-label="Explain familiarity mix">?</button>
+                <div class="setting-popover" data-popover-panel="familiarity" hidden></div>
+              </span>
             </div>
             <p class="subtitle">Build Song Radio or open Discover Weekly and Daily Mixes.</p>
           </div>
@@ -672,7 +672,10 @@
           <div class="page-head-copy">
             <div class="heading-with-info">
               <h1 id="playlists-heading">Playlists</h1>
-              <button type="button" class="help-icon-btn help-icon-sm" data-help-topic="apps" aria-label="Explain app compatibility">i</button>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="apps" aria-expanded="false" aria-label="Explain app compatibility">?</button>
+                <div class="setting-popover" data-popover-panel="apps" hidden></div>
+              </span>
             </div>
             <p class="subtitle">Playlist extender &amp; Smart Shuffle studio with full interleaved preview and snapshot Undo.</p>
           </div>
@@ -847,7 +850,13 @@
 
         <div class="history-import-grid">
           <div class="surface card">
-            <h2>Sync directly from ListenBrainz</h2>
+            <div class="heading-with-info">
+              <h2>Sync directly from ListenBrainz</h2>
+              <span class="popover-anchor">
+                <button type="button" class="help-icon-btn help-icon-sm" data-popover="listenbrainz" aria-expanded="false" aria-label="Explain ListenBrainz sync">?</button>
+                <div class="setting-popover" data-popover-panel="listenbrainz" hidden></div>
+              </span>
+            </div>
             <p class="muted small-text">Safe alongside Jellyfin or Navidrome plugins. Plays are deduplicated automatically.</p>
             <form id="lb-sync-form" class="form-stack mt-10">
               <div class="field-row">
@@ -883,6 +892,7 @@
                 <button type="button" id="lb-save-btn" class="btn btn-secondary">Save settings</button>
                 <button type="button" id="lb-test-btn" class="btn btn-secondary">Test connection</button>
                 <button type="submit" id="lb-start-btn" class="btn btn-primary">Sync now</button>
+                <button type="button" id="lb-pause-btn" class="btn btn-secondary" hidden>Pause</button>
                 <button type="button" id="lb-cancel-btn" class="btn btn-ghost" hidden>Cancel</button>
               </div>
               <div id="lb-progress-wrap" class="progress-track" hidden>
@@ -1021,7 +1031,13 @@
           <!-- MODEL & UPDATES -->
           <div id="settings-sec-model" class="settings-section">
             <section class="surface card">
-              <h2>Model &amp; updates</h2>
+              <div class="heading-with-info">
+                <h2>Model &amp; updates</h2>
+                <span class="popover-anchor">
+                  <button type="button" class="help-icon-btn help-icon-sm" data-popover="model" aria-expanded="false" aria-label="Explain model downloads">?</button>
+                  <div class="setting-popover" data-popover-panel="model" hidden></div>
+                </span>
+              </div>
               <div id="set-model-summary" class="summary-callout"></div>
               <form id="settings-model-form" class="form-stack">
                 <div class="form-grid-2">
@@ -1044,6 +1060,11 @@
                   <button type="submit" class="btn btn-primary">Save preferences</button>
                   <button type="button" id="set-check-update-btn" class="btn btn-secondary">Check for update</button>
                   <button type="button" id="set-apply-update-btn" class="btn btn-secondary" disabled>Apply update</button>
+                  <button type="button" id="set-update-pause-btn" class="btn btn-secondary" hidden>Pause</button>
+                  <button type="button" id="set-update-cancel-btn" class="btn btn-ghost" hidden>Cancel</button>
+                </div>
+                <div id="set-update-progress-wrap" class="progress-track" hidden>
+                  <div id="set-update-progress-fill" class="progress-fill"></div>
                 </div>
                 <div id="set-update-status" class="status-banner" hidden></div>
               </form>
@@ -1301,48 +1322,6 @@
     </main>
   </div>
 
-  <!-- NON-BLOCKING RIGHT SLIDE-OVER HELP DRAWER -->
-  <aside id="help-drawer" class="help-drawer" role="dialog" aria-modal="false" aria-labelledby="help-drawer-title" hidden>
-    <div class="help-head">
-      <h2 id="help-drawer-title">How MelodyBrain works</h2>
-      <button type="button" id="help-drawer-close" class="btn btn-secondary btn-sm">Close</button>
-    </div>
-    <div class="help-body">
-      <div class="help-item" data-help-section="modes">
-        <h3>AudioMuse vs Smart Queue vs Smart Shuffle</h3>
-        <p><span class="sig sig-audiomuse">AudioMuse</span> answers Finamp Radio, Jellyfin Web Instant Mix, and Symfonium directly. Whenever Finamp drives its own Radio queue, Smart Queue pauses automatically for 45 minutes so songs are never added twice.</p>
-      </div>
-      <div class="help-item" data-help-section="smart-queue">
-        <h3>When Smart Queue triggers</h3>
-        <p><span class="sig sig-queue">Smart Queue</span> appends matching library tracks when <strong>0 or 1 song remains</strong> in the queue and the current track crosses your trigger percentage (default 50%).</p>
-      </div>
-      <div class="help-item" data-help-section="smart-shuffle">
-        <h3>Live Smart Shuffle vs Smart Playlist Shuffle</h3>
-        <p><span class="sig sig-shuffle">Live Smart Shuffle</span> runs automatically while you shuffle a playlist on remote-controllable Jellyfin players, weaving one recommendation every N tracks. <strong>Smart Playlist Shuffle</strong> (in the Playlists tab) builds a saved playlist copy with recommendations interleaved, so it works in every music app.</p>
-      </div>
-      <div class="help-item" data-help-section="familiarity">
-        <h3>Familiarity Mix slider</h3>
-        <p>In <strong>Explore</strong> and <strong>Playlists</strong>, 0% means brand new discoveries (downloaded via MelodyBridge if enabled) and 100% means only tracks already in your library. In <strong>live queues</strong>, MelodyBrain can only queue playable library tracks, so lower values pick more unplayed songs and freshly auto-downloaded picks.</p>
-      </div>
-      <div class="help-item" data-help-section="apps">
-        <h3>Supported apps</h3>
-        <p>Native plugin support works with <strong>Finamp</strong>, <strong>Jellyfin Web/Desktop</strong>, <strong>Symfonium</strong>, <strong>Feishin</strong>, and <strong>Tempus</strong>. Any other app still works through Discover Weekly, Daily Mixes, and Smart Shuffle playlists built in this UI.</p>
-      </div>
-      <div class="help-item" data-help-section="activity">
-        <h3>Reading the Activity feed</h3>
-        <p>Every row shows the exact request source badge (for example AudioMuse, Smart Queue, Smart Shuffle, or Jellyfin InstantMix) separately from the client app. Click any row to read why MelodyBrain picked each song, or turn on Developer view for raw JSON.</p>
-      </div>
-      <div class="help-item" data-help-section="overview">
-        <h3>Automatic downloads &amp; cleanup</h3>
-        <p>Connect MelodyBridge to download missing recommendations automatically into your Downloads playlist. Cleanup limits keep discovery storage tidy without touching your permanent library.</p>
-      </div>
-      <div class="help-links">
-        <a href="https://github.com/warreth/MelodyBrain/blob/main/docs/how-it-works.md" target="_blank" rel="noopener noreferrer" class="doc-link">How it works guide</a>
-        <a href="https://github.com/warreth/MelodyBrain/blob/main/docs/installation.md" target="_blank" rel="noopener noreferrer" class="doc-link">Installation docs</a>
-      </div>
-    </div>
-  </aside>
-
   <!-- FIRST-INSTALL ONBOARDING MODAL -->
   <div id="onboarding-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
     <div class="modal-card">
@@ -1377,6 +1356,11 @@
         </div>
         <div class="btn-group">
           <button type="button" id="ob-install-model-btn" class="btn btn-primary">Download &amp; install model</button>
+          <button type="button" id="ob-model-pause-btn" class="btn btn-secondary" hidden>Pause</button>
+          <button type="button" id="ob-model-cancel-btn" class="btn btn-ghost" hidden>Cancel</button>
+        </div>
+        <div id="ob-model-progress-wrap" class="progress-track mt-8" hidden>
+          <div id="ob-model-progress-fill" class="progress-fill"></div>
         </div>
         <div id="ob-model-progress" class="status-banner" hidden></div>
       </div>
@@ -1545,9 +1529,9 @@
         </button>
       </div>
 
-      <div class="segmented-tabs feedback-tabs" role="tablist" aria-label="Feedback type">
-        <button type="button" class="seg-tab is-active" data-feedback-tab="bug" role="tab" aria-selected="true">Report a bug</button>
-        <button type="button" class="seg-tab" data-feedback-tab="feature" role="tab" aria-selected="false">Request a feature</button>
+      <div class="segmented feedback-tabs" role="tablist" aria-label="Feedback type">
+        <button type="button" class="seg-btn is-active" data-feedback-tab="bug" role="tab" aria-selected="true">Report a bug</button>
+        <button type="button" class="seg-btn" data-feedback-tab="feature" role="tab" aria-selected="false">Request a feature</button>
       </div>
 
       <form id="feedback-bug-form" class="form-stack mt-12">

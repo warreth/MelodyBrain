@@ -4,6 +4,10 @@ import {
   PERSONAL_MIX_CARDS,
   describeFamiliarityMix,
 } from './explore-modules.js';
+import { createPopoversController } from './popovers.js';
+import { createTasksBarController } from './tasks-bar.js';
+import { createActivityViewController } from './activity-view.js';
+import { createNowPlayingController } from './now-playing.js';
 
 const STORAGE_ONBOARDING_DONE = 'melodybrain.onboarding.dismissed';
 const DEFAULT_JF_MANIFEST_URL = 'https://brain.melodybridge.app/plugins/jellyfin/manifest.json';
@@ -52,6 +56,8 @@ const state = {
   onboardingServerTab: 'jellyfin',
   pollTimer: null,
   lbTimer: null,
+  modelTimer: null,
+  feedbackOpen: false,
 };
 
 function $(id) {
@@ -207,142 +213,56 @@ function setOverviewTab(tabId) {
   }
 }
 
-function openHelpDrawer(topic = null) {
-  const drawer = $('help-drawer');
-  if (!drawer) return;
-  drawer.hidden = false;
-  state.helpDrawerOpen = true;
-  for (const sec of drawer.querySelectorAll('[data-help-section]')) {
-    const match = Boolean(topic) && sec.dataset.helpSection === topic;
-    sec.classList.toggle('is-highlighted', match);
-    if (match) {
-      sec.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  }
-}
+const popoversController = createPopoversController({
+  getContext: () => ({
+    settings: state.settings,
+    melodyBridgeConfigured: isMelodyBridgeConfigured(),
+    modelTier: state.status?.activeTier || state.settings?.modelTier || 'lite',
+  }),
+  onClose: () => { state.openPopoverTopic = null; },
+});
 
-function closeHelpDrawer() {
-  const drawer = $('help-drawer');
-  if (drawer) drawer.hidden = true;
-  state.helpDrawerOpen = false;
-}
+const tasksBarController = createTasksBarController({
+  onNavigate: (route) => {
+    if (route === 'settings') setView('settings', 'model');
+    else setView(route);
+  },
+  onModelDone: async () => {
+    await refreshAll();
+    updateOnboardingUi();
+    showToast('Model bundle installed and ready.', 'ok');
+  },
+  onImportDone: async () => {
+    await refreshTaste();
+    showToast('History import finished.', 'ok');
+  },
+  onToast: (msg, type) => showToast(msg, type),
+});
+
+const activityViewController = createActivityViewController({
+  api,
+  classifyActivitySource,
+  dedupeActivityTracks,
+  formatRelativeTime,
+  expandedIds: state.expandedActivityIds,
+  expandedTrackLists: state.expandedTrackLists,
+  getState: () => state,
+  onOpenActivity: () => setView('activity'),
+});
+
+const nowPlayingController = createNowPlayingController({
+  onUpdate: (data) => {
+    if (!data) return;
+    if (!state.status) state.status = {};
+    state.status.nowPlaying = data.nowPlaying || null;
+    state.status.clientRadioPause = data.clientRadioPause || { active: false };
+    renderOverviewNowPlaying();
+    renderOverviewFeatures();
+  },
+});
 
 function closeAllPopovers() {
-  state.openPopoverTopic = null;
-  for (const panel of document.querySelectorAll('[data-popover-panel]')) {
-    panel.hidden = true;
-  }
-  for (const btn of document.querySelectorAll('[data-popover]')) {
-    btn.setAttribute('aria-expanded', 'false');
-  }
-}
-
-function buildPopoverContent(topic) {
-  const s = state.settings || {};
-  const sqOn = Boolean(s.smartQueueEnabled);
-  const sqTrig = Number($('set-smart-queue-trigger')?.value || s.smartQueueTriggerPercent || 50);
-  const sqBatch = Number($('set-smart-queue-batch')?.value || s.smartQueueBatchSize || 4);
-  const sqFam = Number($('set-smart-queue-fam')?.value ?? s.smartQueueFamiliarityMix ?? 50);
-
-  const ssOn = Boolean(s.smartShuffleLiveEnabled);
-  const ssEvery = Number($('set-smart-shuffle-every')?.value || s.smartShuffleInsertEvery || 3);
-  const ssFam = Number($('set-smart-shuffle-fam')?.value ?? s.smartShuffleFamiliarityMix ?? 60);
-
-  const plEvery = Number($('pl-insert-every')?.value || 3);
-  const plLimit = Number($('pl-limit')?.value || 12);
-
-  const pOn = Boolean(s.personalizationEnabled);
-  const pPreset = $('set-reranker-preset')?.value || s.rerankerPreset || 'balanced';
-  const pSkip = Number($('set-early-skip')?.value || s.earlySkipSeconds || 3);
-
-  const mbReady = isMelodyBridgeConfigured();
-  const dlOn = mbReady && Boolean(s.autoPrefetchMissing);
-  const dlCap = Number($('ov-auto-prefetch-limit')?.value || s.autoPrefetchDailyLimit || 20);
-  const dlPlaylist = s.downloadTargetPlaylist || 'downloads';
-
-  const radioFam = Number($('radio-familiarity')?.value ?? 50);
-  const newPct = 100 - radioFam;
-
-  const map = {
-    'smart-queue': {
-      title: 'Smart Queue (Autoplay)',
-      live: sqOn
-        ? `Currently ON: adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left and playback passes ${sqTrig}% (${sqFam}% familiar).`
-        : `Currently OFF. When enabled, it adds ${sqBatch} library track${sqBatch === 1 ? '' : 's'} when 0 or 1 song is left past ${sqTrig}%.`,
-      body: 'Pauses automatically for 45 minutes whenever Finamp runs its own Radio mode (Similar or Continuous) or AudioMuse is active so songs are never added twice.',
-      helpTopic: 'smart-queue',
-    },
-    'smart-shuffle': {
-      title: 'Live Smart Shuffle',
-      live: ssOn
-        ? `Currently ON: weaves 1 matching library track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} (${ssFam}% familiar).`
-        : `Currently OFF. When enabled, it inserts 1 track every ${ssEvery} shuffled song${ssEvery === 1 ? '' : 's'} on remote-controllable Jellyfin players.`,
-      body: 'Temporarily pauses automatically while a client uses its own Radio mode (Finamp Similar/Continuous or AudioMuse). To get Smart Shuffle in apps without live queue control, use Smart Playlist Shuffle in Playlists.',
-      helpTopic: 'smart-shuffle',
-    },
-    'playlist-shuffle': {
-      title: 'Smart Playlist Shuffle',
-      live: `Current setup: weaves 1 recommendation every ${plEvery} song${plEvery === 1 ? '' : 's'} (up to ${plLimit} additions) into a saved playlist.`,
-      body: 'Unlike Live Smart Shuffle, this saves a real playlist on Jellyfin or Navidrome so it works in every music app.',
-      helpTopic: 'smart-shuffle',
-    },
-    personalization: {
-      title: 'Personal Reranking',
-      live: pOn
-        ? `Currently ON: uses the "${pPreset}" preset and treats skips under ${pSkip}s as dislikes.`
-        : 'Currently OFF: ranks tracks by pure acoustic and tag similarity only.',
-      body: 'Learns from completed plays, early skips, favorites, and Less like this rules to reorder recommendations.',
-      helpTopic: 'overview',
-    },
-    autodownload: {
-      title: 'Auto-download missing tracks',
-      live: !mbReady
-        ? 'MelodyBridge is not connected yet, so new discoveries stay recommendation-only.'
-        : dlOn
-          ? `Currently ON: sends up to ${dlCap} missing track${dlCap === 1 ? '' : 's'}/day to "${dlPlaylist}".`
-          : `Currently OFF: click Download manually on any track to send it to "${dlPlaylist}".`,
-      body: 'After downloads finish, MelodyBrain refreshes the MelodyBridge folder and triggers a library scan so tracks become playable.',
-      helpTopic: 'overview',
-    },
-    familiarity: {
-      title: 'Familiarity Mix',
-      live: `Currently set to ${radioFam}% familiar / ${newPct}% new discoveries.`,
-      body: 'At 100%, results stay inside your existing library. At 0%, results focus on brand new tracks you do not own yet.',
-      helpTopic: 'familiarity',
-    },
-  };
-  return map[topic] || null;
-}
-
-function togglePopover(topic) {
-  if (!topic) return;
-  if (state.openPopoverTopic === topic) {
-    closeAllPopovers();
-    return;
-  }
-  closeAllPopovers();
-  const data = buildPopoverContent(topic);
-  const panel = document.querySelector(`[data-popover-panel="${topic}"]`);
-  const trigger = document.querySelector(`[data-popover="${topic}"]`);
-  if (!data || !panel || !trigger) return;
-
-  panel.innerHTML = '';
-  panel.appendChild(el('div', 'popover-title', data.title));
-  panel.appendChild(el('div', 'popover-live', data.live));
-  panel.appendChild(el('div', '', data.body));
-  const foot = el('div', 'popover-foot');
-  const guideBtn = el('button', 'inline-link-btn', 'Open full guide');
-  guideBtn.type = 'button';
-  guideBtn.addEventListener('click', () => {
-    closeAllPopovers();
-    openHelpDrawer(data.helpTopic);
-  });
-  foot.appendChild(guideBtn);
-  panel.appendChild(foot);
-
-  panel.hidden = false;
-  trigger.setAttribute('aria-expanded', 'true');
-  state.openPopoverTopic = topic;
+  popoversController.closeAll();
 }
 
 function initTheme() {
@@ -569,138 +489,8 @@ function renderLiveActivityDownloads(act) {
   }
 }
 
-function getActivityEventKey(ev, idx) {
-  return String(ev.id || `${ev.createdAt || ''}-${ev.summary || ''}-${idx}`);
-}
-
-function renderActivityCards(container, items, { compact = false } = {}) {
-  if (!container) return;
-  container.innerHTML = '';
-  if (!Array.isArray(items) || items.length === 0) {
-    container.appendChild(el('p', 'empty-state', compact ? 'No recent activity recorded yet.' : 'No matching activity entries yet.'));
-    return;
-  }
-
-  const statusLabels = {
-    in_library: 'In library',
-    queued: 'Queued',
-    downloading: 'Downloading',
-    downloaded: 'Downloaded',
-    recommended: 'Discovery',
-    injected: 'Added to queue',
-    failed: 'Failed',
-  };
-
-  items.forEach((ev, idx) => {
-    const srcInfo = classifyActivitySource(ev);
-    const key = getActivityEventKey(ev, idx);
-    const statusPillClass = ev.status === 'error'
-      ? 'pill-err'
-      : ev.status === 'warn' || ev.status === 'skipped'
-        ? 'pill-warn'
-        : 'pill-ok';
-
-    const row = el('div', 'act-row');
-    const trigger = el('button', 'act-trigger');
-    trigger.type = 'button';
-
-    const sourceCell = el('span', 'act-source-cell');
-    sourceCell.appendChild(el('span', `sig ${srcInfo.cls}`, srcInfo.label));
-    trigger.appendChild(sourceCell);
-
-    const summaryEl = el('span', 'act-summary', ev.summary || ev.category || 'Activity event');
-    summaryEl.title = ev.summary || ev.category || '';
-    trigger.appendChild(summaryEl);
-    trigger.appendChild(el('span', 'act-client', ev.clientName || ev.source || ''));
-    trigger.appendChild(el('span', `pill ${statusPillClass} act-status-pill`, ev.status || 'ok'));
-    trigger.appendChild(el('span', 'act-time', formatRelativeTime(ev.createdAt)));
-
-    if (compact) {
-      trigger.addEventListener('click', () => {
-        state.expandedActivityIds.add(key);
-        setView('activity');
-      });
-      row.appendChild(trigger);
-      container.appendChild(row);
-      return;
-    }
-
-    const detail = el('div', 'act-detail');
-    const isExpanded = state.expandedActivityIds.has(key);
-    detail.hidden = !isExpanded;
-    trigger.setAttribute('aria-expanded', String(isExpanded));
-    trigger.addEventListener('click', () => {
-      const next = detail.hidden;
-      detail.hidden = !next;
-      trigger.setAttribute('aria-expanded', String(next));
-      if (next) state.expandedActivityIds.add(key);
-      else state.expandedActivityIds.delete(key);
-    });
-
-    if (ev.clientName || ev.source) {
-      const metaLine = el('div', 'btn-group');
-      if (ev.clientName) metaLine.appendChild(el('span', 'pill pill-info', ev.clientName));
-      if (ev.source) metaLine.appendChild(el('span', 'pill pill-muted', ev.source));
-      if (ev.category) metaLine.appendChild(el('span', 'pill pill-muted', ev.category));
-      detail.appendChild(metaLine);
-    }
-
-    if (ev.decision) {
-      detail.appendChild(el('div', 'act-decision', ev.decision));
-    }
-    if (ev.reason) {
-      detail.appendChild(el('p', 'act-reason', ev.reason));
-    }
-
-    const dedupedTracks = dedupeActivityTracks(ev.tracks);
-    if (dedupedTracks.length > 0) {
-      const showAll = state.expandedTrackLists.has(key);
-      const visibleTracks = showAll ? dedupedTracks : dedupedTracks.slice(0, 12);
-      if (dedupedTracks.length > 12) {
-        const head = el('div', 'act-tracks-head');
-        head.appendChild(el('span', '', showAll
-          ? `Showing all ${dedupedTracks.length} tracks`
-          : `Showing ${visibleTracks.length} of ${dedupedTracks.length} tracks`));
-        const moreBtn = el('button', 'btn btn-ghost btn-sm', showAll ? 'Show fewer' : `Show all ${dedupedTracks.length} tracks`);
-        moreBtn.type = 'button';
-        moreBtn.addEventListener('click', () => {
-          if (state.expandedTrackLists.has(key)) state.expandedTrackLists.delete(key);
-          else state.expandedTrackLists.add(key);
-          refreshActivityView();
-        });
-        head.appendChild(moreBtn);
-        detail.appendChild(head);
-      }
-      const tracksWrap = el('div', 'act-tracks-grid');
-      for (const tr of visibleTracks) {
-        const fullLabel = `${tr.artist} - ${tr.title}`;
-        const chip = el('div', 'act-track-chip');
-        const nameEl = el('span', 'act-track-name', fullLabel);
-        nameEl.title = fullLabel;
-        chip.appendChild(nameEl);
-        const stClass = tr.status === 'failed' ? 'pill-err'
-          : tr.status === 'queued' || tr.status === 'downloading' ? 'pill-warn'
-            : tr.status === 'downloaded' || tr.status === 'in_library' || tr.status === 'injected' ? 'pill-ok'
-              : 'pill-muted';
-        chip.appendChild(el('span', `pill ${stClass}`, statusLabels[tr.status] || tr.status));
-        tracksWrap.appendChild(chip);
-      }
-      detail.appendChild(tracksWrap);
-    }
-
-    if (state.activityDevMode && ev.rawJson) {
-      const details = el('details', 'activity-raw-box');
-      details.appendChild(el('summary', '', 'Raw request JSON'));
-      let formatted = ev.rawJson;
-      try { formatted = JSON.stringify(JSON.parse(ev.rawJson), null, 2); } catch {}
-      details.appendChild(el('pre', 'activity-raw-pre', formatted));
-      detail.appendChild(details);
-    }
-
-    row.appendChild(trigger);
-    row.appendChild(detail);
-    container.appendChild(row);
-  });
+function renderActivityCards(container, items, opts = {}) {
+  activityViewController.renderCards(container, items, { ...opts, devMode: Boolean(state.activityDevMode) });
 }
 
 async function refreshOverviewActivityPreview() {
@@ -709,27 +499,15 @@ async function refreshOverviewActivityPreview() {
   try {
     const items = await api.activity({ limit: 6 });
     state.recentActivityItems = Array.isArray(items) ? items : [];
-    renderActivityCards(box, state.recentActivityItems, { compact: true });
+    renderActivityCards(box, state.recentActivityItems, { compact: true, force: true });
     renderOverviewNowPlaying();
   } catch {
     // Ignore transient errors.
   }
 }
 
-async function refreshActivityView() {
-  const list = $('act-events-list');
-  if (!list) return;
-  try {
-    const items = await api.activity({
-      category: state.activityCategory,
-      q: state.activitySearch,
-      limit: 120,
-    });
-    renderActivityCards(list, items, { compact: false });
-  } catch (err) {
-    list.innerHTML = '';
-    list.appendChild(el('p', 'empty-state', err.message || 'Could not load activity.'));
-  }
+async function refreshActivityView(force = false) {
+  await activityViewController.refreshView({ force });
   if (isMelodyBridgeConfigured()) {
     try {
       state.activity = await api.activityDownloads();
@@ -1065,12 +843,23 @@ function renderOverviewNowPlaying() {
     if (!artImg || !artFallback) return;
     if (url) {
       if (artImg.getAttribute('src') !== url) {
+        artImg.hidden = true;
+        artFallback.hidden = false;
+        artImg.onload = () => {
+          if (artImg.getAttribute('src') === url) {
+            artImg.hidden = false;
+            artFallback.hidden = true;
+          }
+        };
         artImg.setAttribute('src', url);
+      } else if (artImg.complete && artImg.naturalWidth > 0) {
+        artImg.hidden = false;
+        artFallback.hidden = true;
       }
-      artImg.hidden = false;
-      artFallback.hidden = true;
     } else {
+      artImg.onload = null;
       artImg.hidden = true;
+      artImg.removeAttribute('src');
       artFallback.hidden = false;
     }
   };
@@ -2603,24 +2392,79 @@ function updateOnboardingUi() {
   renderOnboardingServers();
 }
 
-async function installOnboardingModel() {
-  const btn = $('ob-install-model-btn');
-  const box = $('ob-model-progress');
-  if (btn) btn.disabled = true;
-  setBanner(box, `Starting ${state.onboardingTier.toUpperCase()} bundle download...`, 'info');
-  try {
-    await api.updaterApply({
-      tier: state.onboardingTier,
-      channel: state.settings?.updateChannel || 'beta',
-    });
-    await refreshStatus();
-    updateOnboardingUi();
-    setBanner(box, 'Model installed and ready.', 'ok');
-  } catch (err) {
-    setBanner(box, err.message || 'Model download failed.', 'err');
-  } finally {
-    if (btn) btn.disabled = false;
+function applyModelProgressUi(p, { prefix = 'set' } = {}) {
+  const statusNode = prefix === 'ob' ? $('ob-model-progress') : $('set-update-status');
+  const wrap = prefix === 'ob' ? $('ob-model-progress-wrap') : $('set-update-progress-wrap');
+  const fill = prefix === 'ob' ? $('ob-model-progress-fill') : $('set-update-progress-fill');
+  const pauseBtn = prefix === 'ob' ? $('ob-model-pause-btn') : $('set-update-pause-btn');
+  const cancelBtn = prefix === 'ob' ? $('ob-model-cancel-btn') : $('set-update-cancel-btn');
+  const startBtn = prefix === 'ob' ? $('ob-install-model-btn') : $('set-apply-update-btn');
+
+  const st = (p?.state || p?.stage || 'idle').toLowerCase();
+  const isRunning = Boolean(p?.running) || st === 'running';
+  const isPaused = st === 'paused';
+  const pct = typeof p?.percent === 'number' ? Math.max(0, Math.min(100, Math.round(p.percent))) : 0;
+
+  if (wrap && fill) {
+    wrap.hidden = !isRunning && !isPaused;
+    const step = Math.max(10, Math.min(100, Math.round(pct / 10) * 10 || 10));
+    fill.className = `progress-fill w-${step}${isPaused ? ' is-paused' : ''}`;
   }
+  if (pauseBtn) {
+    pauseBtn.hidden = !isRunning && !isPaused && !p?.canResume;
+    pauseBtn.textContent = isPaused || p?.canResume ? 'Resume' : 'Pause';
+    pauseBtn.dataset.mode = isPaused || p?.canResume ? 'resume' : 'pause';
+  }
+  if (cancelBtn) cancelBtn.hidden = !p?.canCancel && !isRunning && !isPaused;
+  if (startBtn) startBtn.disabled = isRunning;
+  if (statusNode && st !== 'idle') {
+    const tone = st === 'failed' ? 'err' : st === 'cancelled' || isPaused ? 'warn' : st === 'completed' || st === 'done' ? 'ok' : 'info';
+    setBanner(statusNode, p?.message || `${st} (${pct}%)`, tone);
+  }
+}
+
+function pollModelUpdateProgress() {
+  window.clearInterval(state.modelTimer);
+  state.modelTimer = window.setInterval(async () => {
+    try {
+      const p = await api.updaterProgress();
+      applyModelProgressUi(p, { prefix: 'set' });
+      applyModelProgressUi(p, { prefix: 'ob' });
+      const st = (p?.state || p?.stage || '').toLowerCase();
+      if (!p?.running && st !== 'paused') {
+        window.clearInterval(state.modelTimer);
+        state.modelTimer = null;
+        if (st === 'completed' || st === 'done') {
+          await refreshAll();
+          updateOnboardingUi();
+        }
+        tasksBarController.refresh();
+      }
+    } catch {
+      window.clearInterval(state.modelTimer);
+      state.modelTimer = null;
+    }
+  }, 1000);
+}
+
+async function startModelUpdate({ tier, channel, prefix = 'set' }) {
+  try {
+    const p = await api.updaterStart({ tier, channel });
+    applyModelProgressUi(p, { prefix });
+    tasksBarController.refresh();
+    pollModelUpdateProgress();
+  } catch (err) {
+    const statusNode = prefix === 'ob' ? $('ob-model-progress') : $('set-update-status');
+    setBanner(statusNode, err.message || 'Could not start model download.', 'err');
+  }
+}
+
+async function installOnboardingModel() {
+  await startModelUpdate({
+    tier: state.onboardingTier,
+    channel: state.settings?.updateChannel || 'beta',
+    prefix: 'ob',
+  });
 }
 
 async function saveListenBrainzSettings({ showToastOnSuccess = true } = {}) {
@@ -2644,50 +2488,37 @@ async function saveListenBrainzSettings({ showToastOnSuccess = true } = {}) {
   if (showToastOnSuccess) showToast('ListenBrainz settings saved.', 'ok');
 }
 
-function setListenBrainzBusy(busy) {
+function setListenBrainzBusy(busy, paused = false) {
   for (const id of ['lb-start-btn', 'lb-save-btn', 'lb-test-btn', 'ob-lb-sync-btn']) {
-    if ($(id)) $(id).disabled = busy;
+    if ($(id)) $(id).disabled = busy || paused;
   }
-  if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = !busy;
+  const pauseBtn = $('lb-pause-btn');
+  if (pauseBtn) {
+    pauseBtn.hidden = !busy && !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+    pauseBtn.dataset.mode = paused ? 'resume' : 'pause';
+  }
+  if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = !busy && !paused;
 }
 
 function updateListenBrainzProgressBar(st) {
   const wrap = $('lb-progress-wrap');
   const fill = $('lb-progress-fill');
   if (!wrap || !fill) return;
+  const importState = (st?.state || '').toLowerCase();
   const pct = typeof st?.progressPercent === 'number' ? Math.max(0, Math.min(100, st.progressPercent)) : null;
-  if (pct === null && (st?.state || '').toLowerCase() !== 'running') {
+  if (pct === null && importState !== 'running' && importState !== 'paused') {
     wrap.hidden = true;
     return;
   }
   wrap.hidden = false;
-  fill.style.width = pct === null ? '15%' : `${pct}%`;
+  const effectivePct = pct === null ? 20 : pct;
+  const step = Math.max(10, Math.min(100, Math.round(effectivePct / 10) * 10 || 10));
+  fill.className = `progress-fill w-${step}${importState === 'paused' ? ' is-paused' : ''}`;
 }
 
-function updateBackgroundTaskBanner(st) {
-  const banner = $('bg-task-banner');
-  const title = $('bg-task-title');
-  const meta = $('bg-task-meta');
-  const wrap = $('bg-task-progress-wrap');
-  const fill = $('bg-task-progress-fill');
-  if (!banner) return;
-  const isRunning = (st?.state || '').toLowerCase() === 'running';
-  banner.hidden = !isRunning;
-  if (!isRunning) return;
-  const pct = typeof st?.progressPercent === 'number' ? Math.max(0, Math.min(100, st.progressPercent)) : null;
-  if (title) {
-    title.textContent = st.source === 'upload'
-      ? `Importing ${st.username || 'history file'}`
-      : `Syncing ListenBrainz${st.username ? ` (${st.username})` : ''}`;
-  }
-  if (meta) {
-    const pctText = pct === null ? '' : `${pct}% · `;
-    meta.textContent = `${pctText}${st.message || `${formatNumber(st.imported || 0)} imported`}`;
-  }
-  if (wrap && fill) {
-    wrap.hidden = false;
-    fill.style.width = pct === null ? '15%' : `${pct}%`;
-  }
+function updateBackgroundTaskBanner() {
+  tasksBarController.refresh();
 }
 
 async function startListenBrainzImport({ username, token, incremental = true, saveCredentials = false, statusNode = null }) {
@@ -2727,11 +2558,12 @@ function pollListenBrainzStatus(statusNode) {
       const importState = (st.state || '').toLowerCase();
       updateListenBrainzProgressBar(st);
       updateBackgroundTaskBanner(st);
-      if (importState === 'running') {
+      if (importState === 'running' || importState === 'paused') {
+        setListenBrainzBusy(importState === 'running', importState === 'paused');
         const pctLabel = typeof st.progressPercent === 'number' ? ` (${st.progressPercent}%)` : '';
         const detail = st.message || `${formatNumber(st.imported || 0)} new, ${formatNumber(st.alreadyImported || 0)} already synced, ${formatNumber(st.matched || 0)} matched.`;
-        const label = st.source === 'upload' ? 'Importing archive' : 'Syncing ListenBrainz';
-        setBanner(box, `${label}${pctLabel}... ${detail}`, 'info');
+        const label = importState === 'paused' ? 'Import paused' : (st.source === 'upload' ? 'Importing archive' : 'Syncing ListenBrainz');
+        setBanner(box, `${label}${pctLabel}... ${detail}`, importState === 'paused' ? 'warn' : 'info');
       } else {
         window.clearInterval(state.lbTimer);
         setListenBrainzBusy(false);
@@ -2885,16 +2717,14 @@ function startBackgroundPolling() {
 
     if (state.view === 'overview') {
       await refreshOverviewActivityPreview();
-      if (state.pollTick % 2 === 0) {
-        try {
-          const [tasteRes, autoRes] = await Promise.allSettled([api.taste(), api.automation()]);
-          if (tasteRes.status === 'fulfilled') state.taste = tasteRes.value;
-          if (autoRes.status === 'fulfilled') state.automation = autoRes.value;
-          renderOverviewStats();
-          renderOverviewFeatures();
-        } catch {
-          // Ignore transient poll errors.
-        }
+      try {
+        const [tasteRes, autoRes] = await Promise.allSettled([api.taste(), api.automation()]);
+        if (tasteRes.status === 'fulfilled') state.taste = tasteRes.value;
+        if (autoRes.status === 'fulfilled') state.automation = autoRes.value;
+        renderOverviewStats();
+        renderOverviewFeatures();
+      } catch {
+        // Ignore transient poll errors.
       }
       if (isMelodyBridgeConfigured()) {
         try {
@@ -2907,16 +2737,16 @@ function startBackgroundPolling() {
     }
 
     if (state.view === 'activity' && !document.querySelector('#act-events-list details.activity-raw-box[open]')) {
-      await refreshActivityView();
+      await refreshActivityView(false);
     }
 
-    if (state.view === 'taste' && state.pollTick % 3 === 0) {
+    if (state.view === 'taste') {
       const activeTag = document.activeElement?.tagName;
       if (activeTag !== 'INPUT' && activeTag !== 'SELECT' && activeTag !== 'TEXTAREA') {
         await refreshTaste();
       }
     }
-  }, 4000);
+  }, 12000);
 }
 
 function setFeedbackTab(tab) {
@@ -2936,11 +2766,13 @@ function openFeedbackModal(tab = 'bug') {
   setFeedbackTab(tab);
   setBanner($('fb-bug-status'), '', '');
   modal.hidden = false;
+  state.feedbackOpen = true;
 }
 
 function closeFeedbackModal() {
   const modal = $('feedback-modal');
   if (modal) modal.hidden = true;
+  state.feedbackOpen = false;
 }
 
 function triggerDiagnosticsDownload() {
@@ -3002,26 +2834,7 @@ function wireEvents() {
   for (const btn of document.querySelectorAll('[data-ov-tab]')) {
     btn.addEventListener('click', () => setOverviewTab(btn.dataset.ovTab));
   }
-  for (const btn of document.querySelectorAll('[data-open-help]')) {
-    btn.addEventListener('click', () => {
-      closeMobileSidebar();
-      openHelpDrawer(btn.dataset.openHelp || 'overview');
-    });
-  }
-  for (const btn of document.querySelectorAll('[data-help-topic]')) {
-    btn.addEventListener('click', () => openHelpDrawer(btn.dataset.helpTopic));
-  }
-  for (const btn of document.querySelectorAll('[data-popover]')) {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      togglePopover(btn.dataset.popover);
-    });
-  }
-  document.addEventListener('click', (e) => {
-    if (state.openPopoverTopic && !e.target.closest('.popover-anchor')) {
-      closeAllPopovers();
-    }
-  });
+  popoversController.bind();
   $('set-toggle-plugin-guide')?.addEventListener('click', () => {
     const panel = $('set-plugin-install-panel');
     state.pluginGuideExpanded = panel ? panel.hidden : true;
@@ -3030,7 +2843,6 @@ function wireEvents() {
   $('set-copy-hub-url-nd')?.addEventListener('click', () => {
     copyText($('set-hub-url-nd')?.value || window.location.origin, 'MelodyBrain server URL copied');
   });
-  $('help-drawer-close')?.addEventListener('click', closeHelpDrawer);
   $('mobile-setup-guide-btn')?.addEventListener('click', () => {
     closeMobileSidebar();
     openOnboarding(1);
@@ -3089,13 +2901,13 @@ function wireEvents() {
   }
   $('act-search-input')?.addEventListener('input', (e) => {
     state.activitySearch = e.target.value || '';
-    refreshActivityView();
+    activityViewController.scheduleSearch(() => refreshActivityView(true));
   });
   $('act-dev-mode')?.addEventListener('change', (e) => {
     state.activityDevMode = Boolean(e.target.checked);
-    refreshActivityView();
+    refreshActivityView(true);
   });
-  $('act-refresh-btn')?.addEventListener('click', refreshActivityView);
+  $('act-refresh-btn')?.addEventListener('click', () => refreshActivityView(true));
 
   $('open-setup-guide')?.addEventListener('click', () => openOnboarding(1));
   $('set-open-guide-btn')?.addEventListener('click', () => openOnboarding(1));
@@ -3133,9 +2945,9 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.openPopoverTopic) closeAllPopovers();
+      if (popoversController.isOpen()) closeAllPopovers();
+      else if (state.feedbackOpen) closeFeedbackModal();
       else if (state.onboardingOpen) closeOnboarding(true);
-      else if (state.helpDrawerOpen) closeHelpDrawer();
     }
   });
   for (const pill of document.querySelectorAll('[data-ob-step]')) {
@@ -3456,15 +3268,27 @@ function wireEvents() {
       statusNode: $('lb-progress-box'),
     });
   });
+  $('lb-pause-btn')?.addEventListener('click', async () => {
+    const mode = $('lb-pause-btn')?.dataset.mode || 'pause';
+    try {
+      const st = mode === 'resume' ? await api.importResume() : await api.importPause();
+      setListenBrainzBusy(st.state === 'running', st.state === 'paused');
+      updateListenBrainzProgressBar(st);
+      tasksBarController.refresh();
+    } catch {
+      // Non-fatal.
+    }
+  });
   $('lb-cancel-btn')?.addEventListener('click', async () => {
     try {
       await api.importCancel();
       window.clearInterval(state.lbTimer);
-      setListenBrainzBusy(false);
-      if ($('lb-cancel-btn')) $('lb-cancel-btn').hidden = true;
+      setListenBrainzBusy(false, false);
+      updateListenBrainzProgressBar({ state: 'cancelled' });
+      tasksBarController.refresh();
       setBanner($('lb-progress-box'), 'ListenBrainz import cancelled.', 'warn');
     } catch {
-      setListenBrainzBusy(false);
+      setListenBrainzBusy(false, false);
     }
   });
   wireDropzone('history-dropzone', 'history-file-input', 'history-upload-status');
@@ -3605,20 +3429,39 @@ function wireEvents() {
     }
   });
 
-  $('set-apply-update-btn')?.addEventListener('click', async () => {
-    const statusNode = $('set-update-status');
-    setBanner(statusNode, 'Downloading and applying bundle...', 'info');
-    try {
-      await api.updaterApply({
-        tier: $('set-model-tier')?.value || 'lite',
-        channel: $('set-update-channel')?.value || 'beta',
-      });
-      await refreshAll();
-      setBanner(statusNode, 'Bundle updated and loaded.', 'ok');
-    } catch (err) {
-      setBanner(statusNode, err.message || 'Bundle update failed.', 'err');
-    }
+  $('set-apply-update-btn')?.addEventListener('click', () => {
+    startModelUpdate({
+      tier: $('set-model-tier')?.value || 'lite',
+      channel: $('set-update-channel')?.value || 'beta',
+      prefix: 'set',
+    });
   });
+  for (const [id, prefix] of [['set-update-pause-btn', 'set'], ['ob-model-pause-btn', 'ob']]) {
+    $(id)?.addEventListener('click', async () => {
+      const mode = $(id)?.dataset.mode || 'pause';
+      try {
+        const p = mode === 'resume' ? await api.updaterResume() : await api.updaterPause();
+        applyModelProgressUi(p, { prefix });
+        tasksBarController.refresh();
+        if (mode === 'resume') pollModelUpdateProgress();
+      } catch (err) {
+        showToast(err.message || 'Could not update model download.', 'err');
+      }
+    });
+  }
+  for (const [id, prefix] of [['set-update-cancel-btn', 'set'], ['ob-model-cancel-btn', 'ob']]) {
+    $(id)?.addEventListener('click', async () => {
+      try {
+        const p = await api.updaterCancel();
+        window.clearInterval(state.modelTimer);
+        state.modelTimer = null;
+        applyModelProgressUi(p, { prefix });
+        tasksBarController.refresh();
+      } catch (err) {
+        showToast(err.message || 'Could not cancel model download.', 'err');
+      }
+    });
+  }
 
   $('download-target-playlist-select')?.addEventListener('change', (e) => {
     if ($('download-target-playlist')) {
@@ -3693,20 +3536,6 @@ function wireEvents() {
     }
   });
 
-  // Global background task banner
-  $('bg-task-open-btn')?.addEventListener('click', () => setView('taste'));
-  $('bg-task-cancel-btn')?.addEventListener('click', async () => {
-    try {
-      await api.importCancel();
-      window.clearInterval(state.lbTimer);
-      setListenBrainzBusy(false);
-      updateBackgroundTaskBanner(null);
-      showToast('Import cancelled.', 'warn');
-    } catch {
-      updateBackgroundTaskBanner(null);
-    }
-  });
-
   // Feedback / Bug Report modal
   for (const btn of document.querySelectorAll('[data-open-feedback]')) {
     btn.addEventListener('click', () => {
@@ -3764,13 +3593,27 @@ async function init() {
   wireEvents();
   await refreshAll();
   startBackgroundPolling();
+  nowPlayingController.start();
+  tasksBarController.start();
 
-  // Re-attach to any running background import even after closing/reopening the tab.
+  // Re-attach to any running/paused background import or model download.
   try {
     const importSt = await api.importStatus();
-    if ((importSt?.state || '').toLowerCase() === 'running') {
-      updateBackgroundTaskBanner(importSt);
+    const impState = (importSt?.state || '').toLowerCase();
+    if (impState === 'running' || impState === 'paused') {
+      updateListenBrainzProgressBar(importSt);
+      setListenBrainzBusy(impState === 'running', impState === 'paused');
       pollListenBrainzStatus(importSt.source === 'upload' ? $('history-upload-status') : $('lb-progress-box'));
+    }
+  } catch {
+    // Non-fatal startup check.
+  }
+  try {
+    const modelProg = await api.updaterProgress();
+    if (modelProg?.running || modelProg?.state === 'paused') {
+      applyModelProgressUi(modelProg, { prefix: 'set' });
+      applyModelProgressUi(modelProg, { prefix: 'ob' });
+      if (modelProg.running) pollModelUpdateProgress();
     }
   } catch {
     // Non-fatal startup check.

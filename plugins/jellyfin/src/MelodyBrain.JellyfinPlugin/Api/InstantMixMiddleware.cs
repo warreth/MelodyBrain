@@ -111,8 +111,8 @@ public sealed class InstantMixMiddleware
                 return;
             }
 
-            var clientName = ResolveClientName(context);
-            var deviceId = ResolveDeviceId(context);
+            var clientName = JellyfinRequestHeaders.ResolveClientName(context);
+            var deviceId = JellyfinRequestHeaders.ResolveDeviceId(context);
             var dtoRequest = ParseDtoRequest(context.Request.Query);
             var limit = ParseLimit(context.Request.Query["limit"].FirstOrDefault());
 
@@ -160,6 +160,7 @@ public sealed class InstantMixMiddleware
                 return;
             }
 
+            var isAudioSeed = resolver.IsAudioTrack(itemId, userId);
             var isFinamp = !string.IsNullOrWhiteSpace(clientName)
                            && clientName.Contains("finamp", StringComparison.OrdinalIgnoreCase);
             var isChainedContinuous = queueOrchestrator?.IsChainedInstantMixSeed(userId, deviceId, clientName, itemId) ?? false;
@@ -173,9 +174,16 @@ public sealed class InstantMixMiddleware
                         ? "finamp_radio_similar"
                         : "jellyfin_instant_mix";
             var excludedSet = new HashSet<Guid> { itemId };
-            if (!isBurst)
+            if (isBurst)
             {
-                queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, requestSource);
+                queueOrchestrator?.ClearExternalQueueClientActivity(userId, deviceId, clientName);
+            }
+            else
+            {
+                if (isAudioSeed)
+                {
+                    queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, requestSource);
+                }
                 if (queueOrchestrator is not null)
                 {
                     foreach (var excludedId in queueOrchestrator.GetExcludedItemIdsForClient(userId, deviceId, clientName))
@@ -215,7 +223,6 @@ public sealed class InstantMixMiddleware
             }
 
             var ids = new List<Guid>(limit);
-            var isAudioSeed = resolver.IsAudioTrack(itemId, userId);
             if (isAudioSeed)
             {
                 // Finamp and Jellyfin Web expect the seed track at index 0 for song InstantMixes.
@@ -334,45 +341,6 @@ public sealed class InstantMixMiddleware
             return Math.Clamp(parsed, 1, 100);
         }
         return 50;
-    }
-
-    private static string? ResolveClientName(HttpContext context)
-    {
-        var embyClient = context.Request.Headers["X-Emby-Client"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(embyClient)) return embyClient.Trim();
-        var auth = context.Request.Headers["X-Emby-Authorization"].FirstOrDefault()
-                   ?? context.Request.Headers["Authorization"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(auth))
-        {
-            var idx = auth.IndexOf("Client=\"", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var start = idx + 8;
-                var end = auth.IndexOf('"', start);
-                if (end > start) return auth[start..end].Trim();
-            }
-        }
-        var ua = context.Request.Headers["User-Agent"].FirstOrDefault();
-        return string.IsNullOrWhiteSpace(ua) ? null : ua.Split(' ')[0].Trim();
-    }
-
-    private static string? ResolveDeviceId(HttpContext context)
-    {
-        var embyDevice = context.Request.Headers["X-Emby-Device-Id"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(embyDevice)) return embyDevice.Trim();
-        var auth = context.Request.Headers["X-Emby-Authorization"].FirstOrDefault()
-                   ?? context.Request.Headers["Authorization"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(auth))
-        {
-            var idx = auth.IndexOf("DeviceId=\"", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var start = idx + 10;
-                var end = auth.IndexOf('"', start);
-                if (end > start) return auth[start..end].Trim();
-            }
-        }
-        return null;
     }
 
     private static Guid ResolveUserId(HttpContext context, ClaimsPrincipal principal, string? routeUserId = null)

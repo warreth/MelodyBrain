@@ -1594,6 +1594,26 @@ public sealed partial class AppConfigStore
                         existingByTrack[trackId] = tList;
                     }
                     tList.Add(added);
+                    if (!string.IsNullOrWhiteSpace(added.Mbid))
+                    {
+                        var mKey = added.Mbid!;
+                        if (!existingByMbid.TryGetValue(mKey, out var mList))
+                        {
+                            mList = new List<ExistingListeningStub>();
+                            existingByMbid[mKey] = mList;
+                        }
+                        mList.Add(added);
+                    }
+                    if (!string.IsNullOrWhiteSpace(added.ArtistKey))
+                    {
+                        var aKey = added.ArtistKey!;
+                        if (!existingByArtist.TryGetValue(aKey, out var aList))
+                        {
+                            aList = new List<ExistingListeningStub>();
+                            existingByArtist[aKey] = aList;
+                        }
+                        aList.Add(added);
+                    }
                 }
                 inserted++;
             }
@@ -1633,7 +1653,9 @@ public sealed partial class AppConfigStore
                     continue;
                 }
                 var sameSource = string.Equals(cand.Source, inc.Source, StringComparison.OrdinalIgnoreCase);
-                var thresholdSeconds = sameSource ? 120 : CrossSourceWindowSeconds(cand.DurationSeconds, inc.DurationSeconds);
+                var thresholdSeconds = sameSource
+                    ? 120
+                    : CrossSourceWindowSeconds(cand.DurationSeconds, inc.DurationSeconds);
                 if (diffSeconds <= thresholdSeconds)
                 {
                     return true;
@@ -1679,6 +1701,44 @@ public sealed partial class AppConfigStore
                 """;
             command.Parameters.AddWithValue("$key", $"listenbrainz.watermark.{username.Trim().ToLowerInvariant()}");
             command.Parameters.AddWithValue("$value", latestUnixSeconds.ToString(CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public long? GetListenBrainzCursor(string username)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = $key";
+        command.Parameters.AddWithValue("$key", $"listenbrainz.cursor.{username.Trim().ToLowerInvariant()}");
+        var raw = command.ExecuteScalar() as string;
+        return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ts) ? ts : null;
+    }
+
+    public void SaveListenBrainzCursor(string username, long maxUnixSeconds)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO settings(key, value) VALUES ($key, $value)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """;
+            command.Parameters.AddWithValue("$key", $"listenbrainz.cursor.{username.Trim().ToLowerInvariant()}");
+            command.Parameters.AddWithValue("$value", maxUnixSeconds.ToString(CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void ClearListenBrainzCursor(string username)
+    {
+        lock (_writeGate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM settings WHERE key = $key";
+            command.Parameters.AddWithValue("$key", $"listenbrainz.cursor.{username.Trim().ToLowerInvariant()}");
             command.ExecuteNonQuery();
         }
     }
@@ -1826,19 +1886,20 @@ public sealed partial class AppConfigStore
         {
             using var connection = Open();
             using var mapCmd = connection.CreateCommand();
-            mapCmd.CommandText = "SELECT server_id, track_id, recording_mbid, isrc, artist, title FROM server_library_map";
-            var libraryRows = new List<(string ServerId, long? TrackId, string? Mbid, string? Isrc, string ArtistKey, string TitleKey)>();
+            mapCmd.CommandText = "SELECT server_id, server_item_id, track_id, recording_mbid, isrc, artist, title FROM server_library_map";
+            var libraryRows = new List<(string ServerId, string ServerItemId, long? TrackId, string? Mbid, string? Isrc, string ArtistKey, string TitleKey)>();
             using (var reader = mapCmd.ExecuteReader())
             {
                 while (reader.Read())
                 {
                     libraryRows.Add((
                         reader.GetString(0),
-                        reader.IsDBNull(1) ? null : reader.GetInt64(1),
-                        reader.IsDBNull(2) ? null : reader.GetString(2),
+                        reader.GetString(1),
+                        reader.IsDBNull(2) ? null : reader.GetInt64(2),
                         reader.IsDBNull(3) ? null : reader.GetString(3),
-                        TextNormalizer.PrimaryArtistKey(reader.GetString(4)),
-                        TextNormalizer.Normalize(reader.GetString(5))));
+                        reader.IsDBNull(4) ? null : reader.GetString(4),
+                        TextNormalizer.PrimaryArtistKey(reader.GetString(5)),
+                        TextNormalizer.Normalize(reader.GetString(6))));
                 }
             }
             if (libraryRows.Count == 0)
@@ -1852,21 +1913,44 @@ public sealed partial class AppConfigStore
             var pAt = updateCmd.Parameters.Add("$at", SqliteType.Text);
             var pId = updateCmd.Parameters.Add("$id", SqliteType.Text);
 
+            using var backfillCmd = connection.CreateCommand();
+            backfillCmd.CommandText = "UPDATE server_library_map SET track_id = $trackId WHERE server_id = $serverId AND server_item_id = $itemId AND track_id IS NULL";
+            var pBfTrack = backfillCmd.Parameters.Add("$trackId", SqliteType.Integer);
+            var pBfServer = backfillCmd.Parameters.Add("$serverId", SqliteType.Text);
+            var pBfItem = backfillCmd.Parameters.Add("$itemId", SqliteType.Text);
+
             foreach (var req in pending)
             {
                 var reqArtist = TextNormalizer.PrimaryArtistKey(req.Artist);
                 var reqTitle = TextNormalizer.Normalize(req.Title);
-                var found = libraryRows.Any(lib =>
-                    (string.IsNullOrWhiteSpace(req.ServerId) || string.Equals(lib.ServerId, req.ServerId, StringComparison.Ordinal))
-                    && ((req.TrackId is not null && lib.TrackId == req.TrackId)
-                        || (!string.IsNullOrWhiteSpace(req.TrackMbid) && string.Equals(lib.Mbid, req.TrackMbid, StringComparison.OrdinalIgnoreCase))
-                        || (!string.IsNullOrWhiteSpace(req.Isrc) && string.Equals(lib.Isrc, req.Isrc, StringComparison.OrdinalIgnoreCase))
-                        || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist
-                            && (lib.TitleKey == reqTitle
-                                || (reqTitle.Length >= 5 && lib.TitleKey.StartsWith(reqTitle + " ", StringComparison.Ordinal))
-                                || (lib.TitleKey.Length >= 5 && reqTitle.StartsWith(lib.TitleKey + " ", StringComparison.Ordinal))))));
-                if (found)
+                var matchedIdx = -1;
+                for (var i = 0; i < libraryRows.Count; i++)
                 {
+                    var lib = libraryRows[i];
+                    if ((string.IsNullOrWhiteSpace(req.ServerId) || string.Equals(lib.ServerId, req.ServerId, StringComparison.Ordinal))
+                        && ((req.TrackId is not null && lib.TrackId == req.TrackId)
+                            || (!string.IsNullOrWhiteSpace(req.TrackMbid) && string.Equals(lib.Mbid, req.TrackMbid, StringComparison.OrdinalIgnoreCase))
+                            || (!string.IsNullOrWhiteSpace(req.Isrc) && string.Equals(lib.Isrc, req.Isrc, StringComparison.OrdinalIgnoreCase))
+                            || (reqArtist.Length > 0 && reqTitle.Length > 0 && lib.ArtistKey == reqArtist
+                                && (lib.TitleKey == reqTitle
+                                    || (reqTitle.Length >= 5 && lib.TitleKey.StartsWith(reqTitle + " ", StringComparison.Ordinal))
+                                    || (lib.TitleKey.Length >= 5 && reqTitle.StartsWith(lib.TitleKey + " ", StringComparison.Ordinal))))))
+                    {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+                if (matchedIdx >= 0)
+                {
+                    var matchedLib = libraryRows[matchedIdx];
+                    if (matchedLib.TrackId is null && req.TrackId is { } reqTid)
+                    {
+                        pBfTrack.Value = reqTid;
+                        pBfServer.Value = matchedLib.ServerId;
+                        pBfItem.Value = matchedLib.ServerItemId;
+                        backfillCmd.ExecuteNonQuery();
+                        libraryRows[matchedIdx] = matchedLib with { TrackId = reqTid };
+                    }
                     pAt.Value = nowText;
                     pId.Value = req.Id;
                     updateCmd.ExecuteNonQuery();

@@ -28,6 +28,7 @@ public sealed class PlaybackEventClassifier
 
     private readonly ConcurrentDictionary<string, SessionTrackState> _sessions = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _recentCompletions = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _recentEmittedStops = new();
 
     public int ActiveSessionCount => _sessions.Count;
     public int RecentCompletionCount => _recentCompletions.Count;
@@ -40,6 +41,8 @@ public sealed class PlaybackEventClassifier
         }
         var ts = now ?? DateTimeOffset.UtcNow;
         PruneExpired(ts);
+        var replayKey = $"{track.UserId}:{track.ServerItemId}";
+        _recentEmittedStops.TryRemove(replayKey, out _);
         _sessions[sessionKey] = new SessionTrackState
         {
             Track = track,
@@ -78,10 +81,40 @@ public sealed class PlaybackEventClassifier
             prior = null;
         }
 
+        // Secondary lookup if PlaySessionId differed between start and stop events.
+        if (prior is null && fallbackTrack is not null)
+        {
+            foreach (var pair in _sessions)
+            {
+                if (string.Equals(pair.Value.Track.UserId, fallbackTrack.UserId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pair.Value.Track.ServerItemId, fallbackTrack.ServerItemId, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_sessions.TryRemove(pair.Key, out var secondary))
+                    {
+                        prior = secondary;
+                        break;
+                    }
+                }
+            }
+        }
+
         var track = prior?.Track ?? fallbackTrack;
         if (track is null)
         {
             return null;
+        }
+
+        var replayKey = $"{track.UserId}:{track.ServerItemId}";
+        if (prior is null && _recentEmittedStops.TryGetValue(replayKey, out var prevStopAt))
+        {
+            // Suppress duplicate PlaybackStopped fired after a stop with no intervening start.
+            var suppressWindow = track.DurationSeconds is > 0
+                ? TimeSpan.FromSeconds(Math.Max(120, track.DurationSeconds.Value + 60))
+                : TimeSpan.FromMinutes(10);
+            if (ts - prevStopAt <= suppressWindow)
+            {
+                return null;
+            }
         }
 
         var maxTicks = Math.Max(prior?.MaxPositionTicks ?? 0, stopPositionTicks ?? 0);
@@ -102,7 +135,6 @@ public sealed class PlaybackEventClassifier
         }
 
         var eventType = ClassifyStop(listenedSeconds, track.DurationSeconds, playedToCompletion);
-        var replayKey = $"{track.UserId}:{track.ServerItemId}";
         if (eventType == "completed")
         {
             if (_recentCompletions.TryGetValue(replayKey, out var prevAt)
@@ -112,6 +144,7 @@ public sealed class PlaybackEventClassifier
             }
             _recentCompletions[replayKey] = ts;
         }
+        _recentEmittedStops[replayKey] = ts;
 
         return new HubEventInput
         {
@@ -194,6 +227,29 @@ public sealed class PlaybackEventClassifier
                 foreach (var k in overflow)
                 {
                     _recentCompletions.TryRemove(k, out _);
+                }
+            }
+        }
+
+        if (_recentEmittedStops.Count > 0)
+        {
+            foreach (var pair in _recentEmittedStops)
+            {
+                if (now - pair.Value > CompletionTtl)
+                {
+                    _recentEmittedStops.TryRemove(pair.Key, out _);
+                }
+            }
+            if (_recentEmittedStops.Count > MaxEntries)
+            {
+                var overflow = _recentEmittedStops
+                    .OrderBy(p => p.Value)
+                    .Take(_recentEmittedStops.Count - MaxEntries)
+                    .Select(p => p.Key)
+                    .ToList();
+                foreach (var k in overflow)
+                {
+                    _recentEmittedStops.TryRemove(k, out _);
                 }
             }
         }

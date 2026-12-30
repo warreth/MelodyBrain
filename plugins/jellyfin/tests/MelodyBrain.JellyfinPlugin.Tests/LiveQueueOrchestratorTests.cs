@@ -404,13 +404,27 @@ public sealed class LiveQueueOrchestratorTests
         Assert.Single(control.Commands);
         Assert.Equal(PlayCommand.PlayLast, control.Commands[0].Command);
 
-        // Next track still reports 0 remaining and neither seed2 nor queue holds rec1 -> pause Smart Queue.
+        // First track change still reporting 0 remaining counts as 1 ignore (does not pause yet).
+        var rec2 = Guid.NewGuid();
+        var seed3 = Guid.NewGuid();
+        client.ItemsToReturn = [new HubRecommendItem { ServerItemId = rec2.ToString("N"), ArtistName = "R", Title = "2" }];
         await orchestrator.OnPlaybackProgressAsync(
             new SessionPlaybackSnapshot("sess-ign", userId, seed2, null, "B", "S2", 80, 100, false, true, false, [seed2], 0, "Finamp", "dev-ign"),
             CancellationToken.None,
             t0.AddSeconds(60));
-        Assert.Single(control.Commands);
-        Assert.True(orchestrator.IsExternalQueueClientActive(userId, "dev-ign", "Finamp", t0.AddSeconds(65)));
+        Assert.Equal(2, control.Commands.Count);
+        Assert.False(orchestrator.TryGetIgnoredPlayLastDevice(userId, "dev-ign", "Finamp", out _, t0.AddSeconds(65)));
+        Assert.False(orchestrator.IsExternalQueueClientActive(userId, "dev-ign", "Finamp", t0.AddSeconds(65)));
+
+        // Second consecutive ignored PlayLast pauses Smart Queue without marking client radio active.
+        await orchestrator.OnPlaybackProgressAsync(
+            new SessionPlaybackSnapshot("sess-ign", userId, seed3, null, "C", "S3", 80, 100, false, true, false, [seed3], 0, "Finamp", "dev-ign"),
+            CancellationToken.None,
+            t0.AddSeconds(95));
+        Assert.Equal(2, control.Commands.Count);
+        Assert.True(orchestrator.TryGetIgnoredPlayLastDevice(userId, "dev-ign", "Finamp", out var ignoredRec, t0.AddSeconds(100)));
+        Assert.Equal("ignored_play_last", ignoredRec.Source);
+        Assert.False(orchestrator.IsExternalQueueClientActive(userId, "dev-ign", "Finamp", t0.AddSeconds(100)));
     }
 
     [Fact]
@@ -480,9 +494,52 @@ public sealed class LiveQueueOrchestratorTests
         var t0 = DateTimeOffset.UtcNow;
         orchestrator.RecordExternalRecommendations(userId, "dev-finamp", "Finamp", [seedB], t0);
 
-        Assert.True(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddSeconds(5)));
+        Assert.True(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddMinutes(5)));
         Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedA, t0.AddSeconds(5)));
         Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", unrelated, t0.AddSeconds(5)));
-        Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddSeconds(90)));
+        Assert.False(orchestrator.IsChainedInstantMixSeed(userId, "dev-finamp", "Finamp", seedB, t0.AddMinutes(16)));
+    }
+
+    [Fact]
+    public async Task IgnoredPlayLast_NeverPausesLiveSmartShuffle_AndRequiresTwoConsecutiveIgnores()
+    {
+        var userId = Guid.NewGuid();
+        var t1 = Guid.NewGuid();
+        var t2 = Guid.NewGuid();
+        var t3 = Guid.NewGuid();
+        var rec = Guid.NewGuid();
+
+        var client = new StubHubClient
+        {
+            ConfigToReturn = new HubPluginConfig
+            {
+                ServerId = "jellyfin",
+                SmartQueueEnabled = true,
+                SmartQueueTriggerPercent = 50,
+                SmartQueueBatchSize = 2,
+                SmartShuffleLiveEnabled = true,
+                SmartShuffleInsertInterval = 1,
+            },
+            ItemsToReturn = [new HubRecommendItem { ServerItemId = rec.ToString("N"), ArtistName = "A", Title = "Rec" }],
+        };
+        var control = new FakeSessionControl();
+        var orchestrator = new LiveQueueOrchestrator(
+            client,
+            control,
+            () => new PluginConfiguration(),
+            NullLogger<LiveQueueOrchestrator>.Instance);
+
+        var t0 = DateTimeOffset.UtcNow;
+        orchestrator.RecordExternalQueueClientActivity(userId, "dev-1", "Finamp", "ignored_play_last", t0);
+
+        // Live Smart Shuffle must NOT be paused by ignored_play_last.
+        Assert.False(orchestrator.IsExternalQueueClientActive(userId, "dev-1", "Finamp", t0.AddMinutes(1)));
+        Assert.True(orchestrator.TryGetIgnoredPlayLastDevice(userId, "dev-1", "Finamp", out _, t0.AddMinutes(1)));
+
+        await orchestrator.OnPlaybackStartAsync(
+            new SessionPlaybackSnapshot("sess-1", userId, t1, null, "A", "T1", 0, 100, false, true, true, [t1, t2, t3], 0, "Finamp", "dev-1"),
+            CancellationToken.None,
+            t0.AddMinutes(1));
+        Assert.Single(control.Commands);
     }
 }

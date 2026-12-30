@@ -171,8 +171,8 @@ public sealed class AudioMuseCompatController : ControllerBase
             return BadRequest(new { message = "A valid item_id query parameter (or title/artist) is required." });
         }
 
-        var clientName = ResolveClientName();
-        var deviceId = ResolveDeviceId();
+        var clientName = JellyfinRequestHeaders.ResolveClientName(HttpContext);
+        var deviceId = JellyfinRequestHeaders.ResolveDeviceId(HttpContext);
         _queueOrchestrator?.RecordExternalQueueClientActivity(userId, deviceId, clientName, "audiomuse_similar_tracks");
 
         var excludedSet = new HashSet<Guid>();
@@ -319,7 +319,7 @@ public sealed class AudioMuseCompatController : ControllerBase
             MaxSteps = Math.Clamp(maxSteps, 2, 50),
             LibraryOnly = true,
             RequestSource = "audiomuse_find_path",
-            ClientName = ResolveClientName(),
+            ClientName = JellyfinRequestHeaders.ResolveClientName(HttpContext),
         }, cancellationToken).ConfigureAwait(false);
 
         if (res is null || res.Path.Count == 0)
@@ -414,7 +414,7 @@ public sealed class AudioMuseCompatController : ControllerBase
             IncludeMissing = false,
             Limit = Math.Min(100, clamped * 5),
             RequestSource = "audiomuse_similar_artists",
-            ClientName = ResolveClientName(),
+            ClientName = JellyfinRequestHeaders.ResolveClientName(HttpContext),
         }, cancellationToken).ConfigureAwait(false);
 
         var seedArtist = seed.Artist?.Trim() ?? string.Empty;
@@ -569,45 +569,6 @@ public sealed class AudioMuseCompatController : ControllerBase
             playlist_name = name,
             track_count = guids.Count,
         });
-    }
-
-    private string? ResolveClientName()
-    {
-        var embyClient = Request?.Headers["X-Emby-Client"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(embyClient)) return embyClient.Trim();
-        var auth = Request?.Headers["X-Emby-Authorization"].FirstOrDefault()
-                   ?? Request?.Headers["Authorization"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(auth))
-        {
-            var idx = auth.IndexOf("Client=\"", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var start = idx + 8;
-                var end = auth.IndexOf('"', start);
-                if (end > start) return auth[start..end].Trim();
-            }
-        }
-        var ua = Request?.Headers["User-Agent"].FirstOrDefault();
-        return string.IsNullOrWhiteSpace(ua) ? null : ua.Split(' ')[0].Trim();
-    }
-
-    private string? ResolveDeviceId()
-    {
-        var embyDevice = Request?.Headers["X-Emby-Device-Id"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(embyDevice)) return embyDevice.Trim();
-        var auth = Request?.Headers["X-Emby-Authorization"].FirstOrDefault()
-                   ?? Request?.Headers["Authorization"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(auth))
-        {
-            var idx = auth.IndexOf("DeviceId=\"", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var start = idx + 10;
-                var end = auth.IndexOf('"', start);
-                if (end > start) return auth[start..end].Trim();
-            }
-        }
-        return null;
     }
 
     private Guid ResolveUserId()

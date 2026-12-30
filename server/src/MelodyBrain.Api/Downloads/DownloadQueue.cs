@@ -62,7 +62,7 @@ public sealed class DownloadQueue : BackgroundService
         _config.SaveDownloadJob(job);
         var resolvedServerId = !string.IsNullOrWhiteSpace(serverId)
             ? serverId.Trim()
-            : _config.ListRegisteredServers().FirstOrDefault(s => !s.IsBlocked)?.ServerId;
+            : null;
         _config.UpsertDownloadRequest(new DownloadRequestRecord
         {
             Id = job.Id,
@@ -133,32 +133,57 @@ public sealed class DownloadQueue : BackgroundService
                 EnqueuePriority(pending);
             }
 
+            using var concurrency = new SemaphoreSlim(3, 3);
+            var inFlight = new List<Task>();
             while (!stoppingToken.IsCancellationRequested)
             {
-                var job = await DequeuePriorityAsync(stoppingToken);
+                await concurrency.WaitAsync(stoppingToken);
+                DownloadJobRecord job;
                 try
                 {
-                    await ProcessAsync(job, stoppingToken);
+                    job = await DequeuePriorityAsync(stoppingToken);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch
                 {
-                    return;
+                    concurrency.Release();
+                    throw;
                 }
-                catch (Exception exception)
+                var task = Task.Run(async () =>
                 {
-                    _logger.LogWarning(exception, "Download job {JobId} failed", job.Id);
-                    job.Status = "failed";
-                    job.Error = exception.Message;
-                    job.UpdatedAt = DateTimeOffset.UtcNow;
-                    _config.SaveDownloadJob(job);
-                    _config.UpdateDownloadRequestProgress(
-                        job.Id,
-                        remoteJobId: null,
-                        bridgeStatus: "failed",
-                        bridgeError: exception.Message,
-                        progressPercent: 0,
-                        completedAt: null);
-                }
+                    try
+                    {
+                        await ProcessAsync(job, stoppingToken);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        // Normal shutdown.
+                    }
+                    catch (Exception exception)
+                    {
+                        _logger.LogWarning(exception, "Download job {JobId} failed", job.Id);
+                        job.Status = "failed";
+                        job.Error = exception.Message;
+                        job.UpdatedAt = DateTimeOffset.UtcNow;
+                        _config.SaveDownloadJob(job);
+                        _config.UpdateDownloadRequestProgress(
+                            job.Id,
+                            remoteJobId: null,
+                            bridgeStatus: "failed",
+                            bridgeError: exception.Message,
+                            progressPercent: 0,
+                            completedAt: null);
+                    }
+                    finally
+                    {
+                        concurrency.Release();
+                    }
+                }, CancellationToken.None);
+                inFlight.RemoveAll(t => t.IsCompleted);
+                inFlight.Add(task);
+            }
+            if (inFlight.Count > 0)
+            {
+                await Task.WhenAll(inFlight);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

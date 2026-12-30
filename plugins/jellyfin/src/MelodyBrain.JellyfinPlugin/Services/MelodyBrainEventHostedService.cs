@@ -32,6 +32,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
     private readonly HashSet<Guid> _pendingFavoriteUsers = new();
     private readonly Dictionary<(Guid UserId, Guid ItemId), bool> _knownFavorites = new();
     private readonly Dictionary<string, (DateTimeOffset LastQueueTickUtc, DateTimeOffset LastNowPlayingPushUtc, bool LastPaused, Guid LastItemId)> _sessionPushState = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _sessionPushGates = new(StringComparer.Ordinal);
     private Timer? _debounceTimer;
     private Timer? _favoritesTimer;
     private int _disposed;
@@ -180,7 +181,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
                 }
                 if (prev.LastItemId != audio.Id
                     || prev.LastPaused != isPaused
-                    || now - prev.LastNowPlayingPushUtc >= TimeSpan.FromSeconds(10))
+                    || now - prev.LastNowPlayingPushUtc >= TimeSpan.FromSeconds(5))
                 {
                     shouldPushNowPlaying = true;
                     prev.LastNowPlayingPushUtc = now;
@@ -225,25 +226,50 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
             _liveQueue?.OnPlaybackStopped(e.Session.Id, e.PlayedToCompletion);
             var stoppedServerId = _getConfig().NormalizedServerId();
             var stoppedSessionId = e.Session.Id;
-            var activeRadio = _liveQueue?.GetActiveExternalQueueSummary();
+            var stoppedItemId = (e.Item as Audio)?.Id;
+            var stoppedUserId = ResolveUserId(e.Users, e.Session.UserId);
+            var stoppedDeviceId = e.Session.DeviceId;
+            var stoppedClientName = e.Session.Client;
+            LiveQueueOrchestrator.ExternalQueueClientRecord? activeRadio = null;
+            DateTimeOffset? activeRadioExpires = null;
+            if (_liveQueue is not null)
+            {
+                if (_liveQueue.TryGetActiveExternalQueueClient(stoppedUserId, stoppedDeviceId, stoppedClientName, out var radioRec))
+                {
+                    activeRadio = radioRec;
+                    activeRadioExpires = radioRec.SeenAtUtc.AddMinutes(15);
+                }
+                else if (_liveQueue.TryGetIgnoredPlayLastDevice(stoppedUserId, stoppedDeviceId, stoppedClientName, out var ignoredRec))
+                {
+                    activeRadio = ignoredRec;
+                    activeRadioExpires = ignoredRec.SeenAtUtc.AddMinutes(30);
+                }
+            }
+            var gate = _sessionPushGates.GetOrAdd(stoppedSessionId, _ => new SemaphoreSlim(1, 1));
             _ = Task.Run(async () =>
             {
+                await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
                 {
                     await _client.SendNowPlayingAsync(new HubNowPlayingRequest
                     {
                         ServerId = stoppedServerId,
                         SessionId = stoppedSessionId,
+                        ItemId = stoppedItemId.HasValue && stoppedItemId.Value != Guid.Empty ? stoppedItemId.Value.ToString("N") : null,
                         IsPlaying = false,
                         ClientRadioActive = activeRadio is not null,
                         ClientRadioClientName = activeRadio?.ClientName,
                         ClientRadioSource = activeRadio?.Source,
-                        ClientRadioExpiresAt = activeRadio?.SeenAtUtc.AddMinutes(45),
+                        ClientRadioExpiresAt = activeRadioExpires,
                     }, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
                     // Non-fatal UI status update.
+                }
+                finally
+                {
+                    gate.Release();
                 }
             }, CancellationToken.None);
         }
@@ -322,10 +348,26 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
 
     private async Task PushNowPlayingAsync(SessionPlaybackSnapshot snapshot, Audio audio, bool isPlaying, CancellationToken ct)
     {
+        var gate = _sessionPushGates.GetOrAdd(snapshot.SessionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var serverId = _getConfig().NormalizedServerId();
-            var activeRadio = _liveQueue?.GetActiveExternalQueueSummary();
+            LiveQueueOrchestrator.ExternalQueueClientRecord? activeRadio = null;
+            DateTimeOffset? activeRadioExpires = null;
+            if (_liveQueue is not null)
+            {
+                if (_liveQueue.TryGetActiveExternalQueueClient(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, out var radioRec))
+                {
+                    activeRadio = radioRec;
+                    activeRadioExpires = radioRec.SeenAtUtc.AddMinutes(15);
+                }
+                else if (_liveQueue.TryGetIgnoredPlayLastDevice(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, out var ignoredRec))
+                {
+                    activeRadio = ignoredRec;
+                    activeRadioExpires = ignoredRec.SeenAtUtc.AddMinutes(30);
+                }
+            }
             var res = await _client.SendNowPlayingAsync(new HubNowPlayingRequest
             {
                 ServerId = serverId,
@@ -344,7 +386,7 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
                 ClientRadioActive = activeRadio is not null,
                 ClientRadioClientName = activeRadio?.ClientName,
                 ClientRadioSource = activeRadio?.Source,
-                ClientRadioExpiresAt = activeRadio?.SeenAtUtc.AddMinutes(45),
+                ClientRadioExpiresAt = activeRadioExpires,
             }, ct).ConfigureAwait(false);
 
             if (res?.WantsArtwork == true && isPlaying)
@@ -356,14 +398,22 @@ public sealed class MelodyBrainEventHostedService : IHostedService, IDisposable
         {
             _logger.LogDebug(ex, "Now Playing push failed (non-fatal).");
         }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private async Task TryUploadArtworkAsync(string serverId, Audio audio, string itemId, CancellationToken ct)
     {
-        const int maxBytes = 512 * 1024;
+        const int maxBytes = 2 * 1024 * 1024;
         try
         {
             var path = audio.GetImagePath(ImageType.Primary);
+            if (string.IsNullOrWhiteSpace(path) && audio.AlbumEntity is not null)
+            {
+                path = audio.AlbumEntity.GetImagePath(ImageType.Primary);
+            }
             if (string.IsNullOrWhiteSpace(path) && audio.ParentId != Guid.Empty)
             {
                 path = _libraryManager.GetItemById(audio.ParentId)?.GetImagePath(ImageType.Primary);

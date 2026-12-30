@@ -77,4 +77,51 @@ public sealed class PlaybackEventClassifierTests
         Assert.Equal("early_skip", stoppedB.EventType);
         Assert.Equal(10, stoppedB.ListenedSeconds);
     }
+
+    [Fact]
+    public void SuppressesDuplicateStopWithoutNewStartAndAllowsNewStart()
+    {
+        var classifier = new PlaybackEventClassifier();
+        var track = new TrackSnapshot("itemDup", "u1", "Aaron Hibell", "En Retour", "mbid-dup", 210);
+        var t0 = new DateTimeOffset(2026, 12, 29, 17, 30, 0, TimeSpan.Zero);
+
+        classifier.RecordStart("sess-1", track, t0);
+        classifier.RecordProgress("sess-1", TimeSpan.FromSeconds(205).Ticks);
+        var first = classifier.CompleteAndClassify("sess-1", track, TimeSpan.FromSeconds(205).Ticks, true, "jf", t0.AddSeconds(210));
+        Assert.NotNull(first);
+        Assert.Equal("completed", first!.EventType);
+
+        // Duplicate PlaybackStopped with no intervening RecordStart must be suppressed.
+        var echo = classifier.CompleteAndClassify("sess-1", track, TimeSpan.FromSeconds(205).Ticks, true, "jf", t0.AddSeconds(212));
+        Assert.Null(echo);
+
+        // Genuine replay starting with a new RecordStart must be emitted as replayed.
+        classifier.RecordStart("sess-2", track, t0.AddMinutes(5));
+        var realReplay = classifier.CompleteAndClassify("sess-2", track, TimeSpan.FromSeconds(205).Ticks, true, "jf", t0.AddMinutes(9));
+        Assert.NotNull(realReplay);
+        Assert.Equal("replayed", realReplay!.EventType);
+    }
+
+    [Fact]
+    public void MatchesPriorSessionWhenPlaySessionIdChangesOnStop()
+    {
+        var classifier = new PlaybackEventClassifier();
+        var track = new TrackSnapshot("itemSwitch", "u1", "Sam Fender", "Saturday", null, 200);
+        var t0 = new DateTimeOffset(2026, 12, 30, 10, 0, 0, TimeSpan.Zero);
+
+        classifier.RecordStart("u1:play-A", track, t0);
+        classifier.RecordProgress("u1:play-A", TimeSpan.FromSeconds(180).Ticks);
+
+        var stopped = classifier.CompleteAndClassify(
+            "u1:play-B",
+            track,
+            TimeSpan.FromSeconds(180).Ticks,
+            true,
+            "jf",
+            t0.AddSeconds(185));
+        Assert.NotNull(stopped);
+        Assert.Equal("completed", stopped!.EventType);
+        Assert.Equal(t0, stopped.PlayedAt);
+        Assert.Equal(0, classifier.ActiveSessionCount);
+    }
 }

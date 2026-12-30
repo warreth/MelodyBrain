@@ -31,6 +31,8 @@ public sealed class HubService
     private readonly MelodyBrain.Api.Infrastructure.StartupPreflightPaths? _preflightPaths;
     private readonly ILogger<HubService> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _mixRefreshActivityAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _statusCacheLock = new();
+    private (DateTimeOffset ExpiresAtUtc, string CacheKey, MelodyBridgeStatusDto Status, List<HubDiagnosticWarningDto> BridgeWarnings)? _cachedBridgeStatus;
 
     public HubService(
         AppConfigStore config,
@@ -70,6 +72,7 @@ public sealed class HubService
         var servers = _config.ListRegisteredServers();
 
         MelodyBridgeStatusDto bridgeStatus;
+        var bridgeWarnings = new List<HubDiagnosticWarningDto>();
         var provider = (settings.DownloaderProvider ?? "none").Trim().ToLowerInvariant();
         if (provider == "none" && !settings.DownloaderUserDisabled && _autoDetect is not null)
         {
@@ -81,68 +84,128 @@ public sealed class HubService
             }
         }
 
-        if (provider != "melodybridge")
+        var statusCacheKey = $"{provider}|{settings.DownloaderUrl}|{settings.DownloaderPublicUrl}|{settings.DownloaderAutoDetected}";
+        var usedBridgeCache = false;
+        lock (_statusCacheLock)
         {
-            bridgeStatus = new MelodyBridgeStatusDto
+            if (_cachedBridgeStatus is { } cached
+                && DateTimeOffset.UtcNow < cached.ExpiresAtUtc
+                && string.Equals(cached.CacheKey, statusCacheKey, StringComparison.Ordinal))
             {
-                Configured = provider is "webhook" or "generic",
-                Url = settings.DownloaderUrl,
-                PublicUrl = settings.DownloaderPublicUrl,
-                Reachable = false,
-                AutoDetected = false,
-                Message = provider is "webhook" or "generic"
-                    ? "Custom downloader webhook configured."
-                    : "Not configured.",
-            };
+                bridgeStatus = cached.Status;
+                bridgeWarnings = cached.BridgeWarnings;
+                usedBridgeCache = true;
+            }
+            else
+            {
+                bridgeStatus = new MelodyBridgeStatusDto();
+            }
         }
-        else
+
+        if (!usedBridgeCache)
         {
-            try
+            if (provider != "melodybridge")
             {
-                var client = _downloaders.CreateMelodyBridge(settings);
-                if (client is null)
+                bridgeStatus = new MelodyBridgeStatusDto
                 {
-                    bridgeStatus = new MelodyBridgeStatusDto { Configured = false, Message = "Not configured." };
-                }
-                else
+                    Configured = provider is "webhook" or "generic",
+                    Url = settings.DownloaderUrl,
+                    PublicUrl = settings.DownloaderPublicUrl,
+                    Reachable = false,
+                    AutoDetected = false,
+                    Message = provider is "webhook" or "generic"
+                        ? "Custom downloader webhook configured."
+                        : "Not configured.",
+                };
+            }
+            else
+            {
+                try
                 {
-                    var test = await client.TestConnectionAsync(cancellationToken);
-                    if (!test.Ok && settings.DownloaderAutoDetected && _autoDetect is not null)
+                    var client = _downloaders.CreateMelodyBridge(settings);
+                    if (client is null)
                     {
-                        var rediscovered = await _autoDetect.TryAutoDetectAsync(force: false, cancellationToken);
-                        if (rediscovered is not null && !string.Equals(rediscovered.Url, settings.DownloaderUrl, StringComparison.OrdinalIgnoreCase))
+                        bridgeStatus = new MelodyBridgeStatusDto { Configured = false, Message = "Not configured." };
+                    }
+                    else
+                    {
+                        var test = await client.TestConnectionAsync(cancellationToken);
+                        if (!test.Ok && settings.DownloaderAutoDetected && _autoDetect is not null)
                         {
-                            settings = _config.GetSettings();
-                            client = _downloaders.CreateMelodyBridge(settings);
-                            if (client is not null)
+                            var rediscovered = await _autoDetect.TryAutoDetectAsync(force: false, cancellationToken);
+                            if (rediscovered is not null && !string.Equals(rediscovered.Url, settings.DownloaderUrl, StringComparison.OrdinalIgnoreCase))
                             {
-                                test = await client.TestConnectionAsync(cancellationToken);
+                                settings = _config.GetSettings();
+                                client = _downloaders.CreateMelodyBridge(settings);
+                                if (client is not null)
+                                {
+                                    test = await client.TestConnectionAsync(cancellationToken);
+                                }
                             }
                         }
+                        bridgeStatus = new MelodyBridgeStatusDto
+                        {
+                            Configured = true,
+                            Url = settings.DownloaderUrl,
+                            PublicUrl = settings.DownloaderPublicUrl,
+                            Reachable = test.Ok,
+                            AutoDetected = settings.DownloaderAutoDetected,
+                            Version = test.Version,
+                            Message = test.Message,
+                        };
                     }
+                }
+                catch (Exception exception)
+                {
                     bridgeStatus = new MelodyBridgeStatusDto
                     {
                         Configured = true,
                         Url = settings.DownloaderUrl,
                         PublicUrl = settings.DownloaderPublicUrl,
-                        Reachable = test.Ok,
+                        Reachable = false,
                         AutoDetected = settings.DownloaderAutoDetected,
-                        Version = test.Version,
-                        Message = test.Message,
+                        Message = exception.Message,
                     };
                 }
             }
-            catch (Exception exception)
+
+            if (provider == "melodybridge" && bridgeStatus.Reachable)
             {
-                bridgeStatus = new MelodyBridgeStatusDto
+                try
                 {
-                    Configured = true,
-                    Url = settings.DownloaderUrl,
-                    PublicUrl = settings.DownloaderPublicUrl,
-                    Reachable = false,
-                    AutoDetected = settings.DownloaderAutoDetected,
-                    Message = exception.Message,
-                };
+                    var client = _downloaders.CreateMelodyBridge(settings);
+                    if (client is not null)
+                    {
+                        var health = await client.GetHealthAsync(cancellationToken);
+                        if (health?.PreflightWarnings is { Count: > 0 })
+                        {
+                            foreach (var w in health.PreflightWarnings)
+                            {
+                                if (string.IsNullOrWhiteSpace(w.Message)) continue;
+                                bridgeWarnings.Add(new HubDiagnosticWarningDto
+                                {
+                                    Code = $"bridge_{w.Code}",
+                                    Severity = "warning",
+                                    Message = $"MelodyBridge: {w.Message}",
+                                    Count = 1,
+                                });
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Health warnings are optional for older MelodyBridge releases.
+                }
+            }
+
+            lock (_statusCacheLock)
+            {
+                _cachedBridgeStatus = (
+                    DateTimeOffset.UtcNow.AddSeconds(10),
+                    statusCacheKey,
+                    bridgeStatus,
+                    bridgeWarnings);
             }
         }
 
@@ -159,35 +222,9 @@ public sealed class HubService
                 // Non-fatal soft check.
             }
         }
-
-        if (provider == "melodybridge" && bridgeStatus.Reachable)
+        if (bridgeWarnings.Count > 0)
         {
-            try
-            {
-                var client = _downloaders.CreateMelodyBridge(settings);
-                if (client is not null)
-                {
-                    var health = await client.GetHealthAsync(cancellationToken);
-                    if (health?.PreflightWarnings is { Count: > 0 })
-                    {
-                        foreach (var w in health.PreflightWarnings)
-                        {
-                            if (string.IsNullOrWhiteSpace(w.Message)) continue;
-                            warnings.Add(new HubDiagnosticWarningDto
-                            {
-                                Code = $"bridge_{w.Code}",
-                                Severity = "warning",
-                                Message = $"MelodyBridge: {w.Message}",
-                                Count = 1,
-                            });
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Health warnings are optional for older MelodyBridge releases.
-            }
+            warnings.AddRange(bridgeWarnings);
         }
 
         var liveState = _nowPlaying?.GetCurrent(touchUiViewer: true);
@@ -726,7 +763,7 @@ public sealed class HubService
         }
 
         var excludeRecent = request.ExcludeRecentPlayed
-            ?? (sourceLabel is "smart_shuffle_live" or "smart_queue_live" or "audiomuse_similar_tracks");
+            ?? HubRequestSources.ExcludeRecentByDefault(sourceLabel);
         var recentExcludedTrackIds = new HashSet<long>();
         if (excludeRecent)
         {
@@ -858,7 +895,7 @@ public sealed class HubService
             && librarySet is not null
             && librarySet.Count > 0
             && appliedMix < 100
-            && sourceLabel is "smart_queue_live" or "smart_shuffle_live" or "audiomuse_similar_tracks" or "jellyfin_instant_mix")
+            && HubRequestSources.ShouldBoostDownloads(sourceLabel))
         {
             var recentAutoIds = _config.GetRecentlyAutoDownloadedTrackIds(
                 DateTimeOffset.UtcNow.AddDays(-14),

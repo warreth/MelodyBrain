@@ -28,9 +28,10 @@ public sealed record SessionPlaybackSnapshot(
 /// </summary>
 public sealed class LiveQueueOrchestrator
 {
-    private static readonly TimeSpan ExternalQueueSuppressionWindow = TimeSpan.FromMinutes(45);
+    private static readonly TimeSpan ExternalQueueSuppressionWindow = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan IgnoredPlayLastSuppressionWindow = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan ExternalRecTtl = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan ChainedContinuousWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ChainedContinuousWindow = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(5);
     private const int BurstThreshold = 3;
     private const int MaxRecentItems = 150;
@@ -60,6 +61,7 @@ public sealed class LiveQueueOrchestrator
         public DateTimeOffset LastManualStopAtUtc { get; set; } = DateTimeOffset.MinValue;
         public int ShuffleTracksSinceInsert { get; set; }
         public DateTimeOffset LastSkipReportUtc { get; set; } = DateTimeOffset.MinValue;
+        public string? LastSkipReportKey { get; set; }
         public DateTimeOffset LastTouchedUtc { get; set; } = DateTimeOffset.UtcNow;
     }
 
@@ -83,6 +85,7 @@ public sealed class LiveQueueOrchestrator
 
     private readonly ConcurrentDictionary<string, SessionQueueState> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExternalQueueClientRecord> _externalQueueClients = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ExternalQueueClientRecord> _ignoredPlayLastDevices = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ExternalRecHistory> _externalRecommendations = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, BurstTracker> _instantMixBursts = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _configGate = new(1, 1);
@@ -126,12 +129,44 @@ public sealed class LiveQueueOrchestrator
         var now = nowUtc ?? DateTimeOffset.UtcNow;
         var cleanSource = string.IsNullOrWhiteSpace(source) ? "external_radio" : source.Trim();
         var rec = new ExternalQueueClientRecord(now, cleanSource, clientName?.Trim());
+        var target = string.Equals(cleanSource, "ignored_play_last", StringComparison.OrdinalIgnoreCase)
+            ? _ignoredPlayLastDevices
+            : _externalQueueClients;
         foreach (var key in BuildClientKeys(userId, deviceId, clientName))
         {
-            _externalQueueClients[key] = rec;
+            target[key] = rec;
         }
         _logger.LogDebug("Recorded external queue client activity from {Source} for client={Client} device={Device}",
             cleanSource, clientName, deviceId);
+    }
+
+    public void ClearExternalQueueClientActivity(Guid userId, string? deviceId, string? clientName)
+    {
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            _externalQueueClients.TryRemove(key, out _);
+        }
+    }
+
+    public bool TryGetIgnoredPlayLastDevice(
+        Guid userId,
+        string? deviceId,
+        string? clientName,
+        out ExternalQueueClientRecord active,
+        DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        foreach (var key in BuildClientKeys(userId, deviceId, clientName))
+        {
+            if (_ignoredPlayLastDevices.TryGetValue(key, out var rec)
+                && now - rec.SeenAtUtc < IgnoredPlayLastSuppressionWindow)
+            {
+                active = rec;
+                return true;
+            }
+        }
+        active = default!;
+        return false;
     }
 
     public bool IsExternalQueueClientActive(
@@ -475,7 +510,7 @@ public sealed class LiveQueueOrchestrator
             var modeLabel = FormatExternalQueueSourceLabel(activeRadio.ClientName ?? snapshot.ClientName, activeRadio.Source);
             ReportSkippedThrottled(state, now, snapshot, "smart_shuffle_live",
                 $"Live Smart Shuffle temporarily paused while {modeLabel} is active",
-                $"Paused server-side queue injection for 45 minutes because this client is running {modeLabel} directly.",
+                $"Paused server-side queue injection for 15 minutes because this client is running {modeLabel} directly.",
                 cancellationToken);
             return;
         }
@@ -643,8 +678,22 @@ public sealed class LiveQueueOrchestrator
             var modeLabel = FormatExternalQueueSourceLabel(activeRadio.ClientName ?? snapshot.ClientName, activeRadio.Source);
             ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
                 $"Smart Queue deferred for {clientLabel}: using {modeLabel}",
-                $"Skipped server-side queue injection because this client used {modeLabel} within the last 45 minutes.",
-                cancellationToken);
+                $"Skipped server-side queue injection because this client used {modeLabel} within the last 15 minutes.",
+                cancellationToken,
+                throttleWindow: ExternalQueueSuppressionWindow,
+                reportKey: $"radio:{activeRadio.Source}:{activeRadio.SeenAtUtc.ToUnixTimeSeconds()}");
+            return;
+        }
+
+        if (TryGetIgnoredPlayLastDevice(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, out var ignoredRec, now))
+        {
+            var clientLabel = string.IsNullOrWhiteSpace(snapshot.ClientName) ? "client" : snapshot.ClientName;
+            ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
+                $"Smart Queue paused for {clientLabel}: client ignored remote PlayLast queue commands",
+                "Skipped server-side queue injection because this client ignored consecutive PlayLast commands within the last 30 minutes.",
+                cancellationToken,
+                throttleWindow: IgnoredPlayLastSuppressionWindow,
+                reportKey: $"ignored:{ignoredRec.SeenAtUtc.ToUnixTimeSeconds()}");
             return;
         }
 
@@ -706,8 +755,7 @@ public sealed class LiveQueueOrchestrator
                 if (remainingAfterCurrent == 0 && !queuedAnyInjected && !playingInjected)
                 {
                     state.ConsecutiveIgnoredPlayLast++;
-                    if (state.ConsecutiveIgnoredPlayLast >= 2
-                        || (state.LastAutoplaySeedId != Guid.Empty && state.LastAutoplaySeedId != snapshot.ItemId))
+                    if (state.ConsecutiveIgnoredPlayLast >= 2)
                     {
                         clientIgnoredPlayLast = true;
                         state.LastAutoplayHadZeroRemaining = false;
@@ -740,8 +788,10 @@ public sealed class LiveQueueOrchestrator
             RecordExternalQueueClientActivity(snapshot.UserId, snapshot.DeviceId, snapshot.ClientName, "ignored_play_last", now);
             ReportSkippedThrottled(state, now, snapshot, "smart_queue_live",
                 $"Smart Queue paused for {clientLabel}: client ignored remote PlayLast queue commands (use AudioMuse-AI in client instead)",
-                "Paused server-side queue injection and prefetch downloads for 45 minutes because the client still reported 0 remaining tracks after PlayLast was sent.",
-                cancellationToken);
+                "Paused server-side queue injection and prefetch downloads for 30 minutes because the client still reported 0 remaining tracks after consecutive PlayLast commands.",
+                cancellationToken,
+                throttleWindow: IgnoredPlayLastSuppressionWindow,
+                reportKey: $"ignored:{now.ToUnixTimeSeconds()}");
             return;
         }
 
@@ -899,14 +949,24 @@ public sealed class LiveQueueOrchestrator
         string source,
         string summary,
         string reason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? throttleWindow = null,
+        string? reportKey = null)
     {
+        var window = throttleWindow ?? TimeSpan.FromMinutes(2);
+        var key = reportKey ?? $"{source}:{summary}";
         lock (state.Sync)
         {
-            if (now - state.LastSkipReportUtc < TimeSpan.FromMinutes(2))
+            if (string.Equals(state.LastSkipReportKey, key, StringComparison.Ordinal)
+                && now - state.LastSkipReportUtc < window)
             {
                 return;
             }
+            if (reportKey is null && now - state.LastSkipReportUtc < window)
+            {
+                return;
+            }
+            state.LastSkipReportKey = key;
             state.LastSkipReportUtc = now;
         }
         _ = _client.ReportClientActivityAsync(new HubClientActivityRequest

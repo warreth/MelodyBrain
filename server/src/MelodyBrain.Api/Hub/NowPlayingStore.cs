@@ -46,7 +46,7 @@ public sealed class NowPlayingInput
     public bool IsPaused { get; set; }
     public long PositionMs { get; set; }
     public long? DurationMs { get; set; }
-    public bool ClientRadioActive { get; set; }
+    public bool? ClientRadioActive { get; set; }
     public string? ClientRadioClientName { get; set; }
     public string? ClientRadioSource { get; set; }
     public DateTimeOffset? ClientRadioExpiresAt { get; set; }
@@ -76,10 +76,10 @@ public sealed record CachedArtwork(byte[] Bytes, string ContentType, string Etag
 
 public sealed class NowPlayingStore
 {
-    public const int MaxArtworkBytes = 512 * 1024;
+    public const int MaxArtworkBytes = 2 * 1024 * 1024;
     private const int MaxArtworkEntries = 50;
-    private static readonly TimeSpan ActiveTtl = TimeSpan.FromMinutes(3);
-    private static readonly TimeSpan UiViewerWindow = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ActiveTtl = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan UiViewerWindow = TimeSpan.FromMinutes(2);
     private static readonly HashSet<string> AllowedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "image/jpeg",
@@ -129,9 +129,9 @@ public sealed class NowPlayingStore
         {
             PruneExpiredLocked(now);
 
-            if (input.ClientRadioActive)
+            if (input.ClientRadioActive == true)
             {
-                var exp = input.ClientRadioExpiresAt ?? now.AddMinutes(45);
+                var exp = input.ClientRadioExpiresAt ?? now.AddMinutes(15);
                 _clientRadio = new ClientRadioPauseDto
                 {
                     Active = exp > now,
@@ -141,14 +141,21 @@ public sealed class NowPlayingStore
                     ExpiresAt = exp > now ? exp : null,
                 };
             }
-            else if (input.ClientRadioSource is not null || input.ClientRadioClientName is not null)
+            else if (input.ClientRadioActive == false)
             {
                 _clientRadio = new ClientRadioPauseDto { Active = false };
             }
 
             if (!input.IsPlaying || (string.IsNullOrWhiteSpace(input.Title) && string.IsNullOrWhiteSpace(input.Artist)))
             {
-                _sessions.Remove(BuildSessionKey(serverId, sessionId));
+                var sessionKey = BuildSessionKey(serverId, sessionId);
+                var stoppedItemId = CleanText(input.ItemId);
+                if (stoppedItemId is null
+                    || (_sessions.TryGetValue(sessionKey, out var currentRec)
+                        && string.Equals(currentRec.ItemId, stoppedItemId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _sessions.Remove(sessionKey);
+                }
                 return new NowPlayingUpdateResult { Ok = true, WantsArtwork = false };
             }
 
@@ -332,6 +339,7 @@ public sealed class NowPlayingStore
     {
         var src = (source ?? string.Empty).Trim().ToLowerInvariant();
         var client = string.IsNullOrWhiteSpace(clientName) ? "client" : clientName.Trim();
+        if (src.Contains("ignored_play_last")) return $"{client} queue paused (PlayLast ignored)";
         if (src.Contains("continuous")) return $"{client} Radio (Continuous)";
         if (src.Contains("similar") && src.Contains("finamp")) return $"{client} Radio (Similar)";
         if (src.Contains("audiomuse")) return "AudioMuse radio";

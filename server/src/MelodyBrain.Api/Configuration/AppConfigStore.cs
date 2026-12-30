@@ -263,7 +263,7 @@ public sealed partial class AppConfigStore
                 FROM download_jobs dj
                 LEFT JOIN download_requests dr ON dr.id = dj.id
                 WHERE dj.track_id IS NOT NULL
-                  AND dj.source IN ('autoplay', 'smart_shuffle')
+                  AND dj.source IN ('autoplay', 'smart_shuffle', 'automation', 'user')
                   AND (dj.status = 'completed' OR dr.bridge_status = 'completed')
                   AND (dj.updated_at >= $since OR (dr.completed_at IS NOT NULL AND dr.completed_at >= $since))
                 """;
@@ -1147,7 +1147,9 @@ public sealed partial class AppConfigStore
 
             var diffSeconds = Math.Abs((candStartedAt - incoming.StartedAt).TotalSeconds);
             var sameSource = string.Equals(candSource, incoming.Source, StringComparison.OrdinalIgnoreCase);
-            var thresholdSeconds = sameSource ? 120 : CrossSourceWindowSeconds(candDuration, incoming.DurationSeconds);
+            var thresholdSeconds = sameSource
+                ? 120
+                : CrossSourceWindowSeconds(candDuration, incoming.DurationSeconds);
             if (diffSeconds <= thresholdSeconds)
             {
                 return (id, candSource, candEventType);
@@ -1274,20 +1276,23 @@ public sealed partial class AppConfigStore
     {
         using (var check = connection.CreateCommand())
         {
-            check.CommandText = "SELECT value FROM settings WHERE key = 'listening_dedup_v1'";
-            if (string.Equals(check.ExecuteScalar() as string, "1", StringComparison.Ordinal))
+            check.CommandText = """
+                SELECT count(*) FROM settings
+                WHERE key IN ('listening_dedup_v1', 'listening_dedup_v2') AND value = '1'
+                """;
+            if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) >= 2)
             {
                 return;
             }
         }
 
         using var tx = connection.BeginTransaction();
-        var rows = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string Title, DateTimeOffset StartedAt, string RawStartedAt, DateTimeOffset? EndedAt, string? RawEndedAt, int? DurationSeconds, string Source)>();
+        var rows = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string Title, DateTimeOffset StartedAt, string RawStartedAt, DateTimeOffset? EndedAt, string? RawEndedAt, int? DurationSeconds, string Source, string EventType)>();
         using (var read = connection.CreateCommand())
         {
             read.Transaction = tx;
             read.CommandText = """
-                SELECT id, track_id, track_mbid, artist_key, title, started_at, ended_at, duration_seconds, source
+                SELECT id, track_id, track_mbid, artist_key, title, started_at, ended_at, duration_seconds, source, event_type
                 FROM listening_events
                 """;
             using var reader = read.ExecuteReader();
@@ -1306,7 +1311,8 @@ public sealed partial class AppConfigStore
                     rawEnd is null ? null : ParseTime(rawEnd),
                     rawEnd,
                     reader.IsDBNull(7) ? null : reader.GetInt32(7),
-                    reader.IsDBNull(8) ? string.Empty : reader.GetString(8)));
+                    reader.IsDBNull(8) ? string.Empty : reader.GetString(8),
+                    reader.IsDBNull(9) ? string.Empty : reader.GetString(9)));
             }
         }
 
@@ -1340,7 +1346,7 @@ public sealed partial class AppConfigStore
         }
 
         var ordered = rows.OrderBy(r => r.StartedAt).ThenByDescending(r => IsRichPluginSource(r.Source)).ThenBy(r => r.Id).ToList();
-        var kept = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string NormTitle, DateTimeOffset StartedAt, int? DurationSeconds, string Source)>();
+        var kept = new List<(long Id, long? TrackId, string? Mbid, string ArtistKey, string NormTitle, DateTimeOffset StartedAt, int? DurationSeconds, string Source, string EventType)>();
         var deleteIds = new HashSet<long>();
         foreach (var row in ordered)
         {
@@ -1350,18 +1356,31 @@ public sealed partial class AppConfigStore
             {
                 var prev = kept[i];
                 var diff = (row.StartedAt - prev.StartedAt).TotalSeconds;
-                if (diff > 600)
+                if (diff > 900)
                 {
                     break;
-                }
-                if (string.Equals(prev.Source, row.Source, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
                 }
                 var sameId = (row.TrackId is { } tid && prev.TrackId is { } ptid && tid == ptid)
                              || (!string.IsNullOrWhiteSpace(row.Mbid) && !string.IsNullOrWhiteSpace(prev.Mbid) && string.Equals(row.Mbid.Trim(), prev.Mbid.Trim(), StringComparison.OrdinalIgnoreCase))
                              || (!string.IsNullOrWhiteSpace(row.ArtistKey) && string.Equals(row.ArtistKey, prev.ArtistKey, StringComparison.OrdinalIgnoreCase) && normTitle.Length > 0 && string.Equals(normTitle, prev.NormTitle, StringComparison.Ordinal));
-                if (sameId && diff <= CrossSourceWindowSeconds(prev.DurationSeconds, row.DurationSeconds))
+                if (!sameId)
+                {
+                    continue;
+                }
+                var sameSource = string.Equals(prev.Source, row.Source, StringComparison.OrdinalIgnoreCase);
+                if (sameSource)
+                {
+                    var isEchoReplay = string.Equals(row.EventType, "replayed", StringComparison.OrdinalIgnoreCase)
+                                       && (string.Equals(prev.EventType, "completed", StringComparison.OrdinalIgnoreCase)
+                                           || string.Equals(prev.EventType, "replayed", StringComparison.OrdinalIgnoreCase));
+                    if (isEchoReplay && diff <= 120)
+                    {
+                        duplicateIdx = i;
+                        break;
+                    }
+                    continue;
+                }
+                if (diff <= CrossSourceWindowSeconds(prev.DurationSeconds, row.DurationSeconds))
                 {
                     duplicateIdx = i;
                     break;
@@ -1374,7 +1393,7 @@ public sealed partial class AppConfigStore
                 if (IsRichPluginSource(row.Source) && !IsRichPluginSource(prev.Source))
                 {
                     deleteIds.Add(prev.Id);
-                    kept[duplicateIdx] = (row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source);
+                    kept[duplicateIdx] = (row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source, row.EventType);
                 }
                 else
                 {
@@ -1383,7 +1402,7 @@ public sealed partial class AppConfigStore
             }
             else
             {
-                kept.Add((row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source));
+                kept.Add((row.Id, row.TrackId, row.Mbid, row.ArtistKey, normTitle, row.StartedAt, row.DurationSeconds, row.Source, row.EventType));
             }
         }
 
@@ -1405,7 +1424,9 @@ public sealed partial class AppConfigStore
             mark.Transaction = tx;
             mark.CommandText = """
                 INSERT INTO settings(key, value) VALUES ('listening_dedup_v1', '1')
-                ON CONFLICT(key) DO UPDATE SET value = '1'
+                ON CONFLICT(key) DO UPDATE SET value = '1';
+                INSERT INTO settings(key, value) VALUES ('listening_dedup_v2', '1')
+                ON CONFLICT(key) DO UPDATE SET value = '1';
                 """;
             mark.ExecuteNonQuery();
         }
